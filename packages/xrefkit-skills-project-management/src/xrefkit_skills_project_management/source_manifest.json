@@ -38,8 +38,13 @@
     },
     {
       "source": "docs/packs/project-management/scheduling.md",
-      "source_sha256": "9f71ed575b27bcd06463d41d0f1eea64dc04039ccf6844fd745562223df38f29",
-      "packaged_sha256": "9f71ed575b27bcd06463d41d0f1eea64dc04039ccf6844fd745562223df38f29"
+      "source_sha256": "fbcfb756596e817b909bd0a4b4bfd871b7f529d769765c852631637533f2ad35",
+      "packaged_sha256": "fbcfb756596e817b909bd0a4b4bfd871b7f529d769765c852631637533f2ad35"
+    },
+    {
+      "source": "docs/packs/project-management/process.md",
+      "source_sha256": "ccffc1c7b1e2a40247854cb9355bffa1ff54b4b494bd6faf8331f07ce92fa7e0",
+      "packaged_sha256": "ccffc1c7b1e2a40247854cb9355bffa1ff54b4b494bd6faf8331f07ce92fa7e0"
     },
     {
       "source": "skills/packs/project-management/pack.md",

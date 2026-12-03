@@ -5,7 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
-from importlib.metadata import version
+from importlib.metadata import distribution, version
 from pathlib import Path
 
 import pytest
@@ -115,7 +115,10 @@ def test_package_contains_no_project_configuration_or_adapter():
     assert not manifest.provides.knowledge
     assert not list(package_root().rglob('*.skill.yaml'))
     source=json.loads((package_root()/'source_manifest.json').read_text())
-    assert len(source['sources'])==len(EXPECTED_SKILLS)+(5 if INSTALLED_VERSION in TRIAL_RELEASES else 3)
+    has_process_cli = any(ep.group == "console_scripts" and ep.name == "xrefkit-pm"
+                          for ep in distribution("xrefkit-skills-project-management").entry_points)
+    assert ("docs/packs/project-management/process.md" in {row["source"] for row in source["sources"]}) == has_process_cli
+    assert len(source['sources']) == len(EXPECTED_SKILLS) + (5 if INSTALLED_VERSION in TRIAL_RELEASES else 3) + int(has_process_cli)
 
 
 def test_shared_persistence_procedure_is_reachable_from_all_native_methods():

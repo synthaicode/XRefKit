@@ -3,6 +3,8 @@
 Distribution: **xrefkit-skills-project-management 0.1.5**.
 Package ID: `xrefkit.skills.project_management`.
 
+Use the installed `xrefkit-pm confirm` command to submit stakeholder text to an approved process plan. See the [confirmation intake and runner contract](src/xrefkit_skills_project_management/docs/packs/project-management/process.md).
+
 Five native SkillDefinitions form one Project Management job:
 
 - `progress_rules_setup`: confirm project rules, record destinations, formats,
