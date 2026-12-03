@@ -23,7 +23,7 @@ def source_assets(root: Path):
     sources = [f"skills/packs/project-management/{sid}/SKILL.v1.md" for sid in SKILLS]
     sources += ["skills/packs/project-management/progress_rules_setup/references/persistence_handoff.md",
                 "docs/packs/project-management/entry.md", "docs/packs/project-management/scheduling.md",
-                "skills/packs/project-management/pack.md",
+                "docs/packs/project-management/process.md", "skills/packs/project-management/pack.md",
                 "observations/2026-11-14_project_management_trial_authoring.md"]
     mapped = set(sources)
     result: dict[str, bytes] = {}

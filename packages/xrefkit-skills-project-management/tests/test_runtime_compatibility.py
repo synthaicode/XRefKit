@@ -5,7 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
-from importlib.metadata import version
+from importlib.metadata import distribution, version
 from pathlib import Path
 
 import pytest
@@ -28,11 +28,12 @@ RELEASE_SKILLS = {
     '0.1.2': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.3': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.4': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
+    '0.1.6': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.5': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
 }
 INSTALLED_VERSION = Version(version('xrefkit-skills-project-management')).public
 EXPECTED_SKILLS = RELEASE_SKILLS[INSTALLED_VERSION]
-TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5'}
+TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6'}
 EXPECTED_MATURITY = 'trial' if INSTALLED_VERSION in TRIAL_RELEASES else 'draft'
 
 
@@ -115,7 +116,11 @@ def test_package_contains_no_project_configuration_or_adapter():
     assert not manifest.provides.knowledge
     assert not list(package_root().rglob('*.skill.yaml'))
     source=json.loads((package_root()/'source_manifest.json').read_text())
-    assert len(source['sources'])==len(EXPECTED_SKILLS)+(5 if INSTALLED_VERSION in TRIAL_RELEASES else 3)
+    has_process_cli = any(ep.group == "console_scripts" and ep.name == "xrefkit-pm"
+                          for ep in distribution("xrefkit-skills-project-management").entry_points)
+    assert has_process_cli == (Version(INSTALLED_VERSION) >= Version("0.1.6"))
+    assert ("docs/packs/project-management/process.md" in {row["source"] for row in source["sources"]}) == has_process_cli
+    assert len(source['sources']) == len(EXPECTED_SKILLS) + (5 if INSTALLED_VERSION in TRIAL_RELEASES else 3) + int(has_process_cli)
 
 
 def test_shared_persistence_procedure_is_reachable_from_all_native_methods():
@@ -137,7 +142,7 @@ def test_shared_persistence_procedure_is_reachable_from_all_native_methods():
             'authoritative detailed records',
         ):
             assert condition in procedure
-    if INSTALLED_VERSION in {'0.1.2', '0.1.3', '0.1.4', '0.1.5'}:
+    if INSTALLED_VERSION in {'0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6'}:
         for condition in (
             'work or decision and its current status in plain language',
             'project-specific meaning for stage and status codes',

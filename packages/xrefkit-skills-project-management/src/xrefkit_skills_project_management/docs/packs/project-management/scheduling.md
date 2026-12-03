@@ -11,6 +11,9 @@ for project governance, a resource optimizer or a start-condition matcher.
 
 ## Roles and data
 
+For a stakeholder confirmation network that binds exact approved schedule
+revisions, see [Stakeholder confirmation and process plans](process.md#xid-4FA982C7D61B).
+
 `progress_rules_setup` establishes applicable rules and record mapping.
 `requirements_discovery_coordination` maintains Decision investigation/verification
 plans and decision handoffs. `work_progress_coordination` maintains Execution
