@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.6
+
+- Add `xrefkit-pm confirm` for source-linked stakeholder feedback, approved
+  task routes, and revision-bound replanning with human approval.
+- Execute planned task stages with verified artifact handoffs and expose
+  project-wide progress and observed AI task states.
+
 ## 0.1.5
 
 - Define separate rules for planning, execution, and replanning. Track WBS
