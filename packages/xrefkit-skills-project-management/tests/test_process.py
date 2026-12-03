@@ -6,12 +6,6 @@ import sys
 from threading import Barrier
 
 import pytest
-from importlib.metadata import version
-from packaging.version import Version
-
-if Version(version("xrefkit-skills-project-management")) < Version("0.1.6"):
-    pytest.skip("The process CLI was introduced in 0.1.6", allow_module_level=True)
-
 
 from xrefkit_skills_project_management import process, schedule
 from xrefkit_skills_project_management.project_overview import render as render_overview

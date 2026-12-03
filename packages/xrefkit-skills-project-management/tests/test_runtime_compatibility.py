@@ -118,6 +118,7 @@ def test_package_contains_no_project_configuration_or_adapter():
     source=json.loads((package_root()/'source_manifest.json').read_text())
     has_process_cli = any(ep.group == "console_scripts" and ep.name == "xrefkit-pm"
                           for ep in distribution("xrefkit-skills-project-management").entry_points)
+    assert has_process_cli == (Version(INSTALLED_VERSION) >= Version("0.1.6"))
     assert ("docs/packs/project-management/process.md" in {row["source"] for row in source["sources"]}) == has_process_cli
     assert len(source['sources']) == len(EXPECTED_SKILLS) + (5 if INSTALLED_VERSION in TRIAL_RELEASES else 3) + int(has_process_cli)
 
