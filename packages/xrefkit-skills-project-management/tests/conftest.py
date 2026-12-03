@@ -1,6 +1,16 @@
-"""Select process feature cases only for distributions that introduced that API."""
+"""Collect tests for APIs present in the installed PM package version."""
+
 from importlib.metadata import version
 
 from packaging.version import Version
 
-collect_ignore = ["test_process.py"] if Version(version("xrefkit-skills-project-management")) < Version("0.1.6") else []
+
+def pytest_ignore_collect(collection_path, config):
+    introduced = {
+        "test_human_report.py": "0.1.4",
+        "test_next_step_readiness.py": "0.1.4",
+        "test_process.py": "0.1.6",
+    }.get(collection_path.name)
+    if introduced is not None:
+        return Version(version("xrefkit-skills-project-management")) < Version(introduced)
+    return None
