@@ -20,6 +20,11 @@
       "source": "skills/db_current_state_analysis/SKILL.v1.md",
       "source_sha256": "01cd3e5c3de788af7ba51cb260ab2d6a2da7f142478113ca68a4a0d6d63d49c9",
       "packaged_sha256": "a70068677be0bafc3f0c9eed251477e25d1405cfbd873a2b9bea5275d69485c2"
+    },
+    {
+      "source": "skills/test_flow/SKILL.v1.md",
+      "source_sha256": "25f4773c66a8134731ee28b9bc267c037a8f342d6da10098520ad2e5d71e9970",
+      "packaged_sha256": "1a4c43286f721ea9865f49bc74b1e61b428f35085e4ef3a9c38c084f97585605"
     }
   ]
 }

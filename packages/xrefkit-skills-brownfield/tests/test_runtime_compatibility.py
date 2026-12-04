@@ -142,7 +142,7 @@ def test_incompatible_local_package_version_is_rejected(tmp_path):
         EffectiveSkillResolver(registry).resolve_entry(local.skill_id)
 
 
-def test_installed_trial_skills_are_discoverable_and_bound_to_evidence(tmp_path):
+def test_installed_native_skills_are_discoverable_and_bound_to_evidence(tmp_path):
     from packaging.version import Version
 
 
@@ -157,19 +157,21 @@ def test_installed_trial_skills_are_discoverable_and_bound_to_evidence(tmp_path)
         assert not native
         assert [item.id for item in package.manifest.provides.skills] == ["brownfield.workflow"]
         return
-    assert {item.id for item in native} == expected
+    stable = {"design_flow", "test_flow"} if Version(package.version) >= Version("0.4.0") else set()
+    assert {item.id for item in native} == expected | stable
     catalog = XRefCatalog.build(tmp_path, discover_packages=True)
     for item in native:
         definition = load_skill_definition(package.package_root / item.path)
         governance = load_governance_record(package.package_root / item.governance_path)
         match_definition(governance, definition)
-        assert governance["maturity"] == "trial"
+        expected_maturity = "stable" if item.id in stable else "trial"
+        assert governance["maturity"] == expected_maturity
         assert governance["promotion"]["decision"] == "approved"
         for ref in governance["observation_refs"]:
             assert (package.package_root / ref).is_file()
         entry = catalog.get_skill(item.id)
         assert entry["package_id"] == package.package_id
-        assert entry["maturity"] == "trial"
+        assert entry["maturity"] == expected_maturity
         for need in definition["metadata"]["knowledge_needs"]:
             for xid in need["seed_xids"]:
                 assert catalog.get_document_by_xid(xid)["content"], xid

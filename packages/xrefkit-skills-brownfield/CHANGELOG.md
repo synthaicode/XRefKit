@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0
+
+- Publish the standalone test_flow Skill and promote design_flow and test_flow to stable.
+
 ## 0.3.2
 
 - Record evidence-backed design findings and route unresolved findings to Project Management.

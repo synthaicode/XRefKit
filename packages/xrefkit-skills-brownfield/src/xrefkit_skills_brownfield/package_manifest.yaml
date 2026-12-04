@@ -1,6 +1,6 @@
 package_id: xrefkit.skills.brownfield
 package_type: skill_package
-version: 0.3.2
+version: 0.4.0
 
 requires:
   xrefkit_core: ">=2.0.0 <3.0.0"
@@ -97,6 +97,10 @@ provides:
       xid: 6A4F8C2D1E70
       path: skills/design_flow/SKILL.v1.md
       governance_path: governance/skills/design_flow.json
+    - id: test_flow
+      xid: F9D2B6E5C130
+      path: skills/test_flow/SKILL.v1.md
+      governance_path: governance/skills/test_flow.json
     - id: db_current_state_analysis
       xid: B6D4A1E9C730
       path: skills/db_current_state_analysis/SKILL.v1.md
