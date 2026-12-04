@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 from . import confirmation_routing as routing
+from . import public_binding
 from .schedule import (
     Calendar, ScheduleError, _bytes, _date, _fields, _hash, _label, _lock, _refs,
     _require, _text, read_history,
@@ -119,7 +120,7 @@ def validate(plan):
         tasks = _index(group["tasks"], ("detail_plan", "skill", "skill_version",
                                         "capability", "completion", "verification"),
                        optional=("inputs", "outputs", "purpose", "goal", "requirement_ids",
-                                 "preconditions", "stop_conditions", "budget_ref", "confirmation_routes"))
+                                 "preconditions", "stop_conditions", "budget_ref", "confirmation_routes", "public_skill_lock"))
         _require(tasks, "work group needs at least one task")
         for key, task in tasks.items():
             _require(task["detail_plan"] in details, "unknown detail plan")
@@ -133,6 +134,9 @@ def validate(plan):
                     _refs(task[field], field)
             if task["skill"] in ("current_artifact_assessment", "stakeholder_agreement_point_design"):
                 _require(plan["schema_version"] == 2, "stakeholder artifact handoff requires process schema 2")
+            if "public_skill_lock" in task:
+                _require(plan["schema_version"] == 2, "public Skill execution needs process schema 2")
+                public_binding.validate_task(task)
             if "budget_ref" in task:
                 _text(task["budget_ref"], "budget_ref")
     routing.routes(plan)
@@ -382,6 +386,9 @@ def _recovery_state(events):
 def record(root, operation, value, *, analysis_basis=None, source_ref=None, confirmation=None):
     """Update local records atomically while holding the scheduler's writer lock."""
     root = Path(root).resolve()
+    if operation == "propose":
+        validate(value)
+        value = public_binding.prepare(value)
     with _lock(root):
         events = _events(root)
         if analysis_basis is not None:
@@ -390,6 +397,13 @@ def record(root, operation, value, *, analysis_basis=None, source_ref=None, conf
         event = {"operation": operation, "value": value}
         if not any(item["operation"] == operation and item["value"] == value for item in events):
             recovery = _recovery_state(events)
+            if operation == "approve":
+                plans = _replay(events)[0]
+                candidate = plans.get(value.get("plan_hash"), {})
+                for group in candidate.get("work_groups", []):
+                    for task in group["tasks"]:
+                        _require(task["skill"] not in public_binding.BROWNFIELD_SKILLS or "public_skill_lock" in task,
+                                 "new approval requires a public Skill lock; submit a revised proposal")
             if operation in ("approve", "propose") and any(e["operation"] == "confirmation_items" for e in events):
                 master = _current(root, events)
                 if operation == "approve":
@@ -399,6 +413,16 @@ def record(root, operation, value, *, analysis_basis=None, source_ref=None, conf
                 elif master["unrouted_items"] or "routing_basis" in value:
                     validate(value)
                     routing.check_revision(value, master)
+            if operation == "task_result" and value.get("status") == "done":
+                plans, _, _, executions = _replay(events)
+                dispatch = executions.get(value.get("dispatch_id"))
+                if dispatch and plans[dispatch["plan_hash"]]["schema_version"] == 2:
+                    from . import process_blocks
+                    plan = plans[dispatch["plan_hash"]]
+                    task = process_blocks._tasks(plan)[dispatch["detail_plan"], dispatch["task"]]
+                    if "public_skill_lock" in task:
+                        process_blocks.validate_receipt(plan, dispatch, value)
+                        process_blocks.verify_run(root, value["dispatch_id"], task, value)
             if operation == "recovery_analysis":
                 _require(recovery and recovery["stage"] == "requirements_analysis", "analysis task is not pending")
             if recovery and operation == "propose":
@@ -415,8 +439,14 @@ def record(root, operation, value, *, analysis_basis=None, source_ref=None, conf
         if operation == "approve" and current == value["plan_hash"]:
             _check_details(root, plans[current])
         _save_events(root, events)
-    return {"current": current, "plan_hash": _hash(_bytes(value)) if operation == "propose"
-                else value.get("plan_hash", current)}
+    result = {"current": current, "plan_hash": _hash(_bytes(value)) if operation == "propose"
+              else value.get("plan_hash", current)}
+    if operation == "propose":
+        pins = [{"detail_plan": task["detail_plan"], "task": task["id"], **task["public_skill_lock"]}
+                for group in value["work_groups"] for task in group["tasks"] if "public_skill_lock" in task]
+        if pins:
+            result["public_skill_bindings"] = pins
+    return result
 
 
 def _save_events(root, events):
@@ -519,7 +549,8 @@ def view(master):
         if state["blocked_by_confirmation"]:
             lines.append("Awaiting stakeholder confirmation.")
         for task in group["tasks"]:
-            lines.append(f'- {_label(task["id"])} · {_label(task["skill"])} '
+            skill = public_binding.label(task["public_skill_lock"]) if "public_skill_lock" in task else task["skill"]
+            lines.append(f'- {_label(task["id"])} · {_label(skill)} '
                          f'{_label(task["skill_version"])} · {_label(task["detail_plan"])} '
                          f'· {state["observations"][task["id"]]}')
         lines.append("")
@@ -797,6 +828,12 @@ def _interpret(root, submission, as_of, analyzer, runner, *, continue_plan=False
                                   "prior_skill": "current_artifact_assessment",
                                   "handoff": "Name the assessment's single JSON output in the design task inputs. "
                                              "Cover all design task requirements in the linked assessments."},
+                              "public_skill_versions": {
+                                  "skills": sorted(public_binding.BROWNFIELD_SKILLS),
+                                  "distribution": public_binding.DISTRIBUTION,
+                                  "instruction": "Use schema 2. Set skill_version to the exact public release "
+                                                 "or public-stable. PM seals the wheel, definition and "
+                                                 "governance before proposing the revision."},
                               "task_runtime": "xrefkit_skill_run"},
         "submission": submission,
         "as_of": as_of,
@@ -994,7 +1031,7 @@ def main(argv=None):
         if args.command == "validate":
             plan = _read(args.plan)
             validate(plan)
-            result = {"plan_hash": _hash(_bytes(plan))}
+            result = {"plan_hash": _hash(_bytes(public_binding.prepare(plan)))}
         elif args.command in ("propose", "approve", "review"):
             result = record(args.root, args.command, _read(args.record))
         elif args.command == "history":

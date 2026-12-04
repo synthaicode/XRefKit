@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7
+
+- Pin public stable Brownfield design and test Skills at proposal time and verify their Core Run provenance before accepting a handoff.
+
 ## 0.1.6
 
 - Add `xrefkit-pm confirm` for source-linked stakeholder feedback, approved
