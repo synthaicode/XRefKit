@@ -158,7 +158,7 @@ class PlanObservationTests(unittest.TestCase):
             self.assertEqual([], rows[1]["issues"])
 
     def test_empty_directory_and_empty_steps_are_human_readable(self):
-        self.assertIn("計画がありません", plan_panel(self.root, load_plans(self.root, [])))
+        self.assertIn("この作業領域に個別の計画ファイルはありません", plan_panel(self.root, load_plans(self.root, [])))
         self.plan["steps"] = []
         self.write()
         self.assertIn("工程がありません", plan_panel(self.root, load_plans(self.root, [])))

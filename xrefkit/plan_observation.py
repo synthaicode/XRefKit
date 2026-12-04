@@ -195,19 +195,19 @@ def _read_plan(path: Path) -> object:
 def load_plans(root: Path, runs: list[dict], *, plans_dir: Path | None = None, workspace_id: str | None = None) -> list[dict]:
     """Keep independent malformed intake visible without crashing the dashboard."""
     directory = plans_dir if plans_dir is not None else root.resolve() / "work" / "plans"
-    if not directory.exists():
-        return []
     rows: list[dict] = []
     by_run: dict[str, list[dict]] = {}
     for run in runs:
         if run.get("run_id"):
             by_run.setdefault(run["run_id"], []).append(run)
     try:
-        paths = sorted(directory.glob("*.json"))
+        paths = sorted(p for p in directory.iterdir() if p.match("*.json"))
+    except FileNotFoundError:
+        return []
     except OSError as exc:
-        return [{"file": "work/plans", "issues": [f"計画一覧を読めません: {exc}"], "plan": None}]
+        return [{"file": str(directory.relative_to(root.resolve())), "workspace_id": workspace_id, "issues": [f"計画一覧を読めません: {exc}"], "plan": None}]
     for path in paths[:MAX_PLAN_FILES]:
-        row: dict = {"file": str(path.relative_to(root.resolve())), "issues": [], "plan": None}
+        row: dict = {"file": str(path.relative_to(root.resolve())), "workspace_id": workspace_id, "issues": [], "plan": None}
         try:
             if artifact_path(root, row["file"]) is None:
                 raise ValueError("計画ファイルがリポジトリ内の通常ファイルではありません")
@@ -320,14 +320,16 @@ def _dependency_graph(steps: list[dict]) -> str:
 
 
 def plan_panel(root: Path, rows: list[dict]) -> str:
+    empty = '<section id="individual-plan-empty" class="empty"{}>この作業領域に個別の計画ファイルはありません。</section>'
     if not rows:
-        return '<section class="empty">計画がありません。計画Skillの成果物と構造化sidecarを work/plans/*.json に記録すると、未実行の工程から表示できます。自由文から工程を推測しません。</section>'
+        return empty.format("")
     cards: list[str] = []
     for row in rows:
         errors = "".join(f"<li>{_display(issue)}</li>" for issue in row["issues"])
         plan = row["plan"]
         if plan is None:
-            cards.append(f'<article class="box"><h3>{_display(row["file"])}</h3><p>計画表示不可</p><ul>{errors}</ul></article>')
+            scope = html.escape(row.get("workspace_id") or "", quote=True)
+            cards.append(f'<article class="box plan-error" data-workspace-id="{scope}"><h3>{_display(row["file"])}</h3><p>計画表示不可</p><ul>{errors}</ul></article>')
             continue
         if plan["schema_version"] == 2:
             from xrefkit.work_management_view import plan_v2_card
@@ -368,7 +370,7 @@ def plan_panel(root: Path, rows: list[dict]) -> str:
           <p>承認状態（記録値）: {_display(plan.get("approval_status"))} | 承認根拠: {artifact(plan.get("approval_evidence"))}</p>
           <ul>{errors}</ul><h4>工程と依存関係</h4><p>「工程 ← 依存先」を表示します。工程を選ぶと詳細とモニタリンクが開きます。</p>
           {_dependency_graph(plan["steps"])}<ul class="plan-dependencies">{"".join(dependencies) or "<li>工程がありません</li>"}</ul>{"".join(details)}</article>''')
-    return "".join(cards)
+    return "".join(cards) + empty.format(" hidden")
 
 
 def main(argv: list[str] | None = None) -> int:
