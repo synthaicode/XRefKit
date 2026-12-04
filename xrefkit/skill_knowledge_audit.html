@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skill と Knowledge の関連調査 · XRefKit</title>
+<style>
+:root{color-scheme:light;--ink:#18362f;--quiet:#4a625b;--accent:#175e4f;--line:#cad7cf;--pale:#eef4ef}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#f5f7f3;font:15px/1.6 system-ui,sans-serif}
+header{padding:26px clamp(16px,4vw,58px);background:#143c32;color:white}header b{letter-spacing:.08em;font-size:13px;color:#cee1d3}h1{font-size:clamp(22px,4vw,34px);margin:3px 0}h2{margin:0;font-size:23px}h3{margin:22px 0 5px;font-size:18px}h4{margin:14px 0 3px}
+main{max-width:1550px;margin:auto;padding:18px clamp(12px,4vw,58px) 40px}nav{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 15px}
+button,input,select,textarea{font:inherit;color:inherit}button,summary,select{cursor:pointer}button,select,input,textarea{border:1px solid #8fa69a;background:white;border-radius:5px;padding:6px 9px}button:hover{background:#ecf2eb}button[aria-selected=true],.primary{background:var(--accent);color:white}button.primary:hover{background:#12493f}
+:focus-visible{outline:3px solid #c47700;outline-offset:2px}a{color:#12614c;text-decoration-thickness:1px;text-underline-offset:2px;overflow-wrap:anywhere}
+.layout{display:grid;grid-template-columns:minmax(210px,24%) minmax(0,1fr);gap:14px;align-items:start}.panel,aside{border:1px solid var(--line);border-radius:8px;padding:clamp(12px,2vw,23px);background:white;min-width:0}
+aside label,.editor label{display:grid;gap:4px;margin-bottom:13px;font-weight:600}input,select,textarea{max-width:100%;min-width:0}select{width:100%}aside p{margin:.5em 0}
+.quiet,.trail{color:var(--quiet);font-size:14px}.trail{margin:0 0 5px}.data,.trail,.panel li,summary,code,.editor{overflow-wrap:anywhere}
+details{margin:9px 0}summary{font-weight:600}ul,ol{padding-inline-start:22px}p{margin:.4em 0 .7em}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:7px 9px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{background:var(--pale)}
+.scroll{max-width:100%;overflow:auto;padding-bottom:4px}.matrix{width:max-content;min-width:100%;table-layout:fixed}.matrix th:first-child{position:sticky;left:0;z-index:1;min-width:130px;max-width:185px}.matrix th:not(:first-child){max-width:175px;min-width:130px}.matrix button{min-width:78px;font-size:13px}.matrix td{vertical-align:middle}.matrix button[data-state="必要"]{background:#d8efe4}.matrix button[data-state="用途外"]{background:#fae6d8}
+.editor{margin:12px 0;background:#f1f6f2;border:1px solid var(--line);border-radius:6px;padding:14px}.editor h4{margin:0}.editor textarea{width:100%;min-height:56px}.editor button{margin-right:6px}.counts{display:flex;flex-wrap:wrap;gap:8px}.counts span{padding:5px 10px;background:var(--pale);border-radius:4px}
+.scope{margin-top:18px;color:var(--quiet)}.scope code{white-space:normal}code{font-size:.93em}.hint{border-left:3px solid #7d9c88;padding-left:10px} [hidden]{display:none!important}
+@media(max-width:700px){.layout{grid-template-columns:minmax(0,1fr)}nav button{flex:1 1 135px}.panel,aside{padding:12px}main{padding-inline:10px}td,th{padding:5px}}
+</style></head><body><header><b>XRefKit</b><h1>Skill と Knowledge の関連調査</h1><div id="summary"></div></header>
+<main><nav aria-label="調査の入口" role="tablist">
+<button type="button" role="tab" id="tab-k" aria-controls="view-k" aria-selected="true">Knowledgeから逆引き</button>
+<button type="button" role="tab" id="tab-s" aria-controls="view-s" aria-selected="false" tabindex="-1">Pack・Skillから探す</button>
+<button type="button" role="tab" id="tab-x" aria-controls="view-x" aria-selected="false" tabindex="-1">リンク切れXID一覧</button></nav>
+<section role="tabpanel" id="view-k" aria-labelledby="tab-k"><div class="layout"><aside>
+<label>Knowledgeのまとまり<select id="group"></select></label>
+<label>文書を絞り込む<input id="doc-filter" type="search" placeholder="文書名・XID"></label>
+<label>Knowledge文書<select id="doc"></select></label><p id="k-count" aria-live="polite"></p></aside>
+<article class="panel" id="k-detail"></article></div></section>
+<section role="tabpanel" id="view-s" aria-labelledby="tab-s" hidden><div class="layout"><aside>
+<label>Pack<select id="pack"></select></label><label>Skillを絞り込む<input type="search" id="skill-filter" placeholder="Skill名"></label>
+<label>Skill<select id="skill"></select></label><label>参照するKnowledge<select id="s-doc"></select></label><p id="s-count" aria-live="polite"></p></aside>
+<article class="panel" id="s-detail"></article></div></section>
+<section role="tabpanel" id="view-x" aria-labelledby="tab-x" hidden><article class="panel" id="x-detail"></article></section>
+<details class="scope" id="scan"><summary id="scan-summary">走査範囲・読み込みエラー</summary><div id="scan-detail"></div></details></main>
+<script type="application/json" id="audit-data">AUDIT_PAYLOAD</script><script>
+"use strict";
+const data=JSON.parse(document.getElementById('audit-data').textContent);
+const $=id=>document.getElementById(id);
+function node(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
+function link(path,text){if(!Object.hasOwn(data.links,path))return node('span',text);const a=node('a',text);a.href=data.links[path];a.target='_blank';a.rel='noopener';return a}
+function details(label,open=false){const n=node('details');n.append(node('summary',label));n.open=open;return n}
+function subsection(parent,title){parent.append(node('h3',title))}
+function empty(parent){parent.append(node('p','0件 · 該当なし','quiet'))}
+function options(select,entries,wanted){
+  const prev=wanted??select.value;select.replaceChildren();
+  for(const [value,label] of entries)select.add(new Option(label,value));
+  if(entries.some(([v])=>v===prev))select.value=prev;
+  select.disabled=!entries.length;
+}
+const docs=Object.entries(data.docs),definitions=Object.entries(data.definitions);
+const docGroup=path=>path.slice(0,path.lastIndexOf('/')).replace(/^knowledge\/?/,'')||'（直下）';
+const groups=[...new Set(docs.map(([path])=>docGroup(path)))].sort();
+const packs=new Map(data.packs.map(p=>[p.id,p]));
+const noPack=':unowned', direct=':pack', unowned='Pack所属なし';
+const rows=data.rows.map((row,index)=>({...row,index}));
+
+const byDoc=new Map(), bySource=new Map();
+for(const row of rows){
+  if(row.source){if(!bySource.has(row.source))bySource.set(row.source,[]);bySource.get(row.source).push(row)}
+  if(row.status==='resolved'){if(!byDoc.has(row.target))byDoc.set(row.target,[]);byDoc.get(row.target).push(row)}
+}
+function memberships(path){
+  const result=[];
+  for(const p of data.packs){
+    if(p.owns_skills.includes(path))result.push([p.id,'所属']);
+    if(p.uses_skills.includes(path))result.push([p.id,'利用']);
+  }
+  if(!result.some(([,role])=>role==='所属'))result.push([unowned,'所属']);
+  return result;
+}
+function locationLabel(r){
+  if(r.line)return 'L'+r.line+(r.position?' · '+r.position+'桁':'');
+  return r.kind+' ['+(r.position+1)+']';
+}
+function origin(r){
+  const p=node('p');p.append(link(r.source,(r.skill||r.pack)+' · '+locationLabel(r)));
+  p.append(document.createTextNode('　'+(r.need||r.kind)));return p;
+}
+function evidence(parent,rs){
+  for(const r of rs){const box=node('div');box.append(origin(r));
+    if(r.context)box.append(node('p',r.context,'hint data'));parent.append(box)}
+}
+const choices=new Map();
+function judgeKey(path,section,r){return JSON.stringify([path,data.docs[path].xid,section.hierarchy,section.line,r.source,r.kind,r.line,r.position,r.context])}
+function cellState(path,section,rs){
+  const values=new Set(rs.map(r=>choices.get(judgeKey(path,section,r))?.state||'未確認'));
+  return values.size>1?'条件別':values.values().next().value;
+}
+function usageTable(parent,path,rs){
+  subsection(parent,'参照元のPack・Skill');
+  const grouping=new Map();
+  function add(group,source,r){
+    if(!grouping.has(group))grouping.set(group,new Map());
+    const sources=grouping.get(group);if(!sources.has(source))sources.set(source,[]);sources.get(source).push(r)
+  }
+  for(const r of rs){
+    if(r.pack){add(r.pack+' ／ Packの直接宣言',r.source,r);continue}
+    for(const [pack,role] of memberships(r.source))add(pack+(pack===unowned?'':' ／ '+role+'Skill'),r.source,r)
+  }
+  if(!grouping.size)empty(parent);
+  for(const [name,sources] of grouping){
+    const group=details(name+'（'+sources.size+'件）',grouping.size===1);
+    for(const [source,items] of sources){const first=items[0],block=details((first.skill||first.pack)+' · '+items.length+'箇所');
+      block.append(link(source,first.skill||first.pack));evidence(block,items);group.append(block)}
+    parent.append(group)
+  }
+}
+function matrix(parent,path,rs){
+  subsection(parent,'節ごとの用途比較');
+  const sources=new Map();
+  for(const r of rs.filter(r=>r.skill)){if(!sources.has(r.source))sources.set(r.source,[]);sources.get(r.source).push(r)}
+  if(!sources.size){empty(parent);return}
+  const doc=data.docs[path], wrap=node('div',null,'scroll'), table=node('table',null,'matrix');
+  const head=table.createTHead().insertRow();head.append(node('th','Knowledgeの節'));
+  for(const [source,items] of sources){const th=node('th');th.scope='col';th.append(link(source,items[0].skill));head.append(th)}
+  const body=table.createTBody(),editor=node('div',null,'editor');editor.hidden=true;
+  const note=node('p','判定と理由はこのページを開いている間だけ保持します。','quiet');
+  const split=node('div');let lastTrigger;
+  function edit(section,source,items,btn){
+    lastTrigger=btn;editor.replaceChildren();editor.hidden=false;
+    const select=node('select'),status=node('select'),reason=node('textarea'),detail=node('div');
+    const label=(text,field)=>{const l=node('label',text);l.append(field);editor.append(l)};
+    editor.append(node('h4',items[0].skill+' ／ '+section.title+'（L'+section.line+'）'));
+    editor.append(node('p',section.excerpt||'この節に本文抜粋はありません。','hint'));
+    options(select,items.map(r=>[String(r.index),locationLabel(r)+' · '+(r.need||r.kind)]));
+    label('用途・適用条件を選択',select);editor.append(detail);
+    options(status,['未確認','必要','用途外'].map(s=>[s,s==='用途外'?'この用途では不要':s]));
+    label('この用途での判定',status);label('判断理由（必要・用途外の判定に必須）',reason);
+    function selected(){return rows[Number(select.value)]}
+    function change(){const r=selected(),saved=choices.get(judgeKey(path,section,r));status.value=saved?.state||'未確認';reason.value=saved?.reason||'';reason.setCustomValidity('');
+      detail.replaceChildren(link(source,'出典 '+locationLabel(r)),node('p',r.context||'条件記載なし'))}
+    select.onchange=change;reason.oninput=()=>reason.setCustomValidity('');status.onchange=()=>reason.setCustomValidity('');
+    const save=node('button','判定を反映','primary'),close=node('button','閉じる');close.onclick=()=>{editor.hidden=true;lastTrigger.focus()};
+    save.onclick=()=>{const r=selected(),key=judgeKey(path,section,r);
+      if(status.value!=='未確認'&&!reason.value.trim()){reason.setCustomValidity('判断理由を入力してください。');reason.reportValidity();return}
+      if(status.value==='未確認')choices.delete(key);else choices.set(key,{state:status.value,reason:reason.value.trim()});
+      btn.textContent=cellState(path,section,items);btn.dataset.state=btn.textContent;renderSplit();close.click()
+    };
+    editor.append(save,close);change();select.focus()
+  }
+  for(const section of doc.sections){const tr=body.insertRow(),th=node('th',section.title+' · L'+section.line);th.scope='row';tr.append(th);
+    for(const [source,items] of sources){const btn=node('button',cellState(path,section,items));btn.dataset.state=btn.textContent;btn.setAttribute('aria-label',section.title+' ／ '+items[0].skill+' の用途判定');btn.onclick=()=>edit(section,source,items,btn);tr.insertCell().append(btn)}}
+  function renderSplit(){
+    split.replaceChildren(node('h4','分割の検討候補'));let count=0;
+    for(const section of doc.sections){
+      const needed=[],outside=[];
+      for(const [source,items] of sources)for(const r of items){
+        const j=choices.get(judgeKey(path,section,r));if(j)(j.state==='必要'?needed:outside).push({source,r,j})
+      }
+      const distinct=(a,b)=>a.r.skill!==b.r.skill;
+      const relevant=[...needed.filter(n=>outside.some(o=>distinct(n,o))),...outside.filter(o=>needed.some(n=>distinct(n,o)))];
+      if(!relevant.length)continue;count++;
+      const list=details(section.title+' · L'+section.line,true);for(const {source,r,j} of relevant){const line=node('p');line.append(link(source,r.skill),document.createTextNode(' ／ '+locationLabel(r)+' ／ '+j.state+'：'+j.reason));list.append(line)}split.append(list)
+    }
+    if(!count)empty(split);else split.append(node('p','節間の依存、参照先の変更、追加取得の要否を原文で確認し、現状維持・分割・共通知識化を比較します。','hint'))
+  }
+  wrap.append(table);parent.append(note,wrap,editor,split);renderSplit();
+  const demo=details('仮の判定例を見る');
+  demo.append(node('p','例示用の節「適用条件」の仮判定。実データの集計とは独立しています。'));
+  const examples=node('ul');
+  examples.append(node('li','Skill A（設計） ／ 必要 ／ 設計時に適用条件を確認するため。'),
+    node('li','Skill B（実行） ／ 用途外 ／ 実行時には確定済みの判定結果だけを使用するため。'));
+  demo.append(examples,node('p','例示上の分割検討候補：適用条件'));parent.append(demo)
+}
+function documentView(parent,path){
+  const doc=data.docs[path];if(!doc){empty(parent);return}
+  parent.append(node('p',docGroup(path),'trail'));const h=node('h2');h.append(link(path,doc.title));parent.append(h,node('code',doc.xid||'XID未指定'));
+  const rs=byDoc.get(path)||[];usageTable(parent,path,rs);matrix(parent,path,rs)
+}
+function knowledgeOptions(wanted){const filter=$('doc-filter').value.toLowerCase(),group=$('group').value;
+  const items=docs.filter(([p,d])=>docGroup(p)===group&&[p,d.title,d.xid].join(' ').toLowerCase().includes(filter));
+  options($('doc'),items.map(([p,d])=>[p,d.title+' · '+p.split('/').pop()]),wanted);$('k-count').textContent=items.length+'件'+(items.length?'':' · 該当なし');knowledgeView()
+}
+function knowledgeView(){const panel=$('k-detail');panel.replaceChildren();documentView(panel,$('doc').value)}
+function skillOptions(){
+  const id=$('pack').value,group=packs.get(id),filter=$('skill-filter').value.toLowerCase();
+  const items=definitions.filter(([p,d])=>(group?group.owns_skills.includes(p)||group.uses_skills.includes(p):memberships(p).some(([n])=>n===unowned))&&[p,d.id].join(' ').toLowerCase().includes(filter));
+  const choices=items.map(([p,d])=>[p,(group?(group.owns_skills.includes(p)?'所属 · ':'利用 · '):'')+d.id]);
+  if(group&&!filter)choices.unshift([direct,'Packの直接宣言']);
+  options($('skill'),choices);$('s-count').textContent='Skill '+items.length+'件'+(items.length?'':' · 該当なし');skillDocs()
+}
+function selectedRows(){const id=$('skill').value;return bySource.get(id===direct?packs.get($('pack').value)?.source:id)||[]}
+function skillDocs(){const selected=selectedRows(),paths=[...new Set(selected.filter(r=>r.status==='resolved').map(r=>r.target))];
+  options($('s-doc'),paths.map(p=>[p,data.docs[p].title+' · '+p.split('/').pop()]));skillView()
+}
+function skillView(){
+  const panel=$('s-detail');panel.replaceChildren();const p=packs.get($('pack').value),source=$('skill').value;
+  const isPack=source===direct;if(!source){empty(panel);return}
+  const trail=node('p',null,'trail');trail.append(link(p?.source||'',p?.id||unowned),document.createTextNode(' › '),link(isPack?p.source:source,isPack?'Packの直接宣言':data.definitions[source].id));panel.append(trail);
+  const rs=selectedRows();
+  if(!isPack)panel.append(node('p',data.definitions[source].summary));
+  const other=rs.filter(r=>r.status!=='resolved'&&r.status!=='none');
+  if(other.length){
+    const list=details('実行時検索・その他の参照（'+other.length+'件）');
+    for(const r of other){list.append(node('h4',({dynamic:'実行時検索',external:'Knowledge外の参照',broken:'参照エラー'})[r.status]||r.status));evidence(list,[r]);if(r.target)list.append(link(r.target,r.target));if(r.reason)list.append(node('p',r.reason))}
+    panel.append(list)
+  }
+  if(!$('s-doc').value){subsection(panel,'固定参照のKnowledge');empty(panel);return}
+  documentView(panel,$('s-doc').value)
+}
+function issuesView(){
+  const panel=$('x-detail'),{counts,groups,no_xid}=data.defects;panel.append(node('h2','リンク切れXID一覧'));
+  const bar=node('p',null,'counts');for(const [k,label] of [['xids','障害XID'],['events','障害事象'],['occurrences','出現箇所'],['skills','影響Skill']])bar.append(node('span',label+' '+counts[k]+'件'));panel.append(bar);
+  if(!groups.length)empty(panel);
+  function showOccurrence(parent,r){const li=node('li');li.append(link(r.source,(r.skill||r.pack)+' · '+r.source+' · '+locationLabel(r)),node('div',r.raw_reference||r.raw_xid,'quiet'));if(r.reason)li.append(node('div',r.reason,'quiet'));parent.append(li)}
+  for(const g of groups){const group=details(g.xid+' ／ '+g.events.length+'事象');
+    for(const e of g.events){const event=details((e.path||'パス指定なし')+(e.anchor?'#'+e.anchor:'')+' ／ '+e.reason+' ／ '+e.occurrences.length+'箇所');const ul=node('ul');for(const r of e.occurrences)showOccurrence(ul,r);event.append(ul);group.append(event)}
+    panel.append(group)
+  }
+  const missing=details('XID未指定の参照エラー（'+no_xid.length+'件）');if(!no_xid.length)empty(missing);else{const ul=node('ul');for(const r of no_xid)showOccurrence(ul,r);missing.append(ul)}panel.append(missing)
+}
+$('summary').textContent=data.packs.length+' Packs　／　'+definitions.length+' Skills　／　'+docs.length+' Knowledge';
+$('scan-summary').textContent='走査範囲・読み込みエラー（'+data.errors.length+'件）';
+$('scan-detail').append(node('code',data.scope.root),node('p','対象：skills/ の SKILL.v1.md と pack.md、knowledge/ のMarkdown。Skill定義：発見 '+data.scope.found+'件 ／ 正常 '+data.scope.parsed+'件 ／ 読み込み不能 '+data.scope.unreadable+'件。'));
+for(const error of data.errors)$('scan-detail').append(node('p',error.source+' ／ '+error.error));
+const example=docs.find(([,d])=>d.xid==='7A2F4C8D1701')?.[0];
+options($('group'),groups.map(g=>[g,g]),example?docGroup(example):undefined);
+options($('pack'),[...data.packs.map(p=>[p.id,p.id]),[noPack,unowned]]);
+$('group').onchange=()=>knowledgeOptions();$('doc-filter').oninput=()=>knowledgeOptions();$('doc').onchange=knowledgeView;
+$('pack').onchange=skillOptions;$('skill-filter').oninput=skillOptions;$('skill').onchange=skillDocs;$('s-doc').onchange=skillView;
+knowledgeOptions(example);skillOptions();issuesView();
+const tabs=[...document.querySelectorAll('[role=tab]')];
+function activate(tab){
+  for(const t of tabs){const active=t===tab;t.setAttribute('aria-selected',String(active));t.tabIndex=active?0:-1;$(t.getAttribute('aria-controls')).hidden=!active}
+  if(tab.id==='tab-s')skillView();if(tab.id==='tab-k')knowledgeView()
+}
+for(const [i,t] of tabs.entries()){
+  t.onclick=()=>activate(t);t.onkeydown=e=>{const indices={ArrowLeft:(i+2)%3,ArrowRight:(i+1)%3,Home:0,End:2};if(!Object.hasOwn(indices,e.key))return;e.preventDefault();const next=tabs[indices[e.key]];activate(next);next.focus()}
+}
+</script></body></html>
