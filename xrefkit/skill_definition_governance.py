@@ -93,6 +93,11 @@ def load_governance_record(path: str | Path) -> dict[str, Any]:
     path = Path(path)
     with path.open("rb") as source:
         raw = source.read(MAX_RECORD_BYTES + 1)
+    return parse_governance_record(raw, source=path.as_posix())
+
+
+def parse_governance_record(raw: bytes, *, source: str) -> dict[str, Any]:
+    """Parse a bounded governance record and retain its original byte hash."""
     if len(raw) > MAX_RECORD_BYTES:
         raise ValueError("governance record exceeds 128KB")
     try:
@@ -100,7 +105,7 @@ def load_governance_record(path: str | Path) -> dict[str, Any]:
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"invalid governance JSON: {exc}") from exc
     result = dict(validate_governance_record(value))
-    result["_path"] = path.as_posix()
+    result["_path"] = source
     result["_content_hash"] = hashlib.sha256(raw).hexdigest()
     return result
 
@@ -130,5 +135,6 @@ __all__ = [
     "governance_projection",
     "load_governance_record",
     "match_definition",
+    "parse_governance_record",
     "validate_governance_record",
 ]

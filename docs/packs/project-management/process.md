@@ -92,7 +92,8 @@ The configured host receives one `stage: "skill_run"` request per task,
 including its input product versions, isolated execution binding and
 dispatch-specific work item ID. Use the existing XRefKit Skill Run for
 execution, deterministic check, quality review, and closure. The host owns
-isolated AI dispatch and Skill version resolution.
+isolated AI dispatch. For a public Skill lock, PM supplies an opened Core
+run in skill_startup. For other tasks the host resolves the planned version.
 
 A successful host result includes dispatch_id, status, finished_on,
 evidence_refs, skill_run, and products. The skill_run reference and each
@@ -321,3 +322,22 @@ entry identifies the `owner` who can resolve the gap. A valid gap report lets
 the designer identify pending evidence. Its contents do not authorize a decision.
 The controller validates the report on completion and checks its receipt hash
 before handing the file to the design task.
+
+## Public stable design and test Skills
+
+For a new process schema 2 proposal, select `design_flow` or `test_flow`
+and supply a Brownfield release in `skill_version` (for example `0.4.0`).
+The selector `public-stable` uses the configured baseline 0.4.0. PM resolves
+the official PyPI wheel and returns the exact distribution, version, Skill,
+maturity, wheel, definition and governance hashes before plan approval.
+The sealed task stores the definition hash in `skill_version`.
+To change the release, propose and approve a new revision.
+
+For these tasks install the pinned Brownfield distribution in the Core/PM
+environment. Core verifies the public wheel and the installed bytes and opens
+the Skill Run before PM calls the execution host. The host continues the
+existing run identified by `skill_startup` and `progress_log`. It must read
+the Skill document identified in that startup and return the completed log.
+PM matches the accepted receipt against the planned artifacts and the actual
+run's package and governance identity. A failed check blocks the task.
+Historical approved plans retain the routing recorded at their approval.

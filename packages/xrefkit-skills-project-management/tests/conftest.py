@@ -10,6 +10,7 @@ def pytest_ignore_collect(collection_path, config):
         "test_human_report.py": "0.1.4",
         "test_next_step_readiness.py": "0.1.4",
         "test_process.py": "0.1.6",
+        "test_public_binding.py": "0.1.7",
     }.get(collection_path.name)
     if introduced is not None:
         return Version(version("xrefkit-skills-project-management")) < Version(introduced)

@@ -3,6 +3,8 @@
 from collections import Counter
 from pathlib import Path
 
+from .public_binding import label as public_skill_label
+
 from . import process as p
 
 
@@ -37,9 +39,14 @@ def render(root, as_of):
     approvals = [event["value"] for event in events if event["operation"] == "approve"]
     proposals = [plan for key, plan in plans.items()
                  if key not in {approval["plan_hash"] for approval in approvals}]
+    proposal_lines = []
+    for proposal in proposals:
+        proposal_lines.append(f'- 計画案　{proposal["goal"]}')
+        for group in proposal["work_groups"]:
+            proposal_lines.extend(f'  - {task["id"]}　{public_skill_label(task["public_skill_lock"])}'
+                                  for task in group["tasks"] if "public_skill_lock" in task)
     if digest is None:
-        return "\n".join(["# プロジェクト全体報告", "", "承認済み計画はありません。"] +
-                         [f'- 計画案　{plan["goal"]}' for plan in proposals])
+        return "\n".join(["# プロジェクト全体報告", "", "承認済み計画はありません。", *proposal_lines])
     schedules, actuals = {}, {}
     master = p._current(root, events, schedules=schedules, actuals=actuals)
     plan = master["plan"]
@@ -82,6 +89,9 @@ def render(root, as_of):
         if master["groups"][group["id"]]["branch_excluded"]:
             summary += "（現行の確認結果では対象外の経路）"
         lines.append(f'- **{source} → {target}**　{group["purpose"]}：{summary}')
+        for task in group["tasks"]:
+            if "public_skill_lock" in task:
+                lines.append(f'  - {task["id"]}　{public_skill_label(task["public_skill_lock"])}')
         for row in rows:
             if row["status"] in ("blocked", "running") and row.get("reason"):
                 lines.append(f'  - {row["task"]}　{row["reason"]}')
@@ -114,5 +124,6 @@ def render(root, as_of):
         lines.append(f'- 第 {idx} 版の承認理由　{approval["reason"]}')
     if proposals:
         lines.append(f'- 未承認の候補 {len(proposals)} 件。現行計画の集計から除外。')
+        lines.extend(proposal_lines)
     lines += ["", "確認点の件数は合意の進み具合を示します。全工程の完了率、完了予測日、費用予測は算出していません。"]
     return "\n".join(lines)

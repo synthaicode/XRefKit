@@ -28,12 +28,13 @@ RELEASE_SKILLS = {
     '0.1.2': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.3': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.4': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
+    '0.1.7': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.6': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.5': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
 }
 INSTALLED_VERSION = Version(version('xrefkit-skills-project-management')).public
 EXPECTED_SKILLS = RELEASE_SKILLS[INSTALLED_VERSION]
-TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6'}
+TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7'}
 EXPECTED_MATURITY = 'trial' if INSTALLED_VERSION in TRIAL_RELEASES else 'draft'
 
 
@@ -142,7 +143,7 @@ def test_shared_persistence_procedure_is_reachable_from_all_native_methods():
             'authoritative detailed records',
         ):
             assert condition in procedure
-    if INSTALLED_VERSION in {'0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6'}:
+    if INSTALLED_VERSION in {'0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7'}:
         for condition in (
             'work or decision and its current status in plain language',
             'project-specific meaning for stage and status codes',

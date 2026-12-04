@@ -661,7 +661,7 @@ def _render_log(
         ]
     )
     definition_lines = "".join(
-        f"- {key if key.startswith('package_') else 'definition_' + key}: `{value}`\n"
+        f"- {key if key.startswith(('package_', 'public_skill_')) else 'definition_' + key}: `{value}`\n"
         for key, value in (definition_identity or {}).items()
     )
     runtime_responsibility = role_responsibilities.get("executor") or "not declared"
@@ -3001,10 +3001,19 @@ def run_skill(args) -> SkillRunResult:
     governance_arg = getattr(args, "governance", None)
     meta_arg = getattr(args, "meta", None)
     package_arg = getattr(args, "package_skill", None)
-    if sum(bool(source) for source in (definition_arg, meta_arg, package_arg)) != 1:
-        return SkillRunResult(ok=False, skill_id=None, skill_doc=None, run_log=None, errors=["exactly one of --meta, --definition, or --package-skill is required"])
+    public_lock_arg = getattr(args, "public_skill_lock", None)
+    public_lock = None
+    if sum(bool(source) for source in (definition_arg, meta_arg, package_arg, public_lock_arg)) != 1:
+        return SkillRunResult(False, None, None, None, ["select exactly one Skill run source"])
     try:
-        adoption = None if package_arg else load_repository_adoption(root)
+        if public_lock_arg:
+            from xrefkit.public_skill import verify_public_skill
+
+            if governance_arg:
+                raise ValueError("--public-skill-lock supplies its own governance record")
+            public_lock = json.loads((root / public_lock_arg).read_text(encoding="utf-8-sig"))
+            definition_arg, governance_arg = verify_public_skill(public_lock)
+        adoption = None if package_arg or public_lock else load_repository_adoption(root)
         adapter = repository_skill(root, definition_arg or meta_arg, adoption) if adoption else None
     except (ValueError, OSError) as exc:
         return SkillRunResult(ok=False, skill_id=None, skill_doc=None, run_log=None, errors=[str(exc)])
@@ -3050,7 +3059,7 @@ def run_skill(args) -> SkillRunResult:
         parsed = dict(definition["metadata"])
         skill_id = str(parsed["skill_id"])
         try:
-            definition_relpath = str(meta_path.relative_to(root))
+            definition_relpath = str(meta_path if public_lock else meta_path.relative_to(root))
         except ValueError:
             return SkillRunResult(ok=False, skill_id=skill_id, skill_doc=str(meta_path), run_log=None, errors=["definition must be under --root"])
         definition_relpath = Path(definition_relpath).as_posix()
@@ -3060,6 +3069,8 @@ def run_skill(args) -> SkillRunResult:
             "path": definition_relpath,
             "sha256": str(definition["content_hash"]),
         }
+        if public_lock:
+            definition_identity.update({f"public_skill_{key}": value for key, value in public_lock.items()})
         if adapter:
             definition_identity.update({
                 "adoption_path": adoption["path"], "adoption_sha256": adoption["sha256"],
@@ -3077,13 +3088,16 @@ def run_skill(args) -> SkillRunResult:
         if governance_arg:
             governance_path = (root / governance_arg).resolve()
             try:
-                governance_relpath = governance_path.relative_to(root).as_posix()
+                governance_relpath = (governance_path if public_lock else governance_path.relative_to(root)).as_posix()
             except ValueError:
                 return SkillRunResult(ok=False, skill_id=skill_id, skill_doc=str(meta_path), run_log=None,
                                       errors=["governance record must be under --root"])
             try:
                 governance = load_governance_record(governance_path)
                 match_definition(governance, definition)
+                if public_lock and (governance["_content_hash"] != public_lock["governance_sha256"]
+                                    or definition["content_hash"] != public_lock["definition_sha256"]):
+                    raise ValueError("installed public Skill changed while opening the run")
                 if adapter and "current_adoption" in adapter and governance["_content_hash"] != adapter["current_adoption"]["governance_sha256"]:
                     raise ValueError("current repository governance revision changed")
             except (OSError, ValueError) as exc:
@@ -3310,7 +3324,7 @@ def run_skill(args) -> SkillRunResult:
         skill_id=skill_id,
         maturity=maturity,
         meta_path=Path("-") if instruction_bound else meta_path.relative_to(root),
-        skill_doc=skill_doc_path if package_arg else skill_doc_path.relative_to(root),
+        skill_doc=skill_doc_path if package_arg or public_lock else skill_doc_path.relative_to(root),
         execution_mode=execution_mode,
         guard_policy=guard_policy,
         capability_layering=capability_layering,

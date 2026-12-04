@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import subprocess
 
 from . import process as p
+from . import public_binding
 from .schedule import ScheduleError, _bytes, _date, _fields, _hash, _lock, _require, _text
 
 
@@ -156,6 +157,9 @@ def verify_run(root, dispatch_id, task, result):
     _, errors = skillrun._validate_handoff_sources(root, [run["path"]])
     _require(not errors, "Skill Run handoff validation failed: " + ", ".join(errors))
     log = (root / run["path"]).read_text(encoding="utf-8")
+    if "public_skill_lock" in task:
+        _require(run["path"] == progress_log(dispatch_id), "receipt references another public Skill Run")
+        public_binding.verify_log(log, task["public_skill_lock"])
     _require(skillrun._log_skill_id(log) == task["skill"], "Skill Run uses another Skill")
     _require(skillrun._log_field(log, "work_item_id") == dispatch_id,
              "Skill Run does not belong to this dispatch")
@@ -191,7 +195,10 @@ def _run(root, request, task, source, available, runner, context):
         _require(not missing, f"missing predecessor products: {sorted(missing)}")
         inputs = {key: available[key] for key in task["inputs"]}
         _verify_files(root, inputs)
-        result = runner({**request, "stage": "skill_run", "dispatch_id": dispatch_id,
+        startup = {}
+        if "public_skill_lock" in task:
+            startup["skill_startup"] = public_binding.open_run(root, task, dispatch_id, progress_log(dispatch_id))
+        result = runner({**request, **startup, "stage": "skill_run", "dispatch_id": dispatch_id,
                          "progress_log": progress_log(dispatch_id),
                          "work_item_id": dispatch_id, "execution_mode": "subagent_required",
                          "work": task, "schedule_task": source, "inputs": inputs,
