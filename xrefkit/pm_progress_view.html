@@ -1,0 +1,346 @@
+<template id="pm-board-template">
+<style>
+:host{display:block;min-width:0;margin:0 0 24px;color:#18383c;font:14px/1.5 "Yu Gothic UI",Meiryo,sans-serif}*{box-sizing:border-box}h2,h3,p,dl,dd{margin:0}h2{font-size:25px}h3{font-size:18px}button,select{font:inherit;color:inherit}button,a,select,summary{touch-action:manipulation}button:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #1869c4;outline-offset:3px}
+header,.bar,.keys,.current,.tools{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.tools{justify-content:flex-start}.clock{font-size:12px;color:#4a616b;text-align:right}.frame,article{padding:16px;background:white;border:1px solid #cbd8d8;border-radius:9px}.frame{margin-top:12px}.keys,.current{justify-content:flex-start}.keys{font-size:12px;margin:12px 0}.key:before{content:"";display:inline-block;width:11px;height:11px;border:1px solid var(--edge);border-radius:3px;vertical-align:-1px;background:var(--fill);margin-right:4px}
+[data-state]{--fill:#edf0f3;--edge:#99a5b1;--ink:#40505d;--chip:#dbe1e7}[data-state=done]{--fill:#dbf2de;--edge:#39814b;--ink:#1b602d;--chip:#c1e7c7}[data-state=running]{--fill:#dceaff;--edge:#356fc0;--ink:#174e98;--chip:#c0d9fc}[data-state=waiting]{--fill:#fff4db;--edge:#b68831;--ink:#724c08;--chip:#ffe6ad}[data-state=blocked]{--fill:#fff0ee;--edge:#c56761;--ink:#942a26;--chip:#fbd6d1}
+.scroll{overflow:auto;padding:5px}.map{position:relative;display:grid;gap:19px;align-items:stretch}.stage{position:relative;display:flex;flex-direction:column;gap:10px;justify-content:center;min-width:0}.node{border:1px solid var(--edge);background:var(--fill);color:var(--ink);border-radius:7px;padding:8px;text-align:left;cursor:pointer;width:100%;overflow-wrap:anywhere;line-height:1.35}.node b{display:block;font-size:13px}.node.gate{border-style:dashed}.node[aria-pressed=true]{outline:2px solid #273b44;outline-offset:2px}.badge{display:inline-block;background:var(--chip);color:var(--ink);border-radius:5px;font-size:11px;padding:2px 5px;margin:4px 0 0}svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.lower{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:12px;margin-top:12px}small,dt,.muted{color:#536970;font-size:12px}.current{margin:3px 0 10px}.notice{color:#883a18}.notice:not(:empty){padding:8px;background:#fff5e8}.obs{background:#f1f6f5;padding:8px 10px;border-left:3px solid #548780;margin:8px 0}dl{display:grid;grid-template-columns:auto 1fr;gap:4px 10px}summary,a{color:#06695d}details{margin-top:10px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}select{max-width:100%;border:1px solid #9aaeb1;border-radius:5px;padding:4px;background:white}.ledger{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid #dfe6e7;padding:6px 0}.ledger b{white-space:nowrap}.ok{color:#216548}.wait{color:#785c20}article,.tools,.frame,dd{min-width:0;overflow-wrap:anywhere}[hidden]{display:none}
+@media(max-width:800px){.map{grid-template-columns:1fr!important;gap:18px;min-width:0!important}.stage{flex-direction:row;align-items:center}.stage>.node{flex:1;min-width:0}.lower{grid-template-columns:minmax(0,1fr)}.clock{text-align:left}.frame,article{padding:12px}}
+.project-intro{margin:0 0 18px;padding:0 0 15px;border-bottom:1px solid #cbd8d8}.project-intro p{max-width:78em;white-space:pre-line;margin-top:4px}
+h4{margin:16px 0 5px;font-size:15px}.node[data-state=done]{--fill:#f1f8f1;--edge:#a4bea7;--chip:#daeadd}.node[data-state=running],.node[data-state=blocked],.node.gate[data-state=waiting]{border-width:2px}.node[data-state=running]{box-shadow:inset 3px 0 #356fc0}.node .muted{display:block;margin-top:5px}.spotlight{margin:10px 0;color:#244952}.history{margin:0;padding-left:22px}.history li{padding:3px 0}.runref{overflow-wrap:anywhere;margin-bottom:4px}.lower dl{grid-template-columns:minmax(85px,30%) minmax(0,1fr)}.lower dt,.lower dd{padding:2px 0;white-space:pre-line}
+.lower summary{cursor:pointer;font-weight:600;padding:6px 0}.lower details{border-top:1px solid #dfe6e7;margin-top:6px}.lower summary small{font-weight:400}#section-tools button{background:white;border:1px solid #9aaeb1;border-radius:5px;padding:3px 8px;cursor:pointer}
+</style>
+<section class="project-intro" id="project-intro" hidden><h2>プロジェクト概要</h2><p id="summary"></p></section>
+<header><div><small>Project Management</small><h2>作業進捗</h2></div><div class="clock">画面の最終取得　<b id="clock">—</b><br>自動更新　15秒</div></header>
+<div class="tools"><label>プロジェクト　<select id="project"></select></label><span class="muted" id="version">PM計画 未取得</span></div><p class="notice" id="warning" role="status"></p>
+<section class="frame"><div class="bar"><h3>計画全体</h3><small id="count"></small></div>
+<p class="spotlight" id="spotlight"></p><div class="keys"><span class="key" data-state="done">完了</span><span class="key" data-state="running">実行中</span><span class="key" data-state="planned">未実行</span><span class="key" data-state="waiting">受領・判断待ち</span><span class="key" data-state="blocked">停止</span></div>
+<div class="scroll"><div class="map" id="map" aria-label="工程の流れ"></div></div><small>矢印はステージ境界の順序・分岐・合流。各工程の開始条件は詳細に表示。破線枠は確認点。</small></section>
+<div class="lower"><article><div class="bar"><small>選択した工程</small><div id="section-tools" hidden><button type="button" id="expand">すべて展開</button> <button type="button" id="collapse">すべて折りたたむ</button></div></div>
+<div id="selection"></div><div id="detail" hidden>
+<details open><summary>工程の目的<small>　PM計画</small></summary><div id="purpose"></div></details>
+<details open><summary>現在の作業<small>　作業項目の申告</small></summary><div id="current-work"></div></details>
+<details><summary>記録時刻<small>　画面観測・実行ログ</small></summary><div id="times"></div></details>
+<details open><summary>直近の記録（最大5件・古い順）</summary><div id="history"></div></details>
+<details><summary>日付のみのフェーズ記録（記録順）</summary><div id="phases"></div></details>
+<details><summary>実行と再試験<small>　PM実行・受領</small></summary><div id="runs"></div></details>
+<details><summary>開始条件<small>　PM計画・受領</small></summary><div id="conditions"></div></details>
+<details><summary>成果物・状態の根拠</summary><div id="products"></div></details>
+<details id="proof"><summary>状態の根拠を見る</summary><pre id="identity"></pre><a id="log" target="_blank" rel="noopener">この実行のログを開く</a></details></div></article><article><details id="successors" hidden><summary id="targetLabel">合流先・後続工程</summary><div id="next"></div></details></article></div>
+</template>
+<script>
+(() => {
+const el = (tag, value, cls) => {
+  const element = document.createElement(tag);
+  if (value != null) element.textContent = value;
+  if (cls) element.className = cls;
+  return element;
+};
+function facts(container, values) {
+  const dl = el("dl");
+  for (const [label,value] of values) dl.append(el("dt",label),el("dd",value));
+  container.append(dl);
+}
+function logUrl(project, plan, run) {
+  return "/api/pm-run?" + new URLSearchParams({project,plan_hash:plan,dispatch_id:run.dispatch_id,run_id:run.run_id});
+}
+function eventTime(value) { return value ? dateText(value) : "時刻未記録"; }
+function reportNote(n,at) {
+  if (n.state !== "running") return "";
+  if (!n.last_report_at) return "作業項目の報告時刻は未記録";
+  if (Date.parse(at) - Date.parse(n.last_report_at) < 15000) return "";
+  return "直近15秒に新しい作業報告なし";
+}
+function taskObservation(section,heading,n,data,project) {
+  const current = n.current_items || [];
+  const running = n.state === "running";
+  const interval = at => running && at ? "（取得時点で " + elapsedText(at,data.fetched_at) + " 経過）" : "";
+  facts(section("current-work"),[
+    ["担当Skill",n.skill],["作業項目（担当側の申告）",current.map(item=>[item.item_id,item.text || "本文未報告"].filter(Boolean).join("　")).join(" ／ ") || "作業項目未報告"]
+  ]);
+  if (n.dispatch_id && !n.log_available) heading.append(el("p","根拠ログ未取得／照合不能 ・ Run状況未確認","notice"));
+  if (n.observation_issue) heading.append(el("p",n.observation_issue,"notice"));
+  const note = reportNote(n,data.fetched_at);
+  if (note) heading.append(el("p",note,"obs"));
+  facts(section("times"),[
+    ["PM履歴の読取完了",eventTime(data.pm_observed_at)],
+    ["Run開封",eventTime(n.run_opened_at) + interval(n.run_opened_at)],
+    ["作業項目の最終報告記録",eventTime(n.last_report_at) + interval(n.last_report_at)],
+    ["ログファイル最終更新",eventTime(n.updated_at)]
+  ]);
+  const history = (n.operation_history || []).slice(-5);
+  if (history.length) {
+    const list = el("ol",null,"history");
+    for (const entry of history) {
+      const row = el("li");
+      row.title = entry.event_id || "";
+      row.append(el("small",eventTime(entry.at) + "　" + entry.source + " · " + entry.kind),el("div",entry.text || [entry.subject_ref,entry.status].filter(Boolean).join("　")));
+      if (n.log_available && n.run_id) {
+        const link=el("a","根拠ログ");
+        link.href=logUrl(project,data.plan_hash,n);
+        link.dataset.eventProof=entry.event_id;
+        link.target="_blank"; link.rel="noopener"; link.title=entry.event_id;
+        link.setAttribute("aria-label",entry.kind+" の根拠ログ · "+entry.event_id);
+        row.append(link);
+      }
+      list.append(row);
+    }
+    section("history").append(list);
+  } else section("history").append(el("p","時刻付きの記録なし","muted"));
+  if (n.phase_history?.length) {
+    const list=el("ul",null,"history");
+    for (const entry of n.phase_history) list.append(el("li",[entry.date || "日付不明",entry.text,entry.source].filter(Boolean).join("　")));
+    section("phases").append(list);
+  }
+  const runs=n.runs || [], related=n.related_runs || [];
+  facts(section("runs"),[
+    ["この計画版・タスクのPM配信回数",n.dispatch_count == null ? "未記録" : n.dispatch_count + "回"],
+    ["照合できたPM実行",runs.length + "件"],
+    ["補助Runとの関連記録",related.length ? related.length + "件" : "未記録"],
+    ["理由・対象版が記録された再試験",related.some(r=>r.reason && r.version) ? related.filter(r=>r.reason && r.version).length + "件" : "未記録"],
+    ["直近の記録結果",n.last_result || history.filter(e=>e.kind==="check.result_recorded").at(-1)?.text || "未記録"],
+    ["テストコマンド実行数・失敗数","未記録"]
+  ]);
+  for (const r of [...runs,...related]) {
+    const link = el("a",r.run_id);
+    link.href=logUrl(project,data.plan_hash,r); link.target="_blank"; link.rel="noopener";
+    link.dataset.runProof=r.run_id;
+    const row=el("p",null,"runref");row.append(link);
+    if (related.includes(r)) {
+      row.append(el("div","対象版　" + (r.version || "未記録") + " ／ 理由　" + (r.reason || "未記録") + " ／ 結果　" + (r.result || "未記録")));
+      if (r.report_excerpt) row.append(el("div","PM受領済み報告の抜粋　" + r.report_excerpt));
+      if (r.report_status || r.report_ref) row.append(el("small","報告全体の判定・出典　" + [r.report_status,r.report_ref].filter(Boolean).join(" ／ ")));
+    } else {
+      row.append(el("span","　PM実行記録　" + (r.status || "未記録") + (r.reason ? " ／ " + r.reason : "")));
+    }
+    section("runs").append(row);
+  }
+}
+function conditions(container,n) {
+  const branches = n.prior_stage || [];
+  const confirmation = n.prior_confirmations || [];
+  facts(container,[
+    ["計画上の前工程",combined(n.previous_tasks)],
+    ["日程上の前提",n.task ? combined(n.dependencies) : "対象外（確認点）"],
+    ["必要な入力とPM受領",(n.inputs || []).map(id=>id + "（" + (n.received_inputs.includes(id) ? "受領済み" : "未受領") + "）").join("、") || "指定なし"],
+    ["前ステージの対象枝",branches.length ? branches.filter(b=>b.done).length + "／" + branches.length + "件完了　" + branches.map(b=>b.title+"（"+(b.done?"完了":"未完了")+"）").join("、") : "なし"],
+    ["先行確認",confirmation.map(c=>c.title+"（"+(c.confirmed?"確認済み":"確認待ち")+"）").join("、") || "なし"],
+    ["判断者・確認者",n.task ? "対象外（通常工程）" : combined(n.reviewers)],
+    ["判断基準",n.task ? "対象外（通常工程）" : (n.criteria || []).join("\n") || "未記録"]
+  ]);
+}
+const keyOf = n => JSON.stringify(n.task ? [n.detail_plan,n.task] : [n.id]);
+const dateText = value => value ? new Date(value).toLocaleString("ja-JP", {hour12:false}) : "未確認";
+function elapsedText(updated, observed) {
+  const seconds = Math.max(0,Math.floor((Date.parse(observed) - Date.parse(updated))/1000));
+  return Math.floor(seconds/60) + "分" + seconds%60 + "秒";
+}
+const combined = values => (values || []).join("、") || "なし";
+async function get(path, params, signal) {
+  const response = await fetch(path + "?" + new URLSearchParams(params), {cache:"no-store",signal});
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "取得失敗");
+  return data;
+}
+class ProgressBoard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({mode:"open"}).append(document.getElementById("pm-board-template").content.cloneNode(true));
+    this.$ = id => this.shadowRoot.getElementById(id);
+    for (const [id,open] of [["expand",true],["collapse",false]]) {
+      this.$(id).onclick = () => {
+        for (const panel of this.shadowRoot.querySelectorAll(".lower details")) panel.open = open;
+      };
+    }
+    this.project = new URLSearchParams(location.search).get("pm_project") || "";
+    this.$("project").onchange = () => {
+      this.project = this.$("project").value;
+      navigation.searchParams.set("pm_project",this.project);
+      updateNavigation();
+      this.selection = null;
+      this.snapshot = null;
+      this.clear();
+      this.refresh();
+    };
+  }
+  connectedCallback() {
+    const activate = () => {
+      const visible = document.body.dataset.panel === "plans";
+      if (visible === this.active) return;
+      this.active = visible;
+      if (visible) this.refresh(); else this.stop();
+    };
+    this.watch = new MutationObserver(activate);
+    this.watch.observe(document.body,{attributes:true,attributeFilter:["data-panel"]});
+    this.resize = new ResizeObserver(() => this.wires());
+    this.resize.observe(this.$("map"));
+    activate();
+  }
+  disconnectedCallback() {
+    this.stop(); this.watch.disconnect(); this.resize.disconnect(); this.active = false;
+  }
+  stop() {
+    clearTimeout(this.timer);
+    this.controller?.abort();
+  }
+  clear() {
+    this.$("project-intro").hidden = true;
+    this.$("summary").textContent = "";
+    for (const id of ["map","selection","next","count","identity","version","warning","spotlight"]) this.$(id).replaceChildren();
+    for (const id of ["section-tools","detail","successors"]) this.$(id).hidden = true;
+    this.$("version").textContent = "PM計画 未取得";
+    this.$("clock").textContent = "—";
+  }
+  async refresh() {
+    this.stop();
+    const ctl = this.controller = new AbortController();
+    try {
+      const {projects} = await get("/api/pm-projects",{},ctl.signal);
+      if (ctl.signal.aborted) return;
+      this.project ||= projects[0] || "";
+      const select = this.$("project");
+      const choices = [...projects];
+      if (this.project && !choices.includes(this.project)) choices.unshift(this.project);
+      if (JSON.stringify(choices) !== this.choices) {
+        select.replaceChildren(...choices.map(path => new Option(path,path)));
+        this.choices = JSON.stringify(choices);
+      }
+      select.value = this.project;
+      if (!this.project) { this.clear(); this.$("warning").textContent = "閲覧範囲にPMプロジェクトがありません。"; return; }
+      const data = await get("/api/pm-progress",{project:this.project},ctl.signal);
+      if (ctl.signal.aborted) return;
+      this.$("warning").textContent = "";
+      this.snapshot = data;
+      this.render();
+    } catch (error) {
+      if (!ctl.signal.aborted) this.$("warning").textContent = "取得失敗　" + error.message +
+        (this.snapshot ? "　最後に取得した状態を表示しています。" : "");
+    } finally {
+      if (!ctl.signal.aborted && this.active) this.timer = setTimeout(() => this.refresh(),15000);
+    }
+  }
+  render() {
+    const data = this.snapshot, map = this.$("map");
+    this.$("summary").textContent = data.project_summary || "";
+    this.$("project-intro").hidden = !data.project_summary;
+    const gates = i => data.milestones.filter(n => n.after_stage === i);
+    const columns = [gates(-1)];
+    data.stages.forEach((stage,i) => columns.push(stage,gates(i)));
+    this.columns = columns.filter(col => col.length);
+    this.nodes = this.columns.flat();
+    if (!this.selection && this.nodes.length) {
+      this.select(this.nodes.find(n => !n.task && n.state==="waiting") ||
+        this.nodes.find(n => n.state==="blocked") ||
+        this.nodes.find(n => ["running","waiting","unknown"].includes(n.state)) ||
+        this.nodes.find(n => n.state !== "done" && n.state !== "excluded") || this.nodes[0]);
+    }
+    const focused = this.shadowRoot.activeElement?.dataset.node;
+    const focusedRun = this.shadowRoot.activeElement?.dataset.runProof;
+    const focusedEvent = this.shadowRoot.activeElement?.dataset.eventProof;
+    const active = this.nodes.filter(n=>["running","waiting","blocked"].includes(n.state));
+    this.$("spotlight").textContent = active.length ? active.map(n=>n.label+"　"+n.title+
+      (!n.task && n.reviewers?.length ? "（"+combined(n.reviewers)+"）":"")).join("　／　") : "現在、実行中・受領待ち・要判断・停止の工程はありません。";
+    const fragments = this.columns.map(col => {
+      const stage = el("div",null,"stage");
+      col.forEach(n => {
+        const b = el("button",null,"node" + (n.task ? "" : " gate"));
+        b.dataset.node = keyOf(n); b.dataset.state = n.state;
+        b.append(el("b",n.title),el("span",n.label,"badge"));
+        const note = reportNote(n,data.fetched_at);
+        if (note) b.append(el("small",note,"muted"));
+        b.onclick = () => { this.select(n); this.details(); };
+        stage.append(b);
+      });
+      return stage;
+    });
+    const svg = document.createElementNS("http://www.w3.org/2000/svg","svg");
+    svg.setAttribute("aria-hidden","true");
+    map.style.gridTemplateColumns = "repeat(" + this.columns.length + ", minmax(0,1fr))";
+    map.style.minWidth = (this.columns.length * 104) + "px";
+    map.replaceChildren(svg,...fragments);
+    this.$("clock").textContent = dateText(data.fetched_at);
+    this.$("version").textContent = (data.approved ? "承認済み計画 " : "計画案 ") + data.plan_hash.slice(0,10);
+    this.$("count").textContent = data.stages.flat().length + "タスク・" + data.milestones.length + "確認点";
+    this.details();
+    if (focused) Array.from(map.querySelectorAll("button")).find(b=>b.dataset.node===focused)?.focus({preventScroll:true});
+    if (focusedEvent) Array.from(this.$("detail").querySelectorAll("[data-event-proof]")).find(a=>a.dataset.eventProof===focusedEvent)?.focus({preventScroll:true});
+    if (focusedRun) Array.from(this.$("detail").querySelectorAll("[data-run-proof]")).find(a=>a.dataset.runProof===focusedRun)?.focus({preventScroll:true});
+    this.wires();
+  }
+  select(n) {
+    this.selection = {key:keyOf(n),plan:this.snapshot.plan_hash,dispatch:n.dispatch_id,run:n.run_id};
+  }
+  wires() {
+    const map = this.$("map"), svg = map.querySelector("svg");
+    if (!svg || !map.clientWidth) return;
+    const origin = map.getBoundingClientRect(), cols = Array.from(map.querySelectorAll(".stage"));
+    const vertical = matchMedia("(max-width:800px)").matches;
+    svg.innerHTML = '<defs><marker id="pm-arrow" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L6 3 L0 6z" fill="#77918f"/></marker></defs>';
+    for (let i=1;i<cols.length;i++) {
+      for (const from of cols[i-1].children) for (const to of cols[i].children) {
+        const a=from.getBoundingClientRect(), b=to.getBoundingClientRect();
+        const x1=(vertical ? a.left+a.width/2 : a.right)-origin.left;
+        const y1=(vertical ? a.bottom : a.top+a.height/2)-origin.top;
+        const x2=(vertical ? b.left+b.width/2 : b.left)-origin.left;
+        const y2=(vertical ? b.top : b.top+b.height/2)-origin.top;
+        const path=document.createElementNS(svg.namespaceURI,"path");
+        path.setAttribute("d","M"+x1+" "+y1+" L"+x2+" "+y2);
+        path.setAttribute("stroke","#77918f"); path.setAttribute("marker-end","url(#pm-arrow)");
+        svg.append(path);
+      }
+    }
+  }
+  details() {
+    const data=this.snapshot, s=this.selection;
+    let n=this.nodes.find(item=>s && keyOf(item)===s.key);
+    if (n && (data.plan_hash!==s.plan || (s.dispatch && n.dispatch_id!==s.dispatch) || (s.run && n.run_id!==s.run))) n=null;
+    const headingArea=this.$("selection"), next=this.$("next");
+    headingArea.replaceChildren(); next.replaceChildren();
+    for (const id of ["section-tools","detail","successors"]) this.$(id).hidden=!n;
+    for (const b of this.$("map").querySelectorAll("button")) b.setAttribute("aria-pressed",String(!!n && keyOf(n)===b.dataset.node));
+    if (!n) { headingArea.textContent = s ? "選択した版・工程・実行は現在の記録と一致しません。工程を選び直してください。" : "工程がありません。"; return; }
+    this.select(n);
+    const heading=el("div",null,"current"), badge=el("b",n.label,"badge");
+    badge.dataset.state=n.state; heading.append(el("h3",n.title),badge); headingArea.append(heading);
+    for (const body of this.$("detail").querySelectorAll("details > div")) body.replaceChildren();
+    for (const id of ["current-work","times","history","phases","runs"]) {
+      this.$(id).parentElement.hidden = !n.task || (id==="phases" && !n.phase_history?.length);
+    }
+    facts(this.$("purpose"),[["目的",n.goal || "未記録"]]);
+    if (n.task) taskObservation(this.$,headingArea,n,data,this.project);
+    else headingArea.append(el("p","判断と確認条件はPM計画・受領記録に基づきます。","muted"));
+    conditions(this.$("conditions"),n);
+    facts(this.$("products"),[
+      ["引き渡す予定の成果物",n.task ? combined(n.outputs) : "対象外（確認点）"],
+      ["PM実行・受領",n.pm_status || n.label],["Runゲート",n.task ? n.run_phase || "未記録" : "対象外（確認点）"],
+      ["状態の理由",combined(n.reasons)]
+    ]);
+    this.$("identity").textContent = ["計画版　"+data.plan_hash,"詳細計画　"+(n.detail_plan || "—"),"工程　"+(n.task || n.id),"配信　"+(n.dispatch_id || "未配信"),"Run　"+(n.run_id || "未確認")].join("\n");
+    const log=this.$("log"); log.hidden=!(n.log_available && n.run_id); log.removeAttribute("href");
+    if(!log.hidden) log.href="/api/pm-run?"+new URLSearchParams({project:this.project,plan_hash:data.plan_hash,dispatch_id:n.dispatch_id,run_id:n.run_id});
+    const col=this.columns.findIndex(batch=>batch.includes(n));
+    const targets=this.columns[col+1] || [];
+    this.$("targetLabel").textContent=targets.length ? "合流先・後続工程" : "最終確認点の入力";
+    for (const target of targets.length ? targets : [n]) {
+      next.append(el("h3",target.title),el("p","必要な入力の受領　"+target.received_inputs.length+"／"+target.inputs.length+"件","muted"));
+      for (const id of target.inputs) {
+        const row=el("div",null,"ledger"), ok=target.received_inputs.includes(id);
+        row.append(el("span",id),el("b",ok?"受領済み":"未受領",ok?"ok":"wait")); next.append(row);
+      }
+      for (const reason of target.reasons || []) next.append(el("p",reason,"muted"));
+    }
+    if (targets.length && this.columns[col].length>1) {
+      const branches=this.columns[col].filter(item=>item.state!=="excluded");
+      const parallelProducts = new Set(branches.flatMap(branch=>branch.outputs || []));
+      for (const target of targets) {
+        const needed = target.inputs.filter(product=>parallelProducts.has(product));
+        if (needed.length) next.append(el("p","並列工程からの成果物　" + needed.filter(product=>target.received_inputs.includes(product)).length +
+          "／" + needed.length + "件受領","muted"));
+      }
+      next.append(el("p","先行ステージ　"+branches.filter(item=>item.state==="done").length+"／"+branches.length+"件完了","obs"));
+    }
+  }
+}
+customElements.define("pm-progress-board",ProgressBoard);
+})();
+</script>

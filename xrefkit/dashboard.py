@@ -24,6 +24,7 @@ from xrefkit.quality_issues import (
     decide_quality_issue, quality_decision_claims,
 )
 from xrefkit.plan_observation import artifact_path, load_plans, plan_panel
+from xrefkit.dashboard_pm import pm_project_roots, progress_view
 from xrefkit.work_management import confined_directory, load_workspaces
 from xrefkit.skillrun import (
     ACCEPTED_CLOSE_STATUSES,
@@ -1834,6 +1835,8 @@ def _html_page(payload: dict[str, object], *, console_area: str = "quality", csr
     <p id="plan-return" hidden><a href="#">計画の工程へ戻る</a></p>
     {audit_warning}
     <section id="plans" class="panel">
+      <pm-progress-board></pm-progress-board>
+      <h2>計画Skillの計画ファイル</h2>
       <p class="category-note">計画成果物 → 工程の詳細 → 実行モニタ。工程状態・プロセス進行・品質・承認は別の記録です。この画面は実行や再試行を起動しません。</p>
       <button id="refresh-plans" class="refresh-button" type="button">計画を更新</button>
       <label>作業領域 <select id="workspace-select">{workspace_options}</select></label>
@@ -1937,7 +1940,9 @@ def _html_page(payload: dict[str, object], *, console_area: str = "quality", csr
       const issue = document.getElementById("navigation-issue");
       let problems = [];
       document.getElementById("workspace-select").value = selectedWorkspace || "";
-      document.querySelectorAll(".plan-card").forEach(card => card.hidden = selectedWorkspace !== null && card.dataset.workspaceId !== selectedWorkspace);
+      const individualPlans = Array.from(document.querySelectorAll("#plans .plan-card, #plans .plan-error"));
+      individualPlans.forEach(card => card.hidden = selectedWorkspace !== null && card.dataset.workspaceId !== selectedWorkspace);
+      document.getElementById("individual-plan-empty").hidden = individualPlans.some(card => !card.hidden);
       if (selectedWorkspace !== null && !Array.from(document.querySelectorAll("#workspace-select option")).some(option => option.value === selectedWorkspace)) problems.push("指定された作業領域が利用できません（未登録・競合）。");
       if (requestedRunId !== null) {{
         const paths = new Set(Array.from(document.querySelectorAll(".filterable-run")).filter(run => run.dataset.runId === requestedRunId && (selectedWorkspace === null || run.dataset.workspaceId === selectedWorkspace)).map(run => run.dataset.runPath));
@@ -2057,6 +2062,8 @@ def _html_page(payload: dict[str, object], *, console_area: str = "quality", csr
         const response = await fetch(`/?t=${{Date.now()}}`, {{ cache: "no-store" }});
         if (!response.ok) throw new Error(`Dashboard refresh failed: ${{response.status}}`);
         const next = new DOMParser().parseFromString(await response.text(), "text/html");
+        const pmBoard = document.querySelector("pm-progress-board");
+        if (pmBoard) next.querySelector("pm-progress-board")?.replaceWith(pmBoard);
         document.querySelector("header").replaceWith(next.querySelector("header"));
         document.querySelector("main").replaceWith(next.querySelector("main"));
         bindDashboard();
@@ -2068,6 +2075,7 @@ def _html_page(payload: dict[str, object], *, console_area: str = "quality", csr
     }}
     bindDashboard();
   </script>
+  {progress_view()}
 </body>
 </html>"""
 
@@ -2559,6 +2567,41 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except (OSError, RuntimeError):
             _json_response(self, {"error": "quality decision storage unavailable"}, 503)
 
+    def _pm_progress(self, route: str, query: dict[str, list[str]]) -> None:
+        try:
+            roots = pm_project_roots(self.server.root)
+            if route == "/api/pm-projects":
+                _json_response(self, {"projects": list(roots)})
+                return
+            keys = query.get("project", [])
+            root = roots.get(keys[0]) if len(keys) == 1 else None
+            if root is None:
+                _json_response(self, {"error": "指定されたPMプロジェクトは閲覧範囲にありません。"}, 404)
+                return
+            from xrefkit_skills_project_management.progress_screen import project_snapshot, read_run_log
+
+            if route == "/api/pm-progress":
+                _json_response(self, project_snapshot(root))
+                return
+            plans, dispatches = query.get("plan_hash", []), query.get("dispatch_id", [])
+            run_ids = query.get("run_id", [])
+            if len(plans) != 1 or len(dispatches) != 1 or len(run_ids) != 1 or not run_ids[0]:
+                raise ValueError("missing run identity")
+            body = read_run_log(root, plans[0], dispatches[0], run_ids[0]).encode("utf-8")
+        except ImportError:
+            _json_response(self, {"error": "PMの進捗表示に対応したProject Managementパッケージが必要です。"}, 503)
+            return
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+            _json_response(self, {"error": "対応するPM記録を読み取れません。"}, 409)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         # Prevent a foreign Host from reading the local approval browser token.
@@ -2609,6 +2652,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         except (OSError, RuntimeError):
             _json_response(self, {"error": "record storage or verification unavailable"}, 503)
+            return
+        if parsed.path in {"/api/pm-projects", "/api/pm-progress", "/api/pm-run"}:
+            self._pm_progress(parsed.path, parse_qs(parsed.query))
             return
         if parsed.path == "/artifact":
             values = parse_qs(parsed.query).get("path", [])
