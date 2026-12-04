@@ -21,6 +21,7 @@ def _print_help() -> None:
         "  gateway    prepare inputs, route model work, and evaluate retry feedback\n"
         "  governance prepare bounded governance entries and validate host results\n"
         "  skill      discover, validate, run, verify, and close Skills\n"
+        "  skill-knowledge-audit  generate a local HTML report of Skill and Knowledge links\n"
         "  workflow   run the generic protocol for instructions without a Skill\n"
         "  host       run host-compatibility evidence checks\n"
         "  tools      list and run XID-backed client tools\n"
@@ -46,6 +47,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     command = args[0]
+    if command == "skill-knowledge-audit":
+        from .skill_knowledge_audit import main as audit_main
+
+        return audit_main(args[1:])
     if command == "governance":
         from .governance_entry_cli import main as governance_main
 

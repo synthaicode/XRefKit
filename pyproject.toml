@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xrefkit"
-version = "0.7.14"
+version = "0.7.15"
 description = "Portable XID, Skill, Knowledge, workflow, and MCP runtime for XRefKit"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -27,7 +27,7 @@ where = ["."]
 include = ["xrefkit*"]
 
 [tool.setuptools.package-data]
-xrefkit = ["resources/**/*"]
+xrefkit = ["resources/**/*", "skill_knowledge_audit.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
