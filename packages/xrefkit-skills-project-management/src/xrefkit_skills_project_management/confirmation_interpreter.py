@@ -11,9 +11,6 @@ from .schedule import ScheduleError
 
 
 def interpret(request):
-    executable = (shutil.which("codex.exe") if os.name == "nt" else None) or shutil.which("codex")
-    if not executable:
-        raise ScheduleError("Codex CLI is required for --codex-interpret")
     current = request["current"]
     plan = current["plan"] if current else None
     submission = request["submission"]
@@ -32,14 +29,26 @@ def interpret(request):
         "from an existing route even when their wording is similar.\n" +
         json.dumps(context, ensure_ascii=False)
     )
-    with tempfile.TemporaryDirectory(prefix="xrefkit-confirmation-") as temp:
+    return run_json_prompt(prompt)
+
+
+def run_json_prompt(prompt, *, schema=None):
+    executable = (shutil.which("codex.exe") if os.name == "nt" else None) or shutil.which("codex")
+    if not executable:
+        raise ScheduleError("Codex CLI is required for this analysis")
+    with tempfile.TemporaryDirectory(prefix="xrefkit-analysis-") as temp:
         output = Path(temp, "result.json")
+        options = []
+        if schema is not None:
+            schema_path = Path(temp, "schema.json")
+            schema_path.write_text(json.dumps(schema), encoding="utf-8")
+            options.extend(["--ephemeral", "--output-schema", str(schema_path)])
         try:
-            subprocess.run([executable, "exec", "--sandbox", "read-only", "--skip-git-repo-check",
+            subprocess.run([executable, "exec", "--sandbox", "read-only", "--skip-git-repo-check", *options,
                             "--output-last-message", str(output), "-"], cwd=temp,
                            input=prompt.encode("utf-8"), stdout=subprocess.DEVNULL, check=True, timeout=180)
         except subprocess.TimeoutExpired as exc:
-            raise ScheduleError("confirmation interpretation timed out") from exc
+            raise ScheduleError("Codex analysis timed out") from exc
         if not output.is_file() or not (message := output.read_text(encoding="utf-8-sig").strip()):
-            raise ScheduleError("Codex returned no confirmation analysis; check its connection and retry")
+            raise ScheduleError("Codex returned no confirmation analysis or criteria result; check its connection and retry")
         return json.loads(message)

@@ -1,6 +1,6 @@
 # XRefKit Project Management
 
-Distribution: **xrefkit-skills-project-management 0.1.7**.
+Distribution: **xrefkit-skills-project-management 0.1.10**.
 Package ID: `xrefkit.skills.project_management`.
 
 Use the installed `xrefkit-pm confirm` command to submit stakeholder text to an approved process plan. See the [confirmation intake and runner contract](src/xrefkit_skills_project_management/docs/packs/project-management/process.md).
@@ -22,6 +22,34 @@ Five native SkillDefinitions form one Project Management job:
 Technical investigation, quality verification and final agreement judgments retain
 their existing owners. Project Knowledge supplies actual settings. No project
 values, custom UI, Azure attachment adapter or generic work tracker is bundled.
+
+## Learn domain agreement points
+
+Markdown input is supported by the base install. For XLSX and text-based PDF input, install the documents extra with `python -m pip install "xrefkit-skills-project-management[documents]"`. Select the domain and its source documents. Mark designated decisions and operative standards with `--rule` and illustrative material with `--artifact`.
+
+```shell
+xrefkit-pm inspect-artifacts --rule meeting-decision.md --artifact previous-form.xlsx --out passages.json
+xrefkit-pm extract-agreements PROJECT passages.json --domain ledger --codex
+xrefkit-pm list-agreements PROJECT --domain ledger
+xrefkit-pm show-agreement PROJECT XID CONTENT_HASH --domain ledger
+```
+
+The extractor identifies the decision, applicable conditions, supported conclusion, parties where known, and verbatim source evidence. A finding based on examples is an inference. A conflict includes both citations. The analyst assesses whether a passage establishes a decision. The host checks citation identity and exact text and permits `agreed` only when all cited sources were designated as rules. Review the condition and passages before applying an agreement to another task. Each revision can be retrieved by domain, XID and content hash. To revise an existing point, include its exact reference in the input's `previous_agreements` list. The analysis adapter can also be supplied with `--host COMMAND ...`.
+
+To use selected agreement revisions in a local Brownfield decision, save their
+`xid` and `content_hash` pairs as a JSON array in `selected.json`. Generate
+the receiver's evidence packet and Core catalog from the exact same revisions:
+
+```shell
+python -m xrefkit_skills_project_management.agreement_handoff PROJECT selected.json --domain ledger > skill-input.json
+```
+
+Add `--domain-knowledge-catalog skill-input.json --knowledge-input domain_agreements=XID[,XID]`
+to the receiving Skill Run. Pass the packet's `agreements` to its executor.
+Check each condition against the task and record the selected XID, content hash
+and resulting decision in the output. The packet is project-local evidence.
+Inferred or conflicting findings remain available through `show-agreement`
+for clarification. Publishing to other projects uses the normal governance route.
 
 ## Human View and current Issue record
 
@@ -80,9 +108,9 @@ Skill Run to the host. Planning and startup both require access to PyPI.
 
 ## Readiness and installation
 
-All five definitions are **trial**, following explicit user approval and a
+The five coordination definitions are **trial**, following explicit user approval and a
 bundled authoring/readiness bootstrap observation. Actual project operation is
-not established by that observation. Packaged governance is explicitly bound in the manifest and
+not established by that observation. The stable domain agreement learning definition has a separate accepted trial and Brownfield handoff observation. Packaged governance is explicitly bound in the manifest and
 checked against each definition's exact hash. This package requires Core
 `>=0.7.16,<0.8.0` for native package-governance support. Publication and public
 availability are verified separately from source and candidate-build validation.
@@ -90,11 +118,11 @@ availability are verified separately from source and candidate-build validation.
 Install after compatible Core and this package are published:
 
 ```console
-python -m pip install xrefkit-skills-project-management==0.1.7
+python -m pip install xrefkit-skills-project-management==0.1.10
 ```
 
 MCP discovery uses the normal `xrefkit.skill_packages` entry point and the enabled
-package ID above. It exposes the five methods and their trial governance.
+package ID above. It exposes the five trial coordination methods and the stable domain agreement learning method.
 Semantic selection needs no user-supplied Skill name. Trial runs still require
 instruction-derived runtime inputs and applicable project prerequisites. Supply
 the packaged `governance/skills/<skill_id>.json` to any direct CLI
@@ -122,7 +150,7 @@ PR checks use the local candidate Core. Release install checks require compatibl
 Core from PyPI and fail if it is absent; publish cannot precede those checks.
 
 Publication requires a separate authorized release and the tag matching
-`xrefkit-skills-project-management-v0.1.7`. No tag or upload is created by
+`xrefkit-skills-project-management-v0.1.10`. No tag or upload is created by
 preparation. Configure PyPI pending Trusted Publisher with owner `synthaicode`,
 repository `XRefKit`, workflow `python-skill-project-management-package.yml`,
 environment `pypi`; existing OIDC publishing needs no API-token secret.

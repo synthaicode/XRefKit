@@ -15,7 +15,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from xrefkit.skill_definition_governance import validate_governance_record
 
-SKILLS = ("progress_rules_setup", "requirements_discovery_coordination", "work_progress_coordination", "pm_coordination_setup", "pm_decision_coordination")
+SKILLS = ("progress_rules_setup", "requirements_discovery_coordination", "work_progress_coordination", "pm_coordination_setup", "pm_decision_coordination", "domain_agreement_learning")
 PACKAGE = "packages/xrefkit-skills-project-management/src/xrefkit_skills_project_management"
 
 
@@ -24,7 +24,8 @@ def source_assets(root: Path):
     sources += ["skills/packs/project-management/progress_rules_setup/references/persistence_handoff.md",
                 "docs/packs/project-management/entry.md", "docs/packs/project-management/scheduling.md",
                 "docs/packs/project-management/process.md", "skills/packs/project-management/pack.md",
-                "observations/2026-11-14_project_management_trial_authoring.md"]
+                "observations/2026-11-14_project_management_trial_authoring.md",
+                "observations/2026-12-05_domain_agreement_learning_stable.md"]
     mapped = set(sources)
     result: dict[str, bytes] = {}
     provenance = []
@@ -90,7 +91,7 @@ def generate(root: Path) -> dict[str, bytes]:
     manifest = {"package_id":"xrefkit.skills.project_management","package_type":"skill_package",
                 "version":version,"requires":{"xrefkit_core":">=2.0.0 <3.0.0"},
                 "provides":{"skills":provided},"contract":{},
-                "metadata":{"display_name":"Project Management","maturity_note":"trial; authoring/readiness bootstrap, not operational validation",
+                "metadata":{"display_name":"Project Management","maturity_note":"stable domain agreement learning; five trial coordination methods",
                             "routing_entry":"docs/packs/project-management/entry.md"}}
     result["package_manifest.yaml"] = yaml.safe_dump(manifest,sort_keys=False).encode()
     result["source_manifest.json"] = (json.dumps({"schema_version":1,"sources":provenance,

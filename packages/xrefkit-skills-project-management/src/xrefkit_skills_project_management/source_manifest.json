@@ -27,14 +27,19 @@
       "packaged_sha256": "344a1a47ec069673b99f801fb8c89952fb048b227cefa0cbe2a37f5241d5235c"
     },
     {
+      "source": "skills/packs/project-management/domain_agreement_learning/SKILL.v1.md",
+      "source_sha256": "f939fc53773ccec593dc2e7a5717e2a8d80c99c06774a50f0d3c7123217dae49",
+      "packaged_sha256": "f939fc53773ccec593dc2e7a5717e2a8d80c99c06774a50f0d3c7123217dae49"
+    },
+    {
       "source": "skills/packs/project-management/progress_rules_setup/references/persistence_handoff.md",
       "source_sha256": "570c863a0e0a390a9221a873d018e96baa919acb4d4e37ff958d678f8a553eca",
       "packaged_sha256": "f8b8560630b0f554ccf2064f474f033110dac9186416e26b674930165deccfb6"
     },
     {
       "source": "docs/packs/project-management/entry.md",
-      "source_sha256": "0dac8ac3e3b8ec9809d15f3bff22d6a3968c04f389baa1b9c7db9cc47e714588",
-      "packaged_sha256": "0dac8ac3e3b8ec9809d15f3bff22d6a3968c04f389baa1b9c7db9cc47e714588"
+      "source_sha256": "3cbd79a9c6fb5a85bbb298852ba077ab24bba959ec39257007e4a832a08a8d73",
+      "packaged_sha256": "3cbd79a9c6fb5a85bbb298852ba077ab24bba959ec39257007e4a832a08a8d73"
     },
     {
       "source": "docs/packs/project-management/scheduling.md",
@@ -48,13 +53,18 @@
     },
     {
       "source": "skills/packs/project-management/pack.md",
-      "source_sha256": "95de60480f04d0ea8f2b8003f54486495701c38c7d7417a9e517e0fcbc25b44e",
-      "packaged_sha256": "95de60480f04d0ea8f2b8003f54486495701c38c7d7417a9e517e0fcbc25b44e"
+      "source_sha256": "b0a9636a8bc0688e88737e5c0836fda26016afecc7327e3bdfd36555d37834a9",
+      "packaged_sha256": "b0a9636a8bc0688e88737e5c0836fda26016afecc7327e3bdfd36555d37834a9"
     },
     {
       "source": "observations/2026-11-14_project_management_trial_authoring.md",
       "source_sha256": "ef9348ad57c59328933909ee5b4fba2b6ab37dc333f965daa140ec3a7b6e4f85",
       "packaged_sha256": "ef9348ad57c59328933909ee5b4fba2b6ab37dc333f965daa140ec3a7b6e4f85"
+    },
+    {
+      "source": "observations/2026-12-05_domain_agreement_learning_stable.md",
+      "source_sha256": "a232eaf35eed88035c3c57634e226d687299039fb441210c9646c9c242e792eb",
+      "packaged_sha256": "a232eaf35eed88035c3c57634e226d687299039fb441210c9646c9c242e792eb"
     }
   ],
   "transform": "repository-external XID links become navigation URLs; packaged governance rebinds exact transformed bytes"

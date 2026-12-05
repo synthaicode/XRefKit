@@ -416,6 +416,11 @@ Current family paths:
   - skill_doc: `skills/packs/project-management/pm_decision_coordination/SKILL.v1.md`
   - governance: `governance/skills/pm_decision_coordination.json` (trial; authoring/readiness observation)
 
+- `domain_agreement_learning`:
+  - summary: learn the decisions stakeholders agreed on from domain records and hand exact Knowledge versions and evidence to a receiving Skill
+  - skill_doc: `skills/packs/project-management/domain_agreement_learning/SKILL.v1.md`
+  - governance: `governance/skills/domain_agreement_learning.json` (stable)
+
 ## Notes
 
 - Keep this file lightweight; adopted metadata and method belong in `SKILL.v1.md`.

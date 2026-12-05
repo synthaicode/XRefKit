@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "skill_id": "domain_agreement_learning",
+  "definition_xid": "9C85E6DA37F1",
+  "definition_content_hash": "f939fc53773ccec593dc2e7a5717e2a8d80c99c06774a50f0d3c7123217dae49",
+  "maturity": "stable",
+  "observation_refs": [
+    "observations/2026-12-05_domain_agreement_learning_stable.md"
+  ],
+  "governance_refs": [],
+  "promotion": {
+    "decision": "approved",
+    "target_maturity": "stable",
+    "authority": "human:repository-user",
+    "decided_at": "2026-12-05T08:30:30Z",
+    "basis_refs": [
+      "observations/2026-12-05_domain_agreement_learning_stable.md"
+    ]
+  }
+}

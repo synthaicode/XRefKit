@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10
+
+- Publish stable `domain_agreement_learning` with document readers, domain-scoped versioned agreement extraction, and a Brownfield Skill Run handoff.
+
 ## 0.1.9
 
 - Generate project summaries from the initial request and requirements analysis. Preserve source references across clarification and plan revisions, and keep execution reports out of the summary.
