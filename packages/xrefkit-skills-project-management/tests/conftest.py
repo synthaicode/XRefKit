@@ -7,6 +7,9 @@ from packaging.version import Version
 
 def pytest_ignore_collect(collection_path, config):
     introduced = {
+        "test_agreement_handoff.py": "0.1.10",
+        "test_artifact_sources.py": "0.1.10",
+        "test_domain_agreements.py": "0.1.10",
         "test_human_report.py": "0.1.4",
         "test_next_step_readiness.py": "0.1.4",
         "test_process.py": "0.1.6",

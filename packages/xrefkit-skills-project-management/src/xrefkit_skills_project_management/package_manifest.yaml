@@ -1,6 +1,6 @@
 package_id: xrefkit.skills.project_management
 package_type: skill_package
-version: 0.1.9
+version: 0.1.10
 requires:
   xrefkit_core: '>=2.0.0 <3.0.0'
 provides:
@@ -25,8 +25,12 @@ provides:
     xid: C8E4A1D760B3
     path: skills/packs/project-management/pm_decision_coordination/SKILL.v1.md
     governance_path: governance/skills/pm_decision_coordination.json
+  - id: domain_agreement_learning
+    xid: 9C85E6DA37F1
+    path: skills/packs/project-management/domain_agreement_learning/SKILL.v1.md
+    governance_path: governance/skills/domain_agreement_learning.json
 contract: {}
 metadata:
   display_name: Project Management
-  maturity_note: trial; authoring/readiness bootstrap, not operational validation
+  maturity_note: stable domain agreement learning; five trial coordination methods
   routing_entry: docs/packs/project-management/entry.md

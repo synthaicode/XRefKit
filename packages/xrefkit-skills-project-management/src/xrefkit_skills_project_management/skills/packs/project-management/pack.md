@@ -6,6 +6,7 @@
 - pack_id: `project-management`
 - summary: establish project progress rules, coordinate iterative requirements discovery, and guide contributors using recorded prerequisites and independent quality decisions, and support PM decisions and stakeholder agreement
 - maturity: `trial`
+- stable_skill: `domain_agreement_learning`
 - depends_on:
   - os_contract_version: `1`
 - entry: `../../../docs/packs/project-management/entry.md#xid-78C2A5F1D903`
@@ -15,6 +16,7 @@
   - `skills/packs/project-management/work_progress_coordination`
   - `skills/packs/project-management/pm_coordination_setup`
   - `skills/packs/project-management/pm_decision_coordination`
+  - `skills/packs/project-management/domain_agreement_learning`
 - uses_skills:
   - `skills/packs/business-intake/business_learning_interview`
   - `skills/investigation_flow`
@@ -29,7 +31,7 @@
 - inputs: purpose and current clues, project-selected rules and records, human answers, evidence and separate quality decisions
 - outputs: confirmed setup or setup gaps, iterative discovery records, scoped next actions, persistent artifacts, PM judgments with agreement-to-quality traceability, bounded start choices and explicit human handoffs
 
-Project-specific Knowledge is selected by the five definitions' query needs;
+The five coordination definitions select project Knowledge through their query needs;
 no fictional project settings are bundled. The used operating-model Knowledge
 applies only when its corresponding persistence adapter is selected. Existing
 technical Skills and quality ownership remain external handoff dependencies.

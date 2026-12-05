@@ -15,6 +15,7 @@ on:
       - "skills/packs/project-management/**"
       - "governance/skills/*coordination.json"
       - "governance/skills/progress_rules_setup.json"
+      - "governance/skills/domain_agreement_learning.json"
       - "governance/skills/pm_coordination_setup.json"
       - "docs/packs/project-management/**"
       - "xrefkit/**"
@@ -125,6 +126,12 @@ jobs:
             --required-member xrefkit_skills_project_management/governance/skills/pm_coordination_setup.json \
             --required-member xrefkit_skills_project_management/skills/packs/project-management/pm_decision_coordination/SKILL.v1.md \
             --required-member xrefkit_skills_project_management/governance/skills/pm_decision_coordination.json \
+            --required-member xrefkit_skills_project_management/skills/packs/project-management/domain_agreement_learning/SKILL.v1.md \
+            --required-member xrefkit_skills_project_management/governance/skills/domain_agreement_learning.json \
+            --required-member xrefkit_skills_project_management/observations/2026-12-05_domain_agreement_learning_stable.md \
+            --required-member xrefkit_skills_project_management/agreement_handoff.py \
+            --required-member xrefkit_skills_project_management/domain_agreements.py \
+            --required-member xrefkit_skills_project_management/artifact_sources.py \
             --manifest-output artifact-manifest.txt
       - name: Scan built artifacts with ClamAV
         shell: bash
@@ -154,7 +161,8 @@ jobs:
         shell: bash
         run: |
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then python -m pip install .; fi
-          python -m pip install "$(find dist -name 'xrefkit_skills_project_management-*.whl' -print -quit)"
+          wheel="$(find dist -name 'xrefkit_skills_project_management-*.whl' -print -quit)"
+          python -m pip install "$wheel[test]"
           python - <<'PY'
           from xrefkit_skills_project_management import package_root
           assert (package_root() / "package_manifest.yaml").is_file()

@@ -21,6 +21,7 @@ from xrefkit_skills_project_management import package_root
 # Keep explicit release expectations so missing new assets cannot pass silently.
 BASE_SKILLS = ('progress_rules_setup', 'requirements_discovery_coordination', 'work_progress_coordination')
 RELEASE_SKILLS = {
+    '0.1.10': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination', 'domain_agreement_learning'),
     '0.1.0a1': BASE_SKILLS,
     '0.1.0a2': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.0': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
@@ -36,7 +37,7 @@ RELEASE_SKILLS = {
 }
 INSTALLED_VERSION = Version(version('xrefkit-skills-project-management')).public
 EXPECTED_SKILLS = RELEASE_SKILLS[INSTALLED_VERSION]
-TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.1.9'}
+TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.1.9', '0.1.10'}
 EXPECTED_MATURITY = 'trial' if INSTALLED_VERSION in TRIAL_RELEASES else 'draft'
 
 
@@ -54,8 +55,9 @@ def test_installed_discovery_and_governance(tmp_path):
     assert set(entries)==set(EXPECTED_SKILLS)
     for provided in candidate.manifest.provides.skills:
         entry=entries[provided.id]
-        assert entry.maturity==EXPECTED_MATURITY
-        assert entry.maturity_governance['promotion']['decision']==('approved' if EXPECTED_MATURITY=='trial' else 'not_requested')
+        expected = "stable" if provided.id == "domain_agreement_learning" else EXPECTED_MATURITY
+        assert entry.maturity == expected
+        assert entry.maturity_governance['promotion']['decision']==('approved' if expected in {'trial', 'stable'} else 'not_requested')
         assert entry.definition_format=='skill_definition_v1'
         body=(package_root()/provided.path).read_bytes()
         governance=json.loads((package_root()/provided.governance_path).read_text())
@@ -123,15 +125,17 @@ def test_package_contains_no_project_configuration_or_adapter():
                           for ep in distribution("xrefkit-skills-project-management").entry_points)
     assert has_process_cli == (Version(INSTALLED_VERSION) >= Version("0.1.6"))
     assert ("docs/packs/project-management/process.md" in {row["source"] for row in source["sources"]}) == has_process_cli
-    assert len(source['sources']) == len(EXPECTED_SKILLS) + (5 if INSTALLED_VERSION in TRIAL_RELEASES else 3) + int(has_process_cli)
+    assert len(source['sources']) == len(EXPECTED_SKILLS) + (5 if INSTALLED_VERSION in TRIAL_RELEASES else 3) + int(has_process_cli) + int("domain_agreement_learning" in EXPECTED_SKILLS)
 
 
-def test_shared_persistence_procedure_is_reachable_from_all_native_methods():
+def test_shared_persistence_procedure_is_reachable_from_coordination_methods():
     root = package_root()
     reference = (root / (
         'skills/packs/project-management/progress_rules_setup/references/persistence_handoff.md'
     )).resolve(strict=True)
     for provided in package().manifest.provides.skills:
+        if provided.id == "domain_agreement_learning":
+            continue
         method = (root / provided.path).read_text(encoding='utf-8')
         matches = re.findall(r'\]\(([^)#]+)#xid-62A9D4E7B103\)', method)
         assert any(((root / provided.path).parent / target).resolve() == reference

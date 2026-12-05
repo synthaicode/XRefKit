@@ -6,8 +6,10 @@
 Project Management groups five work-practice Skills for one coordination job.
 It does not replace technical investigation, quality verification or human
 agreement. The [pack manifest](../../../skills/packs/project-management/pack.md#xid-6A37D1F9B804)
-owns the grouping; each Skill is public trial with exact external governance and
-an authoring/readiness bootstrap observation, not a claim of actual project use.
+owns the grouping and records five trial coordination methods. When a project
+needs to learn decisions from existing documents, route to the stable
+[domain agreement learning Skill](../../../skills/packs/project-management/domain_agreement_learning/SKILL.v1.md#xid-9C85E6DA37F1).
+It returns versioned, project-scoped Knowledge with evidence for a receiving Skill.
 
 ```mermaid
 flowchart TD
@@ -195,16 +197,16 @@ records before seeking production migration approval.
 ## Distribution
 
 The PyPI distribution is `xrefkit-skills-project-management` version
-`0.1.3`, package ID `xrefkit.skills.project_management`. It packages the native
-definitions, shared persistence reference, bound trial governance, bootstrap
-observation and this entry. The [scheduling interface](scheduling.md#xid-73E20A8D9C51)
+`0.1.10`, package ID `xrefkit.skills.project_management`. It packages the native
+definitions, shared persistence reference, per-Skill governance, promotion
+observations and this entry. The [scheduling interface](scheduling.md#xid-73E20A8D9C51)
 adds structured Decision/Execution plans, immutable Gantt history, deterministic
 CPM/remaining forecasts and Brownfield impact handoffs.
 Distribution and grouping do not grant maturity. Existing technical and storage
 Skills are selected only when available and applicable; absent dependencies are
 explicit handoffs, not copied procedures or automatic integrations.
 
-This package requires Core `>=0.7.5,<0.8.0` for packaged native governance.
+This package requires Core `>=0.7.16,<0.8.0` for packaged native governance.
 Core `0.7.4` cannot supply that guarantee. Build/installation checks against a
 local candidate Core do not establish public installability.
 See the package README for the release prerequisites and supported entry point.
