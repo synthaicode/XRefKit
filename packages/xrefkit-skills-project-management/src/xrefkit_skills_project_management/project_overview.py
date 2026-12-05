@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .public_binding import label as public_skill_label
 
+from . import project_brief
 from . import process as p
 
 
@@ -46,14 +47,15 @@ def render(root, as_of):
             proposal_lines.extend(f'  - {task["id"]}　{public_skill_label(task["public_skill_lock"])}'
                                   for task in group["tasks"] if "public_skill_lock" in task)
     if digest is None:
-        return "\n".join(["# プロジェクト全体報告", "", "承認済み計画はありません。", *proposal_lines])
+        summary = [project_brief.summary(root, proposals[-1], events, plans), ""] if proposals else []
+        return "\n".join(["# プロジェクト全体報告", "", *summary, "承認済み計画はありません。", *proposal_lines])
     schedules, actuals = {}, {}
     master = p._current(root, events, schedules=schedules, actuals=actuals)
     plan = master["plan"]
     states = p._progress(master, p._task_states(master, schedules, actuals, as_of), as_of)
     milestones = {row["id"]: row for row in plan["milestones"]}
     latest = {(row["milestone"], row["actor"]): row for row in reviews}
-    lines = [f'# {plan["project"]}　全体報告', "", f'**ゴール**　{plan["goal"]}',
+    lines = [f'# {plan["project"]}　全体報告', "", project_brief.summary(root, plan, events, plans), "", f'**ゴール**　{plan["goal"]}',
              f'**現在地**　現行計画の確認点 {len(milestones)} 件のうち {len(master["confirmed"])} 件が成立。'
              f'承認計画は第 {len(approvals)} 版。稼働日の判定基準は {as_of}。', "",
              "## 何を実現するか", ""]

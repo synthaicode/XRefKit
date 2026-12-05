@@ -28,6 +28,7 @@ RELEASE_SKILLS = {
     '0.1.2': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.3': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.4': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
+    '0.1.9': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.8': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.7': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
     '0.1.6': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
@@ -35,7 +36,7 @@ RELEASE_SKILLS = {
 }
 INSTALLED_VERSION = Version(version('xrefkit-skills-project-management')).public
 EXPECTED_SKILLS = RELEASE_SKILLS[INSTALLED_VERSION]
-TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8'}
+TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.1.9'}
 EXPECTED_MATURITY = 'trial' if INSTALLED_VERSION in TRIAL_RELEASES else 'draft'
 
 

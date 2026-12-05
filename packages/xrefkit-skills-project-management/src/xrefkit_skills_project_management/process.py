@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 from . import confirmation_routing as routing
-from . import public_binding
+from . import project_brief, public_binding
 from .schedule import (
     Calendar, ScheduleError, _bytes, _date, _fields, _hash, _label, _lock, _refs,
     _require, _text, read_history,
@@ -47,7 +47,9 @@ def validate(plan):
     _fields(plan, ("schema_version", "project", "goal", "rules_ref",
                    "stakeholders", "requirements", "policies", "milestones",
                    "work_groups", "detail_plans", "reuse"),
-            ("change_reason", "execution_order", "analysis_sources", "quality_model", "recovery_basis", "routing_basis"))
+            ("change_reason", "execution_order", "analysis_sources", "quality_model", "recovery_basis", "routing_basis", "project_brief"))
+    if "project_brief" in plan:
+        project_brief.validate(plan["project_brief"])
     _require(type(plan["schema_version"]) is int and plan["schema_version"] in (1, 2),
              "unsupported process schema")
     for field in ("project", "goal", "rules_ref"):
@@ -843,6 +845,19 @@ def _interpret(root, submission, as_of, analyzer, runner, *, continue_plan=False
         } if digest else None,
         "proposals": {key: plan for key, plan in plans.items() if key not in approved},
     }
+    initial = None
+    brief = None
+    if trigger == "request" and not digest and not recovery:
+        initial = project_brief.initial_request(root, submission, existing_plans=bool(plans))
+        if initial:
+            task["overview_contract"] = {
+                "version": 1, "initial_request": initial,
+                "instruction": "For the first project plan return overview_version=1 and overview with "
+                    "background quoted from initial_request.text and purpose quoted from your findings. "
+                    "If clarification supplied the missing background, quote submission.text for background. "
+                    "Select only the original problem and intended outcome. Exclude execution status, tests, "
+                    "implementation and acceptance results. If either source is missing ask for clarification.",
+            }
     if continue_plan and recovery and recovery["stage"] == "replanning":
         task["stage"] = "replanning"
     if trigger == "stakeholder_confirmation":
@@ -884,8 +899,18 @@ def _interpret(root, submission, as_of, analyzer, runner, *, continue_plan=False
         return _interpret(root, submission, as_of, analyzer, runner, continue_plan=True)
     if task["stage"] == "requirements_analysis" and "trigger" in submission:
         _require(result.get("status") == "analyzed", "assigned requirements task requires analysis findings")
+    if initial and "overview" not in result:
+        _require(_events(root) == events, "project records changed during requirements analysis; analyze the input again")
+        return {"stop": "needs_clarification", "questions": [
+            "初回依頼で解決したい問題と、要件整理で確認した目的を示してください。"
+            "要件整理の応答には背景と目的の根拠箇所を overview として含めてください。"
+        ]}
     if task["stage"] == "requirements_analysis" and result.get("status") == "analyzed":
-        _fields(result, ("status", "findings"))
+        _fields(result, ("status", "findings"), ("overview", "overview_version") if initial else ())
+        if initial:
+            _require(type(result.get("overview_version", 1)) is int and result.get("overview_version", 1) == 1,
+                     "version 1 requirements analysis needs background and purpose")
+            brief = project_brief.from_analysis(root, initial, submission, result)
         findings = _text(result["findings"], "requirements findings")
         result = analyzer({**task, "stage": "planning" if digest is None else "replanning",
                            "findings": findings})
@@ -897,9 +922,17 @@ def _interpret(root, submission, as_of, analyzer, runner, *, continue_plan=False
     _fields(result, ("status", "operation", "record"))
     _require(result["status"] == "ready", "invalid requirements analysis status")
     _require(isinstance(result["record"], dict), "requirements analysis record must be an object")
+    # Only the requirements stage may author a native brief through intake.
+    # A planner can copy an earlier plan, or see a status report during recovery.
+    # Neither makes that planner the source of new background or purpose.
+    proposal = {key: value for key, value in result["record"].items() if key != "project_brief"}
+    if brief is not None:
+        proposal["project_brief"] = brief
+    elif digest and "project_brief" in plans[digest]:
+        proposal["project_brief"] = plans[digest]["project_brief"]
     if recovery:
         _require(result["operation"] == "propose", "replanning task may only produce a proposal")
-        proposal = {**result["record"], "recovery_basis": recovery["recovery_basis"]}
+        proposal["recovery_basis"] = recovery["recovery_basis"]
         master = _current(root, events)
         if master["unrouted_items"]:
             proposal["routing_basis"] = routing.basis(master)
@@ -910,7 +943,6 @@ def _interpret(root, submission, as_of, analyzer, runner, *, continue_plan=False
         return receive(root, "propose", proposal, as_of, runner,
                        analysis_basis=_hash(_bytes(events)), source_ref=submission["source_ref"])
     _require(result["operation"] == "propose", "request tasks may only produce a plan proposal")
-    proposal = result["record"]
     if digest:
         master = _current(root, events)
         if master["unrouted_items"]:
