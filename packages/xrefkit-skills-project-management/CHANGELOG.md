@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9
+
+- Generate project summaries from the initial request and requirements analysis. Preserve source references across clarification and plan revisions, and keep execution reports out of the summary.
+
 ## 0.1.7
 
 - Pin public stable Brownfield design and test Skills at proposal time and verify their Core Run provenance before accepting a handoff.

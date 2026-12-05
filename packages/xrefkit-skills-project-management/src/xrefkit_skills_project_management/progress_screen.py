@@ -7,7 +7,7 @@ from os import fstat
 from pathlib import Path
 
 from xrefkit import skillrun
-from . import process, process_blocks
+from . import process, process_blocks, project_brief
 from .progress_observations import observe_run, related_observations
 
 
@@ -77,17 +77,6 @@ def _running_phase(text):
     return "running", phase
 
 
-def _project_summary(root, goal):
-    path = root / "project-overview.txt"
-    if path.resolve().parent == root and path.is_file():
-        try:
-            with path.open(encoding="utf-8-sig") as stream:
-                return stream.read(4096).strip() or goal
-        except (OSError, UnicodeError):
-            pass
-    return goal
-
-
 def _snapshot(root, events):
     plans, current, reviews, _ = process._replay(events)
     if not plans:
@@ -112,7 +101,7 @@ def _snapshot(root, events):
     stages = _stage_rows(plan, master, nodes, products, excluded_products)
     milestones = _milestone_rows(plan, master, nodes, stages, products, excluded_products, reviews)
     return dict(plan_hash=digest, approved=bool(current), project=plan["project"], stages=stages,
-                project_goal=plan["goal"], project_summary=_project_summary(root, plan["goal"]),
+                project_goal=plan["goal"], project_summary=project_brief.summary(root, plan, events, plans),
                 milestones=milestones)
 
 

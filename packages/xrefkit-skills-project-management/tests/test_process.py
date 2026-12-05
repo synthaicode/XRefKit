@@ -3,9 +3,11 @@ import hashlib
 import json
 import subprocess
 import sys
+from importlib.metadata import version
 from threading import Barrier
 
 import pytest
+from packaging.version import Version
 
 from xrefkit_skills_project_management import process, schedule
 from xrefkit_skills_project_management.project_overview import render as render_overview
@@ -522,14 +524,17 @@ def test_intake_uses_same_requirements_analysis_for_initial_and_later_input(tmp_
             submission = request["submission"]
             return {"status": "analyzed", "items": [{"kind": "decision", "subject": submission["decision"]["operation"],
                                                      "quote": submission["text"]}]}
-        return {"status": "analyzed", "findings": "Scope understood."}
+        result = {"status": "analyzed", "findings": "Deliver the service upgrade."}
+        if "overview_contract" in request:
+            result["overview"] = {"background": "The service is outdated.", "purpose": "Deliver the service upgrade."}
+        return result
 
     def runner(request):
         calls.append(request["task"])
         return {"dispatch_id": request["dispatch_id"], "status": "done",
                 "evidence_refs": ["verification/task"], "finished_on": day}
 
-    proposal = process.intake(tmp_path, {"trigger": "request", "text": "Upgrade the service",
+    proposal = process.intake(tmp_path, {"trigger": "request", "text": "The service is outdated. Upgrade the service",
                                          "source_ref": "message/1"}, day, analyze, runner)
     digest = proposal["plan_hash"]
     decision = {"operation": "approve", "record": {"plan_hash": digest, "previous": None,
@@ -809,3 +814,102 @@ def test_codex_confirmation_adapter_scopes_context_and_preserves_source(monkeypa
     result = adapter.interpret({"current":{"plan":{"work_groups":[], "goal":"unrelated project secret"}},
                                 "submission":{"text":"手順書を更新"}, "confirmation_contract":{"method":"Split."}})
     assert result["items"][0]["quote"] == "手順書を更新"
+
+
+class TestProjectBrief:
+    # Compatibility jobs also exercise released packages with their own supported APIs.
+    __test__ = Version(version("xrefkit-skills-project-management")) >= Version("0.1.9")
+
+    def test_project_summary_survives_clarification_and_progress(self, tmp_path):
+        from xrefkit_skills_project_management.progress_screen import project_snapshot
+
+        day = "2026-12-03"
+        plan = plan_fixture(tmp_path)
+        background = "Operators cannot tell which approvals are outstanding."
+        purpose = "Show the responsible reviewer for each pending approval."
+        first = {"trigger": "request", "source_ref": "request/1",
+                 "text": background + " The prior version passed 229 tests."}
+        followup = {"trigger": "request", "source_ref": "interview/2", "text": "Include each reviewer."}
+
+        def clarify(_):
+            return {"status": "needs_clarification", "questions": ["Which reviewer?"]}
+
+        def analyze(task):
+            if task["stage"] == "planning":
+                return {"status": "ready", "operation": "propose", "record": plan}
+            return {"status": "analyzed", "findings": purpose + " The prototype passed 119 tests.",
+                    "overview": {"background": background, "purpose": purpose}}
+
+        def unexpected(_):
+            pytest.fail("Proposal intake should not dispatch tasks.")
+
+        assert process.intake(tmp_path, first, day, clarify, unexpected)["stop"] == "needs_clarification"
+        result = process.intake(tmp_path, followup, day, analyze, unexpected)
+        approve(tmp_path, result["plan_hash"])
+        review(tmp_path, result["plan_hash"], "design")
+        (tmp_path / "project-overview.txt").write_text("T1 complete. 233 tests passed.", encoding="utf-8")
+        snapshot = project_snapshot(tmp_path)
+        assert snapshot["project_summary"] == background + "\n\n" + purpose
+        assert snapshot["project_goal"] == plan["goal"]
+
+
+    def test_historical_project_summary_uses_only_attributed_brief(self, tmp_path):
+        from xrefkit_skills_project_management.progress_screen import project_snapshot
+
+        plan = plan_fixture(tmp_path)
+        digest = process.record(tmp_path, "propose", plan)["plan_hash"]
+        approve(tmp_path, digest)
+        (tmp_path / "project-overview.txt").write_text("Tests passed. Acceptance pending.", encoding="utf-8")
+        fallback = project_snapshot(tmp_path)["project_summary"]
+        assert "未登録" in fallback and plan["goal"] not in fallback and "Tests passed" not in fallback
+        brief = {"background": {"text": "Approvals are hard to track.", "source_ref": "request/1"},
+                 "purpose": {"text": "Show each pending decision.", "source_ref": "discovery/2"}}
+        path = tmp_path / "project-brief.json"
+        path.write_text(json.dumps(brief), encoding="utf-8")
+        assert project_snapshot(tmp_path)["project_summary"] == "Approvals are hard to track.\n\nShow each pending decision."
+        path.write_text('{"status": "119 tests passed"}', encoding="utf-8")
+        assert project_snapshot(tmp_path)["project_summary"] == fallback
+
+
+    def test_approved_project_summary_does_not_inherit_a_pending_proposal(self, tmp_path):
+        from xrefkit_skills_project_management.progress_screen import project_snapshot
+
+        plan = plan_fixture(tmp_path)
+        plan["project_brief"] = {"background": {"text": "Manual checks delay review.", "source_ref": "request/1"},
+                                 "purpose": {"text": "Make the checks repeatable.", "source_ref": "analysis/1"}}
+        first = process.record(tmp_path, "propose", plan)["plan_hash"]
+        approve(tmp_path, first)
+        pending = deepcopy(plan)
+        pending["project_brief"]["purpose"]["text"] = "A different proposed purpose."
+        process.record(tmp_path, "propose", pending)
+        revised = deepcopy(plan)
+        revised.pop("project_brief")
+        revised["change_reason"] = "Changed the schedule only."
+        revision = process.record(tmp_path, "propose", revised)["plan_hash"]
+        approve(tmp_path, revision, first)
+        assert project_snapshot(tmp_path)["project_summary"] == "Manual checks delay review.\n\nMake the checks repeatable."
+
+
+    def test_intake_rejects_an_overview_without_source_evidence(self, tmp_path):
+        day = "2026-12-03"
+        source = {"trigger": "request", "text": "Reviews take too long.", "source_ref": "request/1"}
+
+        def analyze(_):
+            return {"status": "analyzed", "findings": "Shorten review time.", "overview_version": 1,
+                    "overview": {"background": "All tests passed.", "purpose": "Shorten review time."}}
+
+        with pytest.raises(schedule.ScheduleError, match="initial request"):
+            process.intake(tmp_path, source, day, analyze, lambda _: pytest.fail("unexpected dispatch"))
+        assert process._events(tmp_path) == []
+
+
+    def test_first_intake_requests_missing_overview_before_planning(self, tmp_path):
+        submission = {"trigger": "request", "text": "A new project.", "source_ref": "request/1"}
+
+        def analyze(task):
+            assert task["stage"] == "requirements_analysis"
+            return {"status": "analyzed", "findings": "229 tests passed."}
+
+        result = process.intake(tmp_path, submission, "2026-12-03", analyze, lambda _: pytest.fail("unexpected dispatch"))
+        assert result["stop"] == "needs_clarification"
+        assert process._events(tmp_path) == []

@@ -251,6 +251,55 @@ stop reasons as part of its usual project context. If the new request changes
 the plan, the normal proposal and approval sequence applies. An outstanding
 dispatch must be reconciled before the master can change.
 
+## Project overview sources
+
+The Plans screen and the introductory section of the PM overview use the
+project background and intended outcome. The initial request provides the
+problem or motivation. Requirements discovery establishes what should change.
+Execution and acceptance evidence belongs in the progress and results sections.
+
+On first request intake, PM retains the original text and source reference in
+`initial-request.json`, including when clarification interrupts planning. The
+requirements analyzer receives this request in `overview_contract`. A version
+1 analyzer returns the following alongside `status: analyzed` and `findings`:
+
+```json
+{
+  "overview_version": 1,
+  "overview": {
+    "background": "Exact passage from the original request describing the problem.",
+    "purpose": "Exact passage from the findings describing the intended outcome."
+  }
+}
+```
+
+Ask for clarification when the evidence is insufficient. If the initial request
+omits the reason, the analyzer may quote the clarification for the background.
+PM asks for the missing passages if the analyzer omits the overview, before
+letting planning proceed. PM checks both quotes,
+saves the requirements findings in a content-addressed local record, and binds
+the selected passages and their source references to the plan proposal as
+`project_brief`. Approval selects the revision used by the screen. A later
+revision without a new brief inherits the latest approved brief.
+
+Hosts that submit proposals directly can supply the same two sourced fields
+in `project_brief`. Older integrations can still submit their existing plans.
+To recover the background and purpose of an existing project without changing
+its historical plan hashes, the host may record these fields in the project
+root's `project-brief.json` after reviewing the original request and discovery:
+
+```json
+{
+  "background": {"text": "The original problem.", "source_ref": "request/1"},
+  "purpose": {"text": "The outcome established during discovery.", "source_ref": "discovery/2"}
+}
+```
+
+The display reads these local fields without opening their references. If the
+sources are unavailable, it identifies the overview as missing. Free-form
+overview files, test results, and task or acceptance reports do not supply
+background or purpose.
+
 ## Version 1 input contract
 
 A plan object has `schema_version: 1`, `project`, `goal`, `rules_ref`, and the
