@@ -1,30 +1,15 @@
 <!-- xid: 2FAD591BF725 -->
 <a id="xid-2FAD591BF725"></a>
 
-# ソース（PDF/Excel/Web）取り込みと参照
+# 出典の記録方法
 
-このリポジトリでは、元データ（PDF/Excel/Web など）を **リポジトリ内に保存**し、人間がいつでも確認できる状態にします。
+原本を取り込んだら、`knowledge/` の各ページの末尾に出典を記録します。取り込みから参照までの手順は[資料の取り込み・参照・更新](004_overall_flow_for_humans.md#xid-E01E6695A30A)にあります。
 
-重要: **取り込み対象の元データは事前に分割する必要はありません。**（元の PDF/Excel/HTML 等をそのまま置く）
+## 資料の種類と記録する項目
 
-AI が参照する“知識”は `knowledge/` 側の Markdown（XID 付き断片）を正本とし、元データは **出典（source of truth）**として紐づけます。
+PDF や Excel では、原本のパスと該当するページ番号またはシート名を記録します。Web ページでは、元の URL、保存したファイルのパス、保存日を記録します。
 
-## 置き場所
-
-- 元データ（バイナリ/HTML スナップショットなど）: `sources/`
-- AI 参照用の知識（断片 Markdown）: `knowledge/`
-
-## 取り込みの基本パイプライン
-
-1. `sources/` に元データを追加する（PDF/Excel/HTML など）
-2. 元データを読み、`knowledge/` に “1ページ=1断片” で Markdown を追加/更新する
-3. 変更の最後に `python -m xrefkit xref init` / `rewrite` / `check` を回し、`issues: 0` にする
-
-## 出典の書き方（推奨）
-
-断片 Markdown の末尾に、出典を必ず残します（機械可読な最低限の情報）。
-
-例（PDF）:
+## PDF の記入例
 
 ```md
 ## 出典
@@ -35,7 +20,7 @@ AI が参照する“知識”は `knowledge/` 側の Markdown（XID 付き断�
 - extracted_at: 2026-01-31
 ```
 
-例（Web）:
+## Web ページの記入例
 
 ```md
 ## 出典
@@ -45,8 +30,3 @@ AI が参照する“知識”は `knowledge/` 側の Markdown（XID 付き断�
 - captured_path: ../sources/web/example.com/feature-2026-01-31.html
 - captured_at: 2026-01-31
 ```
-
-## AI の運用（重要）
-
-- AI は元データ全体を毎回読むのではなく、まず `knowledge/000_index.md` と `python -m xrefkit xref search/show` で該当断片を探して読む
-- 元データが必要な時だけ、出典情報から `sources/` の該当箇所（ページ/シート/URL）を辿る

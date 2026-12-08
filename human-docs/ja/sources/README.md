@@ -1,18 +1,5 @@
-# sources/（日本語）
+# 原本の保存場所
 
-このディレクトリには、元データ（PDF/Excel/Web の保存物など）を置きます。
+原本は[リポジトリ直下の sources](../../../sources/)に保存します。たとえば PDF は `sources/pdf/`、Excel は `sources/excel/`、Web ページの保存版は `sources/web/<domain>/` に置きます。
 
-- 目的: 人間がいつでも確認できる “出典” を、リポジトリ内に保持する
-- 注意: AI が参照する “知識の正本” は `docs/` の XID 付き Markdown とする
-
-## 推奨構成（例）
-
-- `sources/pdf/...`
-- `sources/excel/...`
-- `sources/web/<domain>/...`
-
-## docs からの参照
-
-`docs/` の断片 Markdown 末尾に `source_path` / `source_locator` などの形で、参照元を必ず残します。
-
-詳細: `docs/reference/020_sources.md`
+原本と `knowledge/` のページを対応付ける方法は[出典の記録方法](../020_sources.md#xid-2FAD591BF725)を参照してください。

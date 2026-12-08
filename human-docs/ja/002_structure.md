@@ -1,27 +1,20 @@
 <!-- xid: D0E1327DDD7F -->
 <a id="xid-D0E1327DDD7F"></a>
 
-# フォルダ構成（人間向け）
+# 主なディレクトリとその用途
 
-このリポジトリは、AI の運用規約・知識ルーティング・作業構造・XID による安定参照をまとめて扱う基盤です。
+| 知りたいこと | 場所 | 内容 |
+|---|---|---|
+| 日本語で使い方を知りたい | `human-docs/ja/` | 概要、運用の流れ、各機能の説明 |
+| 元の資料を確かめたい | `sources/` | PDF、Excel、Web ページなどの原資料 |
+| 業務のルールや用語を調べたい | `knowledge/` | 複数の Skill が参照する分野別の知識 |
+| 作業の手順を知りたい | `skills/` | Skill の定義と、目的に合う Skill を探すための索引 |
+| 設計の背景や運用ルールを確認したい | `docs/` | 英語の正本と文書索引 |
+| AI が起動時に読む指示を確かめたい | `agent/` | 共通の入口と、AI が従う運用ルール |
+| ツールの実装を調べたい | `xrefkit/` | コマンドラインツール、XID の検索、ツールの登録、MCP との接続を担う Python パッケージ |
+| GitHub 上での動作を確かめたい | `.github/` | Copilot や自動検査の設定 |
+| 作業記録や判断の経緯を確認したい | `work/` | 作業ログ、振り返り、引継ぎの記録 |
+| Cursor の設定を確認したい | `.cursor/` | Cursor 向けのルール |
+| XID の索引や関連ページをまとめたファイルを探したい | `.xref/` | 生成物とキャッシュ。通常は Git の管理対象外 |
 
-## トップレベルの役割
-
-- `docs/`: 人間向けドキュメント（背景、設計、運用、索引）
-- `knowledge/`: 共有ドメイン知識の断片
-- `agent/`: agent 向け入口・運用契約（L0を短く固定）
-- `xrefkit/`: Python パッケージ、CLI、XID resolver、tools registry、MCP adapter
-- `sources/`: 原本（PDF/Excel/Web 等）。人間が確認できる出典
-- `skills/`: 実行用 Skill とルーティング索引
-- `.github/`: Copilot/CI など GitHub 側の制御面
-- `.cursor/`: Cursor 向けのルール定義
-
-## 生成物/キャッシュ
-
-- `.xref/`: 生成物（例: `.xref/xid-index.json`、`ctx pack` の出力など）
-  - 通常は Git 管理しない（`.gitignore` 対象）
-
-## 入口
-
-- 人間向け入口: `docs/000_index.md`
-- agent 向け入口: `agent/000_agent_entry.md`
+日本語の文書は[文書索引](000_index.md)から、AI の起動時の指示は[エージェントの入口](agent/000_agent_entry.md)から参照できます。

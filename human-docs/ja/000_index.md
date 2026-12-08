@@ -9,33 +9,44 @@
 
 ![XRefKit リポジトリ像](assets/xrefkit_repository_snapshot/xrefkit_repository_snapshot.png)
 
-## まず読む
+## はじめに
 
-- [概要](000_overview.md#xid-7C6C2B46A9D1)
-- [AI運用基盤としての XRefKit（要約）](005_ai_operating_base_summary.md)
-- [設計原則（Contract）](001_principles.md#xid-71DFD9319CFB)
-- [運用フロー](010_workflow.md#xid-7D1E1C0279F1)
-- [フォルダ構成（人間向け）](002_structure.md#xid-D0E1327DDD7F)
-- [言語ポリシー（AI正本 docs / 人間向けは human-docs）](030_language_policy.md#xid-72FB974C8236)
+- [XRefKit の概要](000_overview.md)
+- [資料の取り込み・参照・更新](004_overall_flow_for_humans.md#xid-E01E6695A30A)
+- [主なディレクトリとその用途](002_structure.md#xid-D0E1327DDD7F)
 
-## 人間向けの基礎説明
+## 運用と設計
 
 - [プロジェクト運営の全体ガイド：PM調整と内部運営](074_project_management_guide.md)
-- [既存ドキュメント取り込み（人間向け）](003_import_for_humans.md#xid-0CF07930F2FA)
-- [全体の流れ（人間向け）](004_overall_flow_for_humans.md#xid-E01E6695A30A)
-- [ソース取り込み（PDF/Excel/Web）](020_sources.md#xid-2FAD591BF725)
+- [出典の記録方法](020_sources.md#xid-2FAD591BF725)
+- [文書リンクの保守](010_workflow.md#xid-7D1E1C0279F1)
+- [設計原則](001_principles.md)
+- [AI の運用ルール](005_ai_operating_base_summary.md)
+- [日本語文書と英語の正本の扱い](030_language_policy.md)
 
-## 発表・説明用資料
+## 発表資料と動画
 
-- [AI活用を継続可能な業務実行に変える](055_why_ai_organization_needed_presentation.md#xid-D7C3A9E15B42)
-- [AI 組織説明動画 改善版シナリオ](063_ai_organization_explainer_clear_script.md)
-- [AI 組織説明動画 改善版](video/063_ai_organization_explainer_clear/README.md)
-- [業務実行基盤への業務取り込み スライド原稿](066_business_execution_foundation_slide_script.md)
-- [AIに作業を引き継ぐとは何か 説明資料](067_ai_handoff_continuity_material.md#xid-C4A9E28F71D3)
-- [AIに作業を引き継ぐとは何か スライド原稿](068_ai_handoff_continuity_slide_script.md#xid-E6B3D4A9C821)
-- [AIに作業を引き継ぐとは何か スライド](069_ai_handoff_continuity_presentation.md#xid-B8F4D19A6C32)
-- [AIの作業を途中で終わらせないための仕組み](071_ai_workflow_completion_and_skill_scope_material.md#xid-F6C3A9E12B47)
-- [XID利用状況を確認し、SkillとKnowledgeを改善する](072_xid_usage_observability_and_improvement_presentation.md#xid-E5B0D94A71C3)
+### AI の業務利用
+
+- [本番利用の論点（スライド）](054_why_ai_organization_needed_presentation.md)
+- [業務を継続するための仕組み（解説付きスライド）](055_why_ai_organization_needed_presentation.md)
+- [AI の利用で明らかになる問題（説明資料）](066_ai_use_exposed_problems_material.md)
+- [既存業務を取り込む手順（スライド原稿）](066_business_execution_foundation_slide_script.md)
+- [AI の作業を途中で終わらせないための仕組み](071_ai_workflow_completion_and_skill_scope_material.md)
+
+### 作業の引継ぎ
+
+- [引継ぎに必要な情報（説明資料）](067_ai_handoff_continuity_material.md)
+- [発表者用のスライド原稿](068_ai_handoff_continuity_slide_script.md)
+- [投影用スライド](069_ai_handoff_continuity_presentation.md)
+
+### AI の役割分担と XRefKit の運用
+
+- [AI の役割分担（動画台本）](063_ai_organization_explainer_clear_script.md) ／ [動画](video/063_ai_organization_explainer_clear/README.md)
+- [AI チームの作業範囲（英語の台本）](064_ai_team_operating_boundary_script.md)
+- [XRefKit の知識と手順の管理（動画台本）](065_xrefkit_repository_overview_script.md) ／ [動画](video/065_xrefkit_repository_overview/README.md)
+- [XID の利用状況と Skill・Knowledge の改善](072_xid_usage_observability_and_improvement_presentation.md)
+- [XRefKit の組織への配布（動画台本）](073_xrefkit_organization_distribution_script.md)
 
 ## 図の入口
 
