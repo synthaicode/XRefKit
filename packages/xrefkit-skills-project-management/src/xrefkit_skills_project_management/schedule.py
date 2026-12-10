@@ -90,10 +90,12 @@ class Calendar:
 
 
 def validate_plan(plan):
-    _fields(plan, ("schema_version", "plan_id", "kind", "start", "calendar", "tasks", "rules_ref"), ("links",))
+    _fields(plan, ("schema_version", "plan_id", "kind", "start", "calendar", "tasks", "rules_ref"), ("links", "evaluation_criteria", "evaluation_target"))
     _require(type(plan["schema_version"]) is int and plan["schema_version"] == 1, "unsupported schema_version")
     _require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", _text(plan["plan_id"], "plan_id")), "unsafe plan_id")
     _require(plan["kind"] in ("decision", "execution"), "kind must be decision or execution")
+    from .plan_criteria import validate_criteria
+    validate_criteria(plan, detail=True)
     _date(plan["start"])
     calendar = Calendar(plan["calendar"])
     _text(plan["rules_ref"], "rules_ref")
@@ -405,6 +407,12 @@ def save(root, plan, metadata, *, snapshot=None, baseline=False):
     _require(not baseline or snapshot is None and approval["status"] == "approved", "baseline requires approved plan revision")
     root = Path(root).resolve()
     with _lock(root):
+        if snapshot is None and plan.get("evaluation_target"):
+            from .plan_criteria import check_plan_start
+            check_plan_start(root, plan)
+        if snapshot is None and approval["status"] == "approved" and plan.get("evaluation_criteria"):
+            from .plan_criteria import check_parents
+            check_parents(root, plan)
         history = read_history(root)
         key = f"{plan['kind']}/{plan['plan_id']}"
         entries = [e for e in history["entries"] if e["plan"] == key]
@@ -414,6 +422,12 @@ def save(root, plan, metadata, *, snapshot=None, baseline=False):
             _require(revisions[-1]["plan_hash"] == _hash(_bytes(plan)), "observation cannot change plan; save a revision first")
         sequence = len(entries) + 1
         revision = len(revisions) if snapshot is not None else len(revisions) + 1
+        if snapshot is None and approval["status"] == "approved":
+            prior = history["approved"].get(key)
+            previous = json.loads((root / prior).read_text(encoding="utf-8"))["plan"] if prior else {}
+            if previous.get("evaluation_target") or plan.get("evaluation_target"):
+                from .plan_criteria import check_plan_evaluation
+                check_plan_evaluation(root, plan, str(revision))
         stem = f"r{revision:03d}" + (f"-s{sequence:03d}" if snapshot is not None else "")
         source = f"{key}/plan-{stem}.json"
         chart = f"{key}/gantt-{stem}.md"

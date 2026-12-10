@@ -566,6 +566,9 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["pending", "in_progress", "done", "blocked", "unknown", "escalated"],
         help="Phase status",
     )
+    p_skill_phase.add_argument("--evaluation-workspace", help="Project containing the evaluation history to bind at Planning")
+    p_skill_phase.add_argument("--evaluation-stage", help="Expected stage of the checklist")
+    p_skill_phase.add_argument("--evaluation-target", help="Checklist target ID to bind at Planning")
     p_skill_phase.add_argument("--note", default=None, help="Optional phase event note")
     p_skill_phase.add_argument(
         "--role",

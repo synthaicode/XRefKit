@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 from copy import deepcopy
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -236,6 +237,17 @@ def analyze_understanding(current, previous=None):
             "traceability": trace, "notification": notification}
 
 
+def evaluation_discovery(analysis):
+    """Pass the existing PM notification's identity and open questions to checklist revision."""
+    notice = analysis["notification"]
+    raw = json.dumps(notice, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return {"source": {"id": notice["notification_id"], "revision": str(notice["source_revision"]),
+                       "sha256": hashlib.sha256(raw).hexdigest()},
+            "reason": notice["reason"], "affected_work_items": notice["affected_task_ids"],
+            "evidence_refs": notice["evidence_refs"], "requirement_xids": notice["requirement_xids"],
+            "unresolved": [f"{row['id']}: {row['reason']} ({row['next_action']})" for row in notice["holds"]]}
+
+
 def render_report(analysis):
     """Render exactly three headings while retaining reasons and evidence."""
     def inline(value):
@@ -315,7 +327,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("current")
     parser.add_argument("--previous")
-    parser.add_argument("--json", action="store_true", help="Emit machine-readable analysis instead of the standard three sections")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--json", action="store_true", help="Emit machine-readable analysis instead of the standard three sections")
+    modes.add_argument("--evaluation-discovery", action="store_true", help="Emit the technical notification reference for evaluation checklist revision")
     parser.add_argument("--save", help="Explicit project-owned directory for an immutable source/analysis revision")
     args = parser.parse_args(argv)
     try:
@@ -323,7 +337,10 @@ def main(argv=None):
         result = analyze_understanding(current, previous)
         if args.save:
             save_analysis(args.save, current, previous)
-        print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else render_report(result))
+        if args.evaluation_discovery:
+            print(json.dumps(evaluation_discovery(result), ensure_ascii=False, indent=2))
+        else:
+            print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else render_report(result))
         return 0
     except (ValueError, OSError) as error:
         parser.exit(2, f"understanding rejected: {error}\n")

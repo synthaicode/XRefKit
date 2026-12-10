@@ -38,7 +38,8 @@ by meaning, even when an older artifact mixed several roles.
 
 | Content | Current location and owner |
 | --- | --- |
-| Work intent, requirements, acceptance criteria, current decisions and approval state, next action and owner | The canonical Issue or the existing authoritative work item. In GitHub, keep these in the current Issue work record, together with its verified reference declarations and links to the applicable decisions and approvals. |
+| Work intent, requirements, current decisions and approval state, next action and owner | Keep these in the canonical Issue or existing authoritative work item together with verified references and decision records. |
+| Plan-linked acceptance criteria | The approved overall or detail plan revision owns each criterion. Store plan ID, revision and criterion ID in the Issue and generate its acceptance display from the plan. Report reference drift or Issue-only edits and route criterion changes to the owning plan. Preserve the original text and show the unconfirmed mapping for legacy unlinked Issues. |
 | Board status, priority, assignment and configured hold fields | The mapped GitHub Project item when GitHub is configured. Verify its identity and field values. A Project label such as Todo can coexist with an evidenced dependency hold. |
 | Decision and Execution plans, dependencies, schedules and CPM, approvals, baseline, plan revisions and actual snapshots | Existing Project Management records and their configured owners. Link the exact applicable versions from the current Issue. |
 | Design, API contracts, investigation, technical unknowns, tests and evidence | The configured Evidence, Knowledge, document, Brownfield or Runtime stores. Preserve applicable ownership, scope, revisions, XIDs and hashes. |

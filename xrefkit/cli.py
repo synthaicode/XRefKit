@@ -27,6 +27,8 @@ def _print_help() -> None:
         "  tools      list and run XID-backed client tools\n"
         "  catalog    list and maintain Knowledge and structure catalogs\n"
         "  pack       validate and build runtime/content packs\n"
+        "  evaluation derive criteria, evaluate evidence and report impact\n"
+        "  evaluation-lifecycle manage checklist and evaluation history\n"
         "  gate       evaluate deterministic gates\n"
         "  goal       manage desired-state Goals and continuation state\n"
         "  dashboard  inspect runtime state\n"
@@ -47,6 +49,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     command = args[0]
+    if command == "evaluation":
+        from .evaluation_cli import main as evaluation_main
+
+        return evaluation_main(args[1:])
+    if command == "evaluation-lifecycle":
+        from .evaluation_lifecycle import main as lifecycle_main
+
+        return lifecycle_main(args[1:])
     if command == "skill-knowledge-audit":
         from .skill_knowledge_audit import main as audit_main
 

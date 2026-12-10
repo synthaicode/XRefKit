@@ -2015,6 +2015,13 @@ def update_skill_phase(args) -> SkillRunResult:
     if role_errors:
         return SkillRunResult(ok=False, skill_id=None, skill_doc=None, run_log=str(log_path), errors=role_errors)
 
+    if any(getattr(args, name, None) for name in ("evaluation_workspace", "evaluation_stage", "evaluation_target")) or "## Evaluation Checklist Binding" in text:
+        from .evaluation_run import apply_phase
+        try:
+            text = apply_phase(text, args)
+        except (OSError, ValueError, KeyError, TypeError, TimeoutError) as exc:
+            return SkillRunResult(ok=False, skill_id=None, skill_doc=None, run_log=str(log_path), errors=[str(exc)])
+
     text = _set_phase_status(text, phase=phase, status=status)
     text = _append_phase_event(text, phase=phase, status=status, role=args.role, note=args.note)
     _atomic_write_text(log_path, text)
@@ -2301,6 +2308,12 @@ def close_skill_run(args) -> SkillRunResult:
         )
 
     errors: list[str] = []
+    if "## Evaluation Checklist Binding" in text:
+        from .evaluation_run import check_closure
+        try:
+            check_closure(text)
+        except (OSError, ValueError, KeyError, TypeError, TimeoutError) as exc:
+            errors.append(str(exc))
     statuses: dict[str, str | None] = {}
     for section in REQUIRED_CLOSE_SECTIONS:
         status = _section_status(text, section)

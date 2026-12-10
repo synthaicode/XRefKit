@@ -125,7 +125,12 @@ def test_package_contains_no_project_configuration_or_adapter():
                           for ep in distribution("xrefkit-skills-project-management").entry_points)
     assert has_process_cli == (Version(INSTALLED_VERSION) >= Version("0.1.6"))
     assert ("docs/packs/project-management/process.md" in {row["source"] for row in source["sources"]}) == has_process_cli
-    assert len(source['sources']) == len(EXPECTED_SKILLS) + (5 if INSTALLED_VERSION in TRIAL_RELEASES else 3) + int(has_process_cli) + int("domain_agreement_learning" in EXPECTED_SKILLS)
+    stage_methods = "skills/packs/project-management/work_progress_coordination/references/evaluation-methods.md"
+    has_stage_methods = (package_root() / stage_methods).is_file()
+    assert (stage_methods in {row["source"] for row in source["sources"]}) == has_stage_methods
+    expected_count = (len(EXPECTED_SKILLS) + (5 if INSTALLED_VERSION in TRIAL_RELEASES else 3)
+                      + int(has_process_cli) + int("domain_agreement_learning" in EXPECTED_SKILLS))
+    assert len(source["sources"]) == expected_count + int(has_stage_methods)
 
 
 def test_shared_persistence_procedure_is_reachable_from_coordination_methods():

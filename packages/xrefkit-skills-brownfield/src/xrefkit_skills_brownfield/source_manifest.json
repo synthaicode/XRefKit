@@ -25,6 +25,21 @@
       "source": "skills/test_flow/SKILL.v1.md",
       "source_sha256": "25f4773c66a8134731ee28b9bc267c037a8f342d6da10098520ad2e5d71e9970",
       "packaged_sha256": "1a4c43286f721ea9865f49bc74b1e61b428f35085e4ef3a9c38c084f97585605"
+    },
+    {
+      "source": "skills/requirements_flow/references/evaluation-methods.md",
+      "source_sha256": "4f540a299fd369a673edf21b68d265d2cf40d5a3ace36cafc7ad0ae252ae2f95",
+      "packaged_sha256": "4f540a299fd369a673edf21b68d265d2cf40d5a3ace36cafc7ad0ae252ae2f95"
+    },
+    {
+      "source": "skills/design_flow/references/evaluation-methods.md",
+      "source_sha256": "cb4d9b97517bfe21b2b18e5f6222cb25e634ec2c4f9074ff58e0df99030301dd",
+      "packaged_sha256": "cb4d9b97517bfe21b2b18e5f6222cb25e634ec2c4f9074ff58e0df99030301dd"
+    },
+    {
+      "source": "skills/test_flow/references/evaluation-methods.md",
+      "source_sha256": "e4f17e95ffaeb332b44773eb282c297ec056f23b0770d43402b222ebec834a2a",
+      "packaged_sha256": "e4f17e95ffaeb332b44773eb282c297ec056f23b0770d43402b222ebec834a2a"
     }
   ]
 }
