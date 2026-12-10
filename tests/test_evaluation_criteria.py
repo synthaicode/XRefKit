@@ -203,3 +203,16 @@ def test_reviewer_coverage_multiple_targets_and_independent_reviewers():
     assert ec.summarize(criteria, [second])["rows"][0]["status"] == "PASS"
     criteria[0]["required_targets"].append({"stage": "design", "target_id": "another"})
     assert ec.summarize(criteria, [second])["rows"][0]["status"] == "UNKNOWN"
+
+
+def test_raw_requirement_creates_a_linkable_candidate_without_inventing_authority():
+    r = request()
+    row = r["requirements"][0]
+    del row["criterion_ids"], row["owner"]
+    first = ec.derive(r)
+    candidate, = first["criteria_candidates"]
+    assert candidate["criterion_ids"][0].startswith("CR-")
+    assert candidate["requirement_id"] == row["id"] and "owner" in candidate["needs_confirmation"]
+    assert candidate["criterion_ids"] == first["viewpoints"][0]["criterion_ids"]
+    r["stage"] = "implementation"
+    assert ec.derive(r)["criteria_candidates"][0]["criterion_ids"] == candidate["criterion_ids"]

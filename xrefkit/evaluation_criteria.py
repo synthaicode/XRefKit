@@ -220,7 +220,9 @@ def derive(request):
             state = _text(row.get("stakeholder_state", identity["statement"]), "stakeholder state")
             details = {key: _text(row[key], key) for key in ("owner", "verification", "evidence_required", "reason",
                                                                "allowed", "disallowed") if key in row}
-            candidate_basis[(vid, state)].append({"basis": basis, "source": source, **details})
+            requirement_id = row.get("requirement_id", row["id"] if basis == "requirement" else None)
+            candidate_basis[(vid, state)].append({"basis": basis, "source": source,
+                                                  "requirement_id": requirement_id, **details})
 
     for v in views.values():
         v["criterion_ids"] = sorted(set(v["criterion_ids"]))
@@ -239,9 +241,26 @@ def derive(request):
         if len(ids) > 1:
             gaps.add(f"{key}: differing viewpoint definitions require applicability review")
     ordered = sorted(views.values(), key=lambda v: v["id"])
-    criteria = [{"viewpoint_id": vid, "statement": state, "criterion_ids": views[vid]["criterion_ids"],
-                 "decision": "candidate", "basis": _unique(basis), "target": context["artifact_type"]}
-                for (vid, state), basis in sorted(candidate_basis.items())]
+    criteria = []
+    linked_ids = {vid: list(v["criterion_ids"]) for vid, v in views.items()}
+    for (vid, state), records in sorted(candidate_basis.items()):
+        view = views[vid]
+        criterion_ids = linked_ids[vid]
+        if not criterion_ids:
+            identity = {"plan": context["plan"]["plan_id"], "viewpoint": vid, "state": state}
+            criterion_ids = ["CR-" + _digest(identity)]
+            view["criterion_ids"] = sorted(set(view["criterion_ids"] + criterion_ids))
+        basis = _unique(records)
+        candidate = {"viewpoint_id": vid, "statement": state, "criterion_ids": criterion_ids,
+                     "decision": "candidate", "basis": basis, "target": context["artifact_type"]}
+        # Candidate fields reflect the supplied sources. Ambiguous or absent authority
+        # and verification details must be resolved before the PM plan can adopt them.
+        for field in ("requirement_id", "owner", "reason", "verification", "evidence_required"):
+            values = sorted({entry[field] for entry in basis if entry.get(field)})
+            candidate[field] = values[0] if len(values) == 1 else None
+        candidate["needs_confirmation"] = [field for field in ("requirement_id", "owner", "reason", "verification",
+                                                                 "evidence_required") if candidate[field] is None]
+        criteria.append(candidate)
     return _seal("derivation", {**context, "viewpoints": ordered, "relations": _unique(relations),
                                 "criteria_candidates": criteria, "unresolved": sorted(gaps)})
 

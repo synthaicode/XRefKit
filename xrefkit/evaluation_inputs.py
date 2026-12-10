@@ -79,6 +79,9 @@ def knowledge_inputs(catalog, needs):
                 "id": identity, "revision": str(entry["version"]), "sha256": entry["content_hash"],
                 "content": item["content"], "retrieved_for": [],
             })
+            if (record["sha256"] != entry["content_hash"] or record["revision"] != str(entry["version"])
+                    or record["content"] != item["content"]):
+                raise ValueError(f"conflicting Knowledge snapshots for {identity}")
             record["retrieved_for"].append({"need": need["id"], "route": route,
                                             "condition": need["required_when"]})
     return list(snapshots.values()), missing

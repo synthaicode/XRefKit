@@ -106,3 +106,16 @@ def test_explicit_native_xid_and_packaged_alias_share_retrieval_history():
         {"id": "trace", "query": "traceability", "seed_xids": [xid], "required_when": "all"}])
     assert not missing and len(rows) == 1 and rows[0]["id"] == xid
     assert {r["route"] for r in rows[0]["retrieved_for"]} == {"explicit", "search"}
+
+
+def test_conflicting_explicit_alias_and_search_result_refused():
+    xid = "7A2F4C8D1701"
+    class Catalog:
+        def search_knowledge_catalog(self, query):
+            return [{"xid": "xid-" + xid, "title": "traceability"}]
+
+        def expand_knowledge(self, key):
+            version = 1 if key == xid else 2
+            return {"entry": {"version": version, "content_hash": str(version) * 64}, "content": str(version)}
+    with pytest.raises(ValueError, match="conflicting Knowledge"):
+        knowledge_inputs(Catalog(), [{"id": "N", "query": "traceability", "seed_xids": [xid], "required_when": "all"}])
