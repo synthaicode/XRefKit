@@ -13,7 +13,7 @@ from .schedule import _require
 BROWNFIELD_SKILLS = {"design_flow", "test_flow"}
 DISTRIBUTION = "xrefkit-skills-brownfield"
 PACKAGE_ID = "xrefkit.skills.brownfield"
-DEFAULT_VERSION = "0.4.0"
+DEFAULT_VERSION = "0.4.1"
 
 
 def validate_task(task):

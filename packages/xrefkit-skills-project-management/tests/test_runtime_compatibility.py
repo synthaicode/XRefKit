@@ -21,6 +21,7 @@ from xrefkit_skills_project_management import package_root
 # Keep explicit release expectations so missing new assets cannot pass silently.
 BASE_SKILLS = ('progress_rules_setup', 'requirements_discovery_coordination', 'work_progress_coordination')
 RELEASE_SKILLS = {
+    '0.1.11': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination', 'domain_agreement_learning'),
     '0.1.10': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination', 'domain_agreement_learning'),
     '0.1.0a1': BASE_SKILLS,
     '0.1.0a2': BASE_SKILLS + ('pm_coordination_setup', 'pm_decision_coordination'),
@@ -37,7 +38,7 @@ RELEASE_SKILLS = {
 }
 INSTALLED_VERSION = Version(version('xrefkit-skills-project-management')).public
 EXPECTED_SKILLS = RELEASE_SKILLS[INSTALLED_VERSION]
-TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.1.9', '0.1.10'}
+TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.1.9', '0.1.10', '0.1.11'}
 EXPECTED_MATURITY = 'trial' if INSTALLED_VERSION in TRIAL_RELEASES else 'draft'
 
 

@@ -19,7 +19,7 @@ from xrefkit_skills_project_management.issue_work_record import (
 )
 from xrefkit_skills_project_management.plan_criteria import CriterionRef, resolve_approved
 
-from test_process import approve, block_plan, plan_fixture
+from .test_process import approve, block_plan, plan_fixture
 
 
 def criterion(key="G1", statement="Only authorized rows are visible."):

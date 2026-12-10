@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Supply stage-specific evaluation methods and carry change-impact evidence into checklist revisions.
+
 ## 0.4.0
 
 - Publish the standalone test_flow Skill and promote design_flow and test_flow to stable.
