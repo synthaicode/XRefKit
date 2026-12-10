@@ -22,6 +22,7 @@ PACKAGE = "packages/xrefkit-skills-project-management/src/xrefkit_skills_project
 def source_assets(root: Path):
     sources = [f"skills/packs/project-management/{sid}/SKILL.v1.md" for sid in SKILLS]
     sources += ["skills/packs/project-management/progress_rules_setup/references/persistence_handoff.md",
+                "skills/packs/project-management/work_progress_coordination/references/evaluation-methods.md",
                 "docs/packs/project-management/entry.md", "docs/packs/project-management/scheduling.md",
                 "docs/packs/project-management/process.md", "skills/packs/project-management/pack.md",
                 "observations/2026-11-14_project_management_trial_authoring.md",

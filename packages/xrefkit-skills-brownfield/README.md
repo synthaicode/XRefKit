@@ -1,6 +1,6 @@
 # xrefkit-skills-brownfield
 
-Public XRefKit Skill Package for brownfield change work, version **0.4.0**.
+Public XRefKit Skill Package for brownfield change work, version **0.4.1**.
 
 The package provides `brownfield.workflow`, which carries upstream work items
 through requirements, planning, design, manufacturing, and testing. Each phase
@@ -15,7 +15,7 @@ Five individual Skills are available. The design and test Skills are stable. The
 - `test_flow` plans and executes tests against the approved design.
 - `db_current_state_analysis` documents existing database and persistence behavior.
 
-Compatibility requires XRefKit >=0.7.13,<0.8.0 and Python >=3.11.
+Compatibility requires XRefKit >=0.7.18,<0.8.0 and Python >=3.11.
 The manifest requirement >=2.0.0 <3.0.0 names the Core protocol.
 The installed-package tests exercise discovery, contract inheritance, native
 Skill governance, and Knowledge resolution.
@@ -35,7 +35,7 @@ execute an investigation or decide whether evidence is true or sufficient.
 The technical investigator records those judgments and their owners explicitly.
 
 ```console
-python -m pip install "xrefkit-skills-brownfield[project-management]==0.4.0"
+python -m pip install "xrefkit-skills-brownfield[project-management]==0.4.1"
 xrefkit-brownfield-understanding current.json --previous previous.json
 xrefkit-brownfield-understanding current.json --previous previous.json --json --save project-records
 ```

@@ -11,6 +11,8 @@ from dataclasses import dataclass, replace
 from typing import Callable, Literal, Protocol
 from urllib.parse import urlsplit
 
+from .plan_criteria import CriterionRef, criteria_report
+
 
 VIEW_START = b"<!-- pm-human-view:start -->"
 VIEW_END = b"<!-- pm-human-view:end -->"
@@ -87,6 +89,7 @@ class PMState:
     required_evidence: tuple[str, ...] = ()
     decision_locator: str | None = None
     human_report: dict | None = None
+    criterion_refs: tuple[CriterionRef, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -198,19 +201,37 @@ class _Verified:
     decision: DecisionRequest | None
     links: tuple[tuple[str, str], ...]
     evidence: tuple[Readback, ...]
+    criterion_rows: tuple[dict, ...] = ()
+    unlinked_issue: bool = False
 
 
 def _load(
     source: ProjectionInput,
     resolve: ResolveRecord,
     issue_scope: tuple[str, tuple[str, ...]] | None = None,
+    criterion_refs: tuple[CriterionRef, ...] = (),
+    criteria_root=None,
 ) -> _Verified:
     project = _resolve(source.project, "project", resolve)
     pm = _resolve(source.pm, "pm", resolve)
     _require(isinstance(project.value, ProjectState), "authoritative Project state missing")
     _require(isinstance(pm.value, PMState), "authoritative PM state missing")
     state = pm.value
-    if issue_scope is not None:
+    criterion_rows = ()
+    if state.criterion_refs or criterion_refs:
+        _require(criteria_root is not None and state.criterion_refs,
+                 "linked Issue needs a trusted current plan history and scoped criterion references")
+        if issue_scope is not None:
+            _require(criterion_refs == state.criterion_refs, "Issue criterion references differ from the approved PM scope")
+        try:
+            criterion_rows = tuple(criteria_report(criteria_root, state.criterion_refs)["rows"])
+        except (ValueError, KeyError, OSError) as exc:
+            raise ProjectionError("cannot resolve current Issue plan criteria") from exc
+        acceptance = tuple(row["statement"] for row in criterion_rows)
+        if issue_scope is not None and issue_scope[1]:
+            _require(issue_scope[1] == acceptance, "Issue acceptance differs from the approved plan")
+        state = replace(state, acceptance=acceptance, purpose=issue_scope[0] if issue_scope else state.purpose)
+    elif issue_scope is not None:
         state = replace(state, purpose=issue_scope[0], acceptance=issue_scope[1])
     _text(project.value.issue_id, "Project Issue identity")
     _text(project.value.item_id, "Project item identity")
@@ -278,7 +299,8 @@ def _load(
                 "decision option labels must be unique and the recommendation must name a recorded option",
             )
             links.append(("Decision scope", record.link))
-    return _Verified(state, decision, tuple(links), evidence_records)
+    return _Verified(state, decision, tuple(links), evidence_records, criterion_rows,
+                     issue_scope is not None and not criterion_refs)
 
 
 def _changes(current: _Verified, previous: _Verified | None, extra_changes: tuple[str, ...]) -> str:
@@ -308,11 +330,12 @@ def render_view(
     resolve: ResolveRecord,
     *,
     previous: ProjectionInput | None = None,
+    criteria_root=None,
 ) -> ProjectedView:
     """Render a creation draft or replaceable view from current authoritative records."""
     return _render_verified(
-        current, _load(current, resolve), previous,
-        _load(previous, resolve) if previous is not None else None,
+        current, _load(current, resolve, criteria_root=criteria_root), previous,
+        _load(previous, resolve, criteria_root=criteria_root) if previous is not None else None,
     )
 
 
@@ -382,6 +405,24 @@ def _render_verified(
             lines.append(f"- {recommendation}" + _inline(decision.recommendation))
     if state.human_report is not None:
         lines = [lines[0], *summary_lines(report, decision_details=lines[1:])]
+    if verified.unlinked_issue:
+        lines += ["", "計画基準との対応は未確認です。"]
+    if verified.criterion_rows:
+        lines += ["", "**評価基準別の確認結果**", ""]
+        for row in verified.criterion_rows:
+            label = {"PASS": "成立", "UNKNOWN": "未確認", "FAIL": "不成立"}[row["status"]]
+            lines.append(f"- {_inline(row['criterion_id'])}　{label}　{_inline(row['statement'])}")
+            lines.append(f"  - 判断者　{_inline(row['authority'])}")
+            for check in row["checks"]:
+                target = check["target"]
+                lines.append(f"  - {_inline(check['stage'])}　{_inline(target['id'])} "
+                             f"({_inline(target['revision'])})　{_inline(check['checklist_id'])} "
+                             f"({_inline(check['checklist_revision'])}) / {_inline(check['check_id'])}")
+            for key, heading in (("unresolved", "未確認事項"), ("risks", "残存リスク")):
+                if row[key]:
+                    lines.append(f"  - {heading}　" + " / ".join(_inline(item) for item in row[key]))
+            for evidence in row["evidence"]:
+                lines.append(f"  - 根拠　{_inline(evidence['path'])}　{_inline(evidence['sha256'])}")
     if state.plan is not None and state.human_report is None:
         lines += ["", "**Plan.** " + _inline(state.plan)]
     if state.deadline is not None:
@@ -463,6 +504,7 @@ class UpdatePlan:
     archive: RecordPointer | None
     prior_delivery: RecordPointer | None
     current_pm: RecordPointer | None = None
+    criterion_results_sha256: str | None = None
 
     @property
     def changed(self) -> bool:

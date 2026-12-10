@@ -33,13 +33,18 @@
     },
     {
       "source": "skills/packs/project-management/progress_rules_setup/references/persistence_handoff.md",
-      "source_sha256": "570c863a0e0a390a9221a873d018e96baa919acb4d4e37ff958d678f8a553eca",
-      "packaged_sha256": "f8b8560630b0f554ccf2064f474f033110dac9186416e26b674930165deccfb6"
+      "source_sha256": "c634d80bc3c580578d43e66051e0203fd67a9ad44cf7864c124c5a8c89343de7",
+      "packaged_sha256": "13e953275f9049fd33272a5dceab336385fef6e887479d9da380f586fdfeb34e"
+    },
+    {
+      "source": "skills/packs/project-management/work_progress_coordination/references/evaluation-methods.md",
+      "source_sha256": "43175879bb53f9d856b3732d2b0ac188c2c883bebf9232b676b95d58b5067b76",
+      "packaged_sha256": "43175879bb53f9d856b3732d2b0ac188c2c883bebf9232b676b95d58b5067b76"
     },
     {
       "source": "docs/packs/project-management/entry.md",
-      "source_sha256": "3cbd79a9c6fb5a85bbb298852ba077ab24bba959ec39257007e4a832a08a8d73",
-      "packaged_sha256": "3cbd79a9c6fb5a85bbb298852ba077ab24bba959ec39257007e4a832a08a8d73"
+      "source_sha256": "160a636c1749d54b0f7b6c94f41e432ade8fc96c636837a12ea7a22a44a2893b",
+      "packaged_sha256": "160a636c1749d54b0f7b6c94f41e432ade8fc96c636837a12ea7a22a44a2893b"
     },
     {
       "source": "docs/packs/project-management/scheduling.md",

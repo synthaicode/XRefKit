@@ -137,7 +137,8 @@ mapping.
 
 | Record | What the reader can rely on |
 | --- | --- |
-| Canonical Issue | Current intent, requirements, acceptance criteria, active decisions and approval state, next action and owner. Its current references identify the applicable management and technical records. |
+| Canonical Issue | Current intent, requirements, active decisions and approval state, next action and owner. For plan-linked acceptance, the Issue names the plan, approved revision and criterion IDs. Its acceptance display derives from those references. An unlinked legacy Issue retains its recorded acceptance and identifies the unconfirmed plan mapping. |
+| Approved plan revision | Owns its stakeholder criteria. Overall criteria belong to the process plan; detail criteria belong to the detail revision and reference their approved parents. Revise the owning plan through its existing approval path, then refresh the Issue projection. |
 | GitHub Project | Current board status and other configured Project fields. The Issue explains evidenced dependency holds that affect the work. |
 | Project Management | Decision and Execution plans, dependencies, schedules and CPM, scoped approval evidence, baselines, revisions and observations. |
 | Technical records | Versioned designs, contracts, tests, verification, sources and evidence in existing stores. Include the owner, applicability, and revision, XID or hash when needed for an exact lookup. |

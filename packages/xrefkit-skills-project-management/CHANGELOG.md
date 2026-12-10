@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11
+
+- Derive stakeholder criteria from approved plans and verify current target evidence.
+
 ## 0.1.10
 
 - Publish stable `domain_agreement_learning` with document readers, domain-scoped versioned agreement extraction, and a Brownfield Skill Run handoff.

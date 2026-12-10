@@ -49,7 +49,8 @@ def test_installed_distribution_dependency_matches_core():
     assert ("0.7.0" in core.specifier) is (supports_core_07 and not mixed_package)
     if mixed_package:
         assert ("0.7.10" in core.specifier) is (installed < Version("0.3.2"))
-        assert "0.7.13" in core.specifier
+        assert ("0.7.13" in core.specifier) is (installed < Version("0.4.1"))
+        assert "0.7.18" in core.specifier
     assert "0.8.0" not in core.specifier
     assert CORE_PROTOCOL_VERSION == "2.0.0"
 

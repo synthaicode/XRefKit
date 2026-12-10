@@ -45,9 +45,16 @@ def _tasks(plan):
 def _requirement_context(plan, task):
     ids = set(task["requirement_ids"])
     requirements = [row for row in plan["requirements"] if row["id"] in ids]
+    criteria = [row for row in plan.get("evaluation_criteria", ()) if row["requirement_id"] in ids]
+    statements = {}
+    for criterion in criteria:
+        statements.setdefault(criterion["requirement_id"], []).append(criterion["statement"])
+    requirements = [dict(row, acceptance="\n".join(statements[row["id"]]))
+                    if row["id"] in statements else row for row in requirements]
     basis = {source for row in requirements for source in row["basis"]}
     return {
         "requirements": requirements,
+        **({"evaluation_criteria": criteria} if criteria else {}),
         "analysis_sources": [row for row in plan["analysis_sources"] if row["id"] in basis],
         "policies": [row for row in plan["policies"] if ids.intersection(row["requirements"])],
         "quality_model_ref": plan["quality_model"]["source_ref"],
@@ -75,7 +82,8 @@ def validate(plan, expected):
     for row in requirements.values():
         p._references(row.get("basis"), "requirement basis", sources)
         p._references(row.get("characteristics"), "quality characteristics", characteristics)
-        _text(row.get("acceptance"), "requirement acceptance condition")
+        if not any(c["requirement_id"] == row["id"] for c in plan.get("evaluation_criteria", ())):
+            _text(row.get("acceptance"), "requirement acceptance condition")
     stages = plan.get("execution_order")
     _require(isinstance(stages, list) and stages, "define execution stages during planning")
     tasks = _tasks(plan)

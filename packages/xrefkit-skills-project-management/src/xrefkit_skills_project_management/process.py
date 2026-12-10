@@ -47,7 +47,7 @@ def validate(plan):
     _fields(plan, ("schema_version", "project", "goal", "rules_ref",
                    "stakeholders", "requirements", "policies", "milestones",
                    "work_groups", "detail_plans", "reuse"),
-            ("change_reason", "execution_order", "analysis_sources", "quality_model", "recovery_basis", "routing_basis", "project_brief"))
+            ("change_reason", "execution_order", "analysis_sources", "quality_model", "recovery_basis", "routing_basis", "project_brief", "evaluation_criteria", "evaluation_target"))
     if "project_brief" in plan:
         project_brief.validate(plan["project_brief"])
     _require(type(plan["schema_version"]) is int and plan["schema_version"] in (1, 2),
@@ -69,6 +69,8 @@ def validate(plan):
         _require(row["kind"] in ("deliverable", "process"), "invalid requirement kind")
         _text(row["text"], "requirement")
         _text(row["source_ref"], "source_ref")
+    from .plan_criteria import validate_criteria
+    validate_criteria(plan)
     policies = _index(plan["policies"], ("text", "requirements", "decision_ref"))
     for row in policies.values():
         _text(row["text"], "policy")
@@ -168,7 +170,7 @@ def validate(plan):
     return order, dependencies
 
 
-def _check_details(root, plan, *, schedules=None):
+def _check_details(root, plan, *, schedules=None, criteria_holds=None):
     history = read_history(root)
     revisions = {entry["source"]: entry for entry in history["entries"]
                  if entry["type"] == "revision" and entry["approval"]["status"] == "approved"}
@@ -182,6 +184,19 @@ def _check_details(root, plan, *, schedules=None):
         _require(entry["plan"] not in linked_plans, "multiple revisions of a detail plan")
         linked_plans.add(entry["plan"])
         document = _read(root / entry["source"])
+        if criteria_holds is not None:
+            latest_source = history["approved"][entry["plan"]]
+            current_detail = document["plan"] if latest_source == entry["source"] else _read(root / latest_source)["plan"]
+            linked = document["plan"].get("evaluation_criteria", [])
+            if (linked or current_detail.get("evaluation_criteria")) and latest_source != entry["source"]:
+                criteria_holds[detail["id"]] = "The approved detail criteria changed; revise the master reference."
+            elif linked:
+                from .plan_criteria import CriterionRef, resolve_approved
+                refs = [CriterionRef(entry["plan"], str(entry["revision"]), c["criterion_id"]) for c in linked]
+                try:
+                    resolve_approved(root, refs)
+                except ScheduleError as exc:
+                    criteria_holds[detail["id"]] = str(exc)
         if schedules is not None:
             schedules[detail["id"]] = document["plan"]
         _require(document["plan"]["rules_ref"] == plan["rules_ref"],
@@ -399,9 +414,15 @@ def record(root, operation, value, *, analysis_basis=None, source_ref=None, conf
         event = {"operation": operation, "value": value}
         if not any(item["operation"] == operation and item["value"] == value for item in events):
             recovery = _recovery_state(events)
+            if operation == "propose" and value.get("evaluation_target"):
+                from .plan_criteria import check_plan_start
+                check_plan_start(root, value)
             if operation == "approve":
-                plans = _replay(events)[0]
+                plans, previous, _, _ = _replay(events)
                 candidate = plans.get(value.get("plan_hash"), {})
+                if plans.get(previous, {}).get("evaluation_target") or candidate.get("evaluation_target"):
+                    from .plan_criteria import check_plan_evaluation
+                    check_plan_evaluation(root, candidate, value["plan_hash"])
                 for group in candidate.get("work_groups", []):
                     for task in group["tasks"]:
                         _require(task["skill"] not in public_binding.BROWNFIELD_SKILLS or "public_skill_lock" in task,
@@ -474,7 +495,8 @@ def _current(root, events, *, schedules=None, actuals=None):
     plans, digest, reviews, executions = _replay(events)
     _require(digest is not None, "no approved process master")
     plan = plans[digest]
-    observations = _check_details(root, plan, schedules=schedules)
+    criteria_holds = {}
+    observations = _check_details(root, plan, schedules=schedules, criteria_holds=criteria_holds)
     if actuals is not None:
         actuals.update(observations)
     active_executions = {key: item for key, item in executions.items()
@@ -526,6 +548,7 @@ def _current(root, events, *, schedules=None, actuals=None):
         }
     assigned, missing = routing.pending(events, plan, executions, groups)
     return {"plan_hash": digest, "plan": plan, "confirmed": sorted(confirmed),
+            **({"criteria_holds": criteria_holds} if criteria_holds else {}),
             "routed_inputs": assigned, "unrouted_items": missing,
             "held": sorted(held), "groups": groups,
             "executions": active_executions}
@@ -556,6 +579,10 @@ def view(master):
                          f'{_label(task["skill_version"])} · {_label(task["detail_plan"])} '
                          f'· {state["observations"][task["id"]]}')
         lines.append("")
+    if plan.get("evaluation_criteria"):
+        lines.append("### Approved evaluation criteria")
+        for row in plan["evaluation_criteria"]:
+            lines.append(f'- {_label(row["criterion_id"])} · {_label(row["statement"])}')
     return "\n".join(lines)
 
 
@@ -603,6 +630,8 @@ def _task_states(master, schedules, actuals, as_of):
                 yield {**state, "status": "done", "evidence_refs": observed["evidence_refs"]}, task, source
                 continue
             reasons = []
+            if detail_id in master.get("criteria_holds", {}):
+                reasons.append(master["criteria_holds"][detail_id])
             if task.get("confirmation_routes") and not master["routed_inputs"].get(detail_id, {}).get(task_id):
                 reasons.append("Waiting for the planned confirmation input.")
             if observed.get("actual_start") is not None:
@@ -1049,6 +1078,11 @@ def main(argv=None):
     confirm.add_argument("--codex-interpret", action="store_true", help="Interpret text with the local Codex CLI")
     confirm.add_argument("--host", required=True, nargs=argparse.REMAINDER, dest="runner",
                          help="Trusted host command for planning and Skill Runs; place last")
+    criteria = sub.add_parser("criteria", help="Read approved plan criteria and current evidence")
+    criteria.add_argument("root", type=Path)
+    criteria.add_argument("plan_id")
+    criteria.add_argument("revision")
+    criteria.add_argument("criterion_ids", nargs="+")
     inspect = sub.add_parser("inspect-artifacts", help="Read Markdown, XLSX or PDF evidence for domain agreement learning")
     inspect.add_argument("--artifact", action="append", type=Path, default=[], help="Past deliverable (repeatable)")
     inspect.add_argument("--rule", action="append", type=Path, default=[], help="Designated rule document (repeatable)")
@@ -1076,7 +1110,11 @@ def main(argv=None):
     recovery.add_argument("record")
     args = parser.parse_args(argv)
     try:
-        if args.command == "inspect-artifacts":
+        if args.command == "criteria":
+            from .plan_criteria import CriterionRef, criteria_report
+            refs = [CriterionRef(args.plan_id, args.revision, cid) for cid in args.criterion_ids]
+            result = criteria_report(args.root, refs)
+        elif args.command == "inspect-artifacts":
             from .artifact_sources import inspect_files
             warnings = []
             result = inspect_files(args.artifact, args.rule, warnings=warnings)
