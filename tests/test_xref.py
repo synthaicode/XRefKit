@@ -316,3 +316,4 @@ class XrefTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+# Intentional post-review test modification for the protected-branch pilot.
