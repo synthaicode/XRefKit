@@ -39,7 +39,8 @@ def prepare(repo: Path, revision: str, temp: Path) -> Path:
     snapshot.mkdir()
     archive_path = temp / "source.tar"
     with archive_path.open("wb") as archive:
-        subprocess.run(["git", "-C", str(repo), "archive", revision, "--", *INPUTS],
+        subprocess.run(["git", "-C", str(repo), "-c", "core.autocrlf=false",
+                        "archive", revision, "--", *INPUTS],
                        stdout=archive, check=True)
     seen = set()
     with tarfile.open(archive_path) as archive:
@@ -54,6 +55,8 @@ def prepare(repo: Path, revision: str, temp: Path) -> Path:
                 raise ValueError(f"Duplicate archive path: {member.name}")
             seen.add(key)
             archive.extract(member, snapshot, filter="data")
+    # The reviewed hash always identifies Git blob bytes, regardless of platform conversion.
+    (snapshot / TEST).write_bytes(git(repo, "show", f"{revision}:{TEST}").stdout)
     return snapshot
 
 
