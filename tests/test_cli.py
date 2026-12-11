@@ -169,6 +169,84 @@ class CliTests(unittest.TestCase):
             self.assertEqual([], payload["missing_xid"])
             self.assertEqual([], payload["issues"])
 
+    def test_main_xref_check_text_preserves_mixed_diagnostic_associations(self) -> None:
+        def require_unique_keys(pairs):
+            fields = {}
+            for name, value in pairs:
+                if name in fields:
+                    raise ValueError(f"duplicate JSON key: {name}")
+                fields[name] = value
+            return fields
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for relative_path, xid, title, link in (
+                ("docs/alpha/first.md", "AAAA11111111", "First", ""),
+                ("docs/alpha/second.md", "AAAA11111111", "Second", ""),
+                ("docs/beta/third.md", "CCCC33333333", "Third", ""),
+                ("docs/beta/fourth.md", "CCCC33333333", "Fourth", ""),
+                (
+                    "docs/source/red.md",
+                    "BBBB22222222",
+                    "Red",
+                    "[Missing red](../missing/red-target.md#xid-FFFFFFFFFFFF)",
+                ),
+                (
+                    "docs/source/blue.md",
+                    "DDDD44444444",
+                    "Blue",
+                    "[Missing blue](../missing/blue-target.md#xid-EEEEEEEEEEEE)",
+                ),
+            ):
+                doc = root / relative_path
+                doc.parent.mkdir(parents=True, exist_ok=True)
+                content = f'<!-- xid: {xid} -->\n<a id="xid-{xid}"></a>\n\n# {title}\n'
+                if link:
+                    content += f"\n{link}\n"
+                doc.write_text(content, encoding="utf-8")
+
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = main(["xref", "check", "--root", str(root)])
+
+            self.assertEqual(1, exit_code)
+            self.assertEqual("", stderr.getvalue())
+            lines = stdout.getvalue().splitlines()
+            self.assertEqual(["index_size: 4", "missing_xid: 0", "issues: 4"], lines[:3])
+            self.assertEqual(4, len(lines[3:]))
+
+            diagnostics = []
+            prefix = "  - "
+            for line in lines[3:]:
+                self.assertTrue(line.startswith(prefix), line)
+                try:
+                    fields = json.loads(line[len(prefix):], object_pairs_hook=require_unique_keys)
+                except ValueError as exc:
+                    self.fail(f"Invalid diagnostic line {line!r}: {exc}")
+                self.assertIsInstance(fields, dict, line)
+                self.assertTrue(all(isinstance(value, str) for value in fields.values()), line)
+                if fields.get("type") == "duplicate_xid":
+                    self.assertEqual({"type", "xid", "path_a", "path_b"}, set(fields), line)
+                    paths = tuple(sorted(fields[key].replace("\\", "/") for key in ("path_a", "path_b")))
+                    diagnostics.append((fields["type"], fields["xid"], paths))
+                elif fields.get("type") == "broken_xref":
+                    self.assertEqual({"type", "xid", "from"}, set(fields), line)
+                    diagnostics.append((fields["type"], fields["xid"], fields["from"].replace("\\", "/")))
+                else:
+                    self.fail(f"Unknown diagnostic type: {line!r}")
+
+            self.assertCountEqual(
+                [
+                    ("duplicate_xid", "AAAA11111111", ("docs/alpha/first.md", "docs/alpha/second.md")),
+                    ("duplicate_xid", "CCCC33333333", ("docs/beta/fourth.md", "docs/beta/third.md")),
+                    ("broken_xref", "FFFFFFFFFFFF", "docs/source/red.md"),
+                    ("broken_xref", "EEEEEEEEEEEE", "docs/source/blue.md"),
+                ],
+                diagnostics,
+            )
+
+
     def test_main_xref_show_json_returns_one_for_missing_xid(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
