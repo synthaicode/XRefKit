@@ -192,9 +192,17 @@ class XrefTests(unittest.TestCase):
 
             result = xref_check(XrefConfig(root=str(root)))
 
-            issue_types = {issue["type"] for issue in result["issues"]}
-            self.assertIn("duplicate_xid", issue_types)
-            self.assertIn("broken_xref", issue_types)
+            duplicates = [issue for issue in result["issues"] if issue["xid"] == "AAAA11111111"]
+            self.assertEqual(["duplicate_xid"], [issue["type"] for issue in duplicates])
+            duplicate = duplicates[0]
+            self.assertCountEqual(
+                ["docs/a.md", "docs/b.md"],
+                self._normalized_paths([duplicate["path_a"], duplicate["path_b"]]),
+            )
+
+            broken_links = [issue for issue in result["issues"] if issue["xid"] == "FFFFFFFFFFFF"]
+            self.assertEqual(["broken_xref"], [issue["type"] for issue in broken_links])
+            self.assertEqual(["docs/broken.md"], self._normalized_paths([broken_links[0]["from"]]))
 
     def test_xref_check_default_include_resolves_tool_xids(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
