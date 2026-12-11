@@ -33,6 +33,15 @@ substitute a similarly named local document.
 - startup XID: `C3A1F78D9B22`
 - repository fallback: `docs/core/contracts/080_xrefkit_startup_contract.md#xid-C3A1F78D9B22`
 
+## PM intake and isolated execution
+
+When Project Management intake requires an isolated `progress_rules_setup`
+executor, use the PM intake policy reuse section of the
+[Instruction Gateway guide](docs/guides/094_instruction_gateway.md#xid-E7A2C6109F43)
+to check the applicable evaluation and prepare the case-specific model policy
+before dispatch. Record whether the previous evaluation applies and evaluate
+any uncovered requirement before using it for model selection.
+
 ## Brownfield test and product assignments
 
 Use separate scoped Codex workers for test design, test implementation,

@@ -175,6 +175,54 @@ owned by the evaluated environment policy; examples include
 `model_requirements`; the presence of a table alone does not establish a model
 requirement. Gatekeeper extraction quality needs its own evaluation.
 
+## PM intake policy reuse
+
+Use these templates when a Project Management intake routes
+`progress_rules_setup` to an isolated analysis executor:
+
+- [Model policy template](templates/pm-model-policy.template.json) for Gateway
+  policy input. Required fields with `null` values must be completed before the
+  policy validates. The template carries no evaluated model or limits.
+- [Model evaluation record template](templates/pm-model-evaluation.template.json)
+  for the case scope, previous evidence, additional evaluations, and observed
+  routing and execution. Store the completed record with the case and reference
+  it from the candidate's `evaluation_ref`.
+
+### Decide whether the previous evaluation applies
+
+1. Identify the current environment, Skill revision, required candidate
+   capabilities, six work-item measurements, and total bytes of the source
+   snapshots sent to the Gateway. Compare those values with the previous
+   evaluation and record the evidence and the decision.
+2. Reuse the evaluated limits and capability labels for the new case when the
+   active host and permissions support the same isolated dispatch, the exact
+   model is callable, and the case's decisions, evidence types, and input size
+   are covered by the evaluation. Confirm the current case's authority,
+   completion criteria, record destination, and handoff separately.
+3. Evaluate the affected part before reuse if the model or execution environment
+   changes, a Skill revision introduces a new decision, evidence comes from a
+   source the evaluator has not covered, or a workload exceeds a recorded
+   limit. Identify the difference and the expected result before the trial.
+   Compare runs using the same rubric. Record actual outcomes, evidence, and
+   the supported limits. A previous evaluation can still support the parts
+   that are comparable.
+
+### Check the assignment in the current case
+
+The evaluation record includes three starting cases: previous project rules are
+out of scope; authorized evidence satisfies the current completion criterion;
+and required approval or evidence is missing. Add scenarios that cover the
+differences identified for the new case.
+
+Use the resulting case-specific policy with the actual work item. Confirm that
+the Gateway returns an `analysis_subagent` assignment with
+`dispatch_ready: true` before dispatching the PM work. Record the route ID and
+the actual model observed when the host starts the separate executor. A missing
+evaluation or a model mismatch must stay visible in the routing and execution
+record. Follow the Gateway's existing reassessment or recovery procedure
+before proceeding. Case-level evaluation and routing do not establish
+project authority or change PM closure requirements.
+
 ## Evaluated policy and routing
 
 Each candidate supplies an exact host model `id`, `cost_tier`, `priority`,

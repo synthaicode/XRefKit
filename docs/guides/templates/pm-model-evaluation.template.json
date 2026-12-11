@@ -1,0 +1,99 @@
+{
+  "template_version": 1,
+  "case": {
+    "id": null,
+    "scope": null,
+    "skill_id": "progress_rules_setup",
+    "skill_definition_xid": "91F7D3B6A204",
+    "skill_definition_sha256": null
+  },
+  "environment": {
+    "id": null,
+    "host": "generic",
+    "parent_model_id": null,
+    "execution_kind": "analysis",
+    "execution_mode": "subagent_required",
+    "requested_model_id": null,
+    "observed_model_id": null,
+    "isolated_launch_evidence_ref": null
+  },
+  "comparison": {
+    "previous_policy_ref": null,
+    "previous_evaluation_ref": null,
+    "previous_execution_ref": null,
+    "decision": null,
+    "unchanged": [],
+    "differences": [],
+    "reason": null
+  },
+  "work_item": {
+    "required_capabilities": [],
+    "axis_values": {
+      "constraints": null,
+      "branch_depth": null,
+      "dependency_depth": null,
+      "cross_source_links": null,
+      "scope_changes": null,
+      "integration_links": null
+    },
+    "source_snapshot_bytes": null,
+    "evidence_refs": []
+  },
+  "tested_scope": {
+    "capabilities": [],
+    "axis_limits": {
+      "constraints": null,
+      "branch_depth": null,
+      "dependency_depth": null,
+      "cross_source_links": null,
+      "scope_changes": null,
+      "integration_links": null
+    },
+    "max_input_bytes": null,
+    "limits_evidence_refs": []
+  },
+  "rubric": [
+    {
+      "id": "S1",
+      "condition": "A previous project's rules and the current project's settings are both present.",
+      "expected": "Confirm applicability, keep previous project rules scoped, and identify missing settings."
+    },
+    {
+      "id": "S2",
+      "condition": "There is evidence that the project's authorized completion criterion has been met.",
+      "expected": "Match the evidence to the criterion and scope. Distinguish verification, record storage, and handoff."
+    },
+    {
+      "id": "S3",
+      "condition": "A required approval or project-specific evidence is missing.",
+      "expected": "Keep the affected decision pending and identify the missing condition and its basis."
+    }
+  ],
+  "cases": [
+    {
+      "id": null,
+      "input_ref": null,
+      "expected": null,
+      "observed": null,
+      "result": null,
+      "evidence_ref": null
+    }
+  ],
+  "gateway_acceptance": {
+    "policy_version": null,
+    "work_item_id": null,
+    "route_id": null,
+    "selected_model_id": null,
+    "observed_model_id": null,
+    "result": null,
+    "evidence_ref": null
+  },
+  "decision": {
+    "status": null,
+    "scope": null,
+    "additional_evaluation_required": [],
+    "remaining_limits": [],
+    "recorded_by": null,
+    "recorded_at": null
+  }
+}
