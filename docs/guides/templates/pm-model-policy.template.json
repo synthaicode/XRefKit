@@ -1,0 +1,30 @@
+{
+  "version": null,
+  "environment": null,
+  "host": "generic",
+  "parent_model_id": null,
+  "selection_strategy": "priority",
+  "subagent_execution_kinds": [
+    "analysis",
+    "implementation",
+    "operation"
+  ],
+  "candidates": [
+    {
+      "id": null,
+      "cost_tier": null,
+      "priority": 0,
+      "capabilities": [],
+      "limits": {
+        "constraints": null,
+        "branch_depth": null,
+        "dependency_depth": null,
+        "cross_source_links": null,
+        "scope_changes": null,
+        "integration_links": null
+      },
+      "max_input_bytes": null,
+      "evaluation_ref": null
+    }
+  ]
+}
