@@ -1,0 +1,74 @@
+name: Brownfield xref check test integrity
+
+on:
+  pull_request_target:
+    branches:
+      - codex/xref-check-protected-pilot
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions: {}
+
+jobs:
+  report-reviewed-test-status:
+    name: Report reviewed test integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Evaluate the candidate diff and report its status
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          branch=codex/xref-check-protected-pilot
+          context=brownfield/xref-check-reviewed-tests
+          number=$(jq -r '.number' "$GITHUB_EVENT_PATH")
+          head_sha=$(jq -r '.pull_request.head.sha' "$GITHUB_EVENT_PATH")
+          base_sha=$(jq -r '.pull_request.base.sha' "$GITHUB_EVENT_PATH")
+          [[ "$number" =~ ^[1-9][0-9]*$ && "$head_sha" =~ ^[0-9a-f]{40}$ && "$base_sha" =~ ^[0-9a-f]{40}$ ]]
+
+          # The workflow and its policy come from the base branch. Never check
+          # out, download, source, or execute files from the candidate.
+          pr_endpoint="repos/$GITHUB_REPOSITORY/pulls/$number"
+          matches_candidate() {
+            jq -e --arg repository "$GITHUB_REPOSITORY" --arg branch "$branch" \
+              --arg head "$head_sha" --arg base "$base_sha" '
+                .state == "open"
+                and .head.repo.full_name == $repository
+                and .base.repo.full_name == $repository
+                and .base.ref == $branch
+                and .head.sha == $head
+                and .base.sha == $base
+                and .changed_files == 1
+              ' >/dev/null
+          }
+
+          state=failure
+          description='Only changes confined to the existing xrefkit/xref.py are allowed'
+          if jq -e --arg repository "$GITHUB_REPOSITORY" --arg branch "$branch" '
+               .pull_request.base.repo.full_name == $repository
+               and .pull_request.head.repo.full_name == $repository
+               and .pull_request.base.ref == $branch
+             ' "$GITHUB_EVENT_PATH" >/dev/null \
+             && [[ "$GITHUB_SHA" == "$base_sha" ]] \
+             && gh api "$pr_endpoint" | matches_candidate \
+             && gh api "$pr_endpoint/files?per_page=2" | jq -e '
+                  length == 1
+                  and .[0].filename == "xrefkit/xref.py"
+                  and .[0].status == "modified"
+                  and .[0].previous_filename == null
+                ' >/dev/null \
+             && gh api "$pr_endpoint" | matches_candidate; then
+            state=success
+            description='Approved test inputs are unchanged'
+          fi
+
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$head_sha" \
+            -f state="$state" -f context="$context" -f description="$description" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+          printf '%s: %s\n' "$state" "$description"
+          [[ "$state" == success ]]
