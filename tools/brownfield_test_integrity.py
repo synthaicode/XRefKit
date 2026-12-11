@@ -13,13 +13,14 @@ APPROVALS = ".github/brownfield-test-approvals.json"
 REVIEWED_BRANCHES = {"main", "codex/brownfield-auto-pilot"}
 TEST_DIRECTORIES = {
     "test", "tests", "testing", "__tests__", "fixture", "fixtures", "__fixtures__",
-    "snapshot", "snapshots", "__snapshots__",
+    "snapshot", "snapshots", "__snapshots__", "eval", "evaluation",
 }
 TEST_INPUT_NAMES = {
     ".coveragerc", ".gitattributes", ".gitmodules", ".npmrc", ".pytest.ini", ".pytest.toml",
     "agents.md", "conftest.py", "coverage.xml", "package.json", "package-lock.json",
     "pipfile", "pipfile.lock", "pnpm-lock.yaml", "poetry.lock", "pyproject.toml", "pytest.ini",
-    "pytest.toml", "setup.cfg", "setup.py", "tox.ini", "uv.lock", "yarn.lock",
+    "pytest.toml", "setup.cfg", "setup.py", "sitecustomize.py", "usercustomize.py",
+    "tox.ini", "uv.lock", "yarn.lock",
 }
 QA_TOOLS = {
     "check_project_quality_baseline.py", "check_skill_compatibility.py",
@@ -65,7 +66,7 @@ def protected(filename):
         or name.startswith(("requirements", "constraints", "pytest", "vitest.config", "jest.config",
                             "playwright.config", "cypress.config"))
         or re.search(r"^(?:test|spec)[_.-]|[_.-](?:test|spec)[_.-]", name) is not None
-        or name.endswith((".test", ".spec"))
+        or name.endswith((".test", ".spec", "tests.cs", ".tests.csproj"))
         or path.parts[:1] in {(".github",), (".codex",)}
         or (path.parts[:1] == ("tools",) and
             (name.startswith("brownfield_") or name in QA_TOOLS))

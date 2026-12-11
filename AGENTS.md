@@ -32,3 +32,11 @@ substitute a similarly named local document.
 
 - startup XID: `C3A1F78D9B22`
 - repository fallback: `docs/core/contracts/080_xrefkit_startup_contract.md#xid-C3A1F78D9B22`
+
+## Brownfield test and product assignments
+
+Use separate scoped Codex workers for test design, test implementation,
+independent test review, and product implementation. Apply the role runner
+and reviewed-input handoff in the
+[Brownfield test roles guide](docs/guides/117_brownfield_test_roles.md#xid-D807FA132CB4).
+Record a blocked work item if its permission profile cannot be enforced.
