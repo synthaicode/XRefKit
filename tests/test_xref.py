@@ -316,3 +316,5 @@ class XrefTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+# Deliberate reviewed-test modification for the synchronization rejection proof.

@@ -1075,3 +1075,5 @@ def xref_deprecate(cfg: XrefConfig, *, old_xid: str, new_xid: str, note: str | N
         "issues": issues,
     }
 
+
+# Brownfield automatic integrity check positive control.
