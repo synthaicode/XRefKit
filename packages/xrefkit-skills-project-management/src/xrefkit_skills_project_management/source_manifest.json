@@ -8,13 +8,13 @@
     },
     {
       "source": "skills/packs/project-management/requirements_discovery_coordination/SKILL.v1.md",
-      "source_sha256": "dd48ef1f0cd66ba670500629e8de01a1a2ddec44f91d27fb8bb92d529dea0229",
-      "packaged_sha256": "e732ceb7f222bee30808af27d17ee717cd2b7a9680ca353b329b672b24d08359"
+      "source_sha256": "520ec98d498644d1039b83e94f027709fd8f6c1f54461670731f5e22677483cb",
+      "packaged_sha256": "8b259b10b7f7a552f26b92ff3223b4923ff7109c58a23121e0af89e109b4021b"
     },
     {
       "source": "skills/packs/project-management/work_progress_coordination/SKILL.v1.md",
-      "source_sha256": "322f6c0c88793d7dd96cd244239cf9a40e09ff31d54304b18aac5466905addd4",
-      "packaged_sha256": "322f6c0c88793d7dd96cd244239cf9a40e09ff31d54304b18aac5466905addd4"
+      "source_sha256": "1cf49ee8f014e5733077018db79ba09fa96c5590d6631df8e9e6c5d6b059baec",
+      "packaged_sha256": "1cf49ee8f014e5733077018db79ba09fa96c5590d6631df8e9e6c5d6b059baec"
     },
     {
       "source": "skills/packs/project-management/pm_coordination_setup/SKILL.v1.md",
@@ -70,6 +70,11 @@
       "source": "observations/2026-12-05_domain_agreement_learning_stable.md",
       "source_sha256": "a232eaf35eed88035c3c57634e226d687299039fb441210c9646c9c242e792eb",
       "packaged_sha256": "a232eaf35eed88035c3c57634e226d687299039fb441210c9646c9c242e792eb"
+    },
+    {
+      "source": "observations/2026-12-13_pm_operating_results.md",
+      "source_sha256": "f57e12755543f4cc95886eae2557997cecff76e4a94b9fa46c1c3621fca8a7b7",
+      "packaged_sha256": "f57e12755543f4cc95886eae2557997cecff76e4a94b9fa46c1c3621fca8a7b7"
     }
   ],
   "transform": "repository-external XID links become navigation URLs; packaged governance rebinds exact transformed bytes"

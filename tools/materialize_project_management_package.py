@@ -26,7 +26,8 @@ def source_assets(root: Path):
                 "docs/packs/project-management/entry.md", "docs/packs/project-management/scheduling.md",
                 "docs/packs/project-management/process.md", "skills/packs/project-management/pack.md",
                 "observations/2026-11-14_project_management_trial_authoring.md",
-                "observations/2026-12-05_domain_agreement_learning_stable.md"]
+                "observations/2026-12-05_domain_agreement_learning_stable.md",
+                "observations/2026-12-13_pm_operating_results.md"]
     mapped = set(sources)
     result: dict[str, bytes] = {}
     provenance = []

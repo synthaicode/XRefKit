@@ -37,7 +37,7 @@ criteria:
   statement: WBS hierarchy and execution dependencies remain independently traceable, and human interactions and discovered subtasks are tracked through actual reflection.
   verification: Inspect stable IDs, parent and dependency links, attributable interaction results, origin evidence, completion effects, approved revisions and actual reflection.
 - id: focused_subagent_review
-  statement: Material plan decisions receive focused SubAgent review and retain the PM integration, decision, and quality ownership boundaries.
+  statement: Material plan decisions and affected transitions that materially rely on disputed or stale evidence or materially changed verification coverage receive focused SubAgent review within existing ownership boundaries.
   verification: Trace the trigger, review scope, evidence and affected IDs, disposition or handoff, and separate authorization and verification results.
 - id: decision_to_execution_trace
   statement: Benefit, risk and change records inform scoped reassessment and only authorized changes become reflected plan revisions.
@@ -45,6 +45,9 @@ criteria:
 - id: current_state_and_scope
   statement: A bounded survey grounds scope and verification in existing implementation and current, applicable evidence.
   verification: Trace provisional criteria through observed call paths, versions and covered cases to retained evidence, changed or integration work, and explicit gaps.
+- id: task_result_parent_reassessment
+  statement: Relevant task results support only the exit and affected parent criteria within their actual evidence scope.
+  verification: Trace the actual result and applicable execution path to criterion coverage, any disagreement or gap, and the dependent transition or retry disposition.
 knowledge_needs:
 - id: project_progress_rules
   query: selected project work state start transition rules roles dependencies holds quality owners record destinations authorized operations
@@ -179,10 +182,46 @@ item IDs, findings and evidence scope for each question.
    do not erase completion history or assume that an old quality result covers
    changed artifacts. Refresh authoritative state before the next guidance.
 
-Before recommending completion or a dependent transition, match the recorded
-exit conditions against current results and required owner verification. A
-recorded finish, recommendation or forecast does not satisfy an exit condition.
-Keep missing, stale or failed results explicit and route them to their owner.
+### Assess task results against affected parent criteria
+
+Before selecting the next work, update the current plan item through its
+record owner, including when work stops or produces a partial result.
+Preserve the planned outcome and checks alongside the observed results,
+evidence and outstanding checks. Compare actual progress with the affected
+parent goal and record why the remaining plan should stay or change.
+If a change is needed, record the proposal, its impact and decision owner
+in the plan and the next progress report or handoff. Apply the existing
+authorization and notice rules before directing work on a revised basis.
+
+For each result relevant to an exit, parent criterion, or dependent action,
+record what actually happened and its evidence scope against the current plan
+revision. Include the executor, entry path or execution conditions when the
+criteria require them. Match the result and required owner verification to
+the task's exit conditions and the affected parent criteria. Specify coverage,
+gaps and the next eligible action. A recorded finish, recommendation or
+forecast does not satisfy an exit condition. Record missing, stale or failed
+results and route them to the responsible owner. A component result, replay,
+workaround or proxy supports only the criteria it actually covers. If the
+plan already assigns the remaining parent criteria to later work, advance only a bounded
+slice whose own conditions are met. Parent completion still requires its
+applicable evidence and owner decision.
+
+An explicit user disagreement with the claimed achievement, or a coverage gap
+that invalidates prior support or undermines the planned method, immediately
+triggers exception handling and reassessment of the affected path and parent
+criteria. Record the discrepancy, preserve evidence for its valid scope, and
+hold exactly those transitions that depend on the unestablished result until
+applicable verification is recorded. Assess whether a correction fits existing
+discretion or requires a plan or scope decision. Check the adequacy of the
+method and verification and record the disposition before recommending
+another affected attempt or proposing substitute work as evidence for the same
+criterion. Apply the focused SubAgent review trigger to any affected
+transition that would materially rely on disputed or stale evidence or
+materially changed verification coverage. Planned bounded actions and
+authorized work to obtain the missing evidence remain eligible when their own
+gates are satisfied without treating that evidence or changed coverage as sufficient.
+Use existing authority and reflection routes, including current baseline and
+effective conditions for approved changes. Continue unaffected authorized work.
 
 ## Quality definition and confirmation
 
@@ -320,10 +359,16 @@ proposals, decisions and reflected revisions separately linked.
    discretion and where dependencies, verification coverage and acceptance
    criteria remain valid. Keep affected work on hold through the existing
    route when impact cannot be established, and identify the resolving owner.
-2. When similar events recur, stop treating them as independent fixes. Group
-   them by observed failure pattern, affected dependency or verification gap.
-   Reassess classification, potential common cause, verification method and
-   coverage, and the adequacy of the task breakdown. Record what is known and
+2. When similar unexpected events recur, stop treating them as independent
+   fixes. Group them by observed failure pattern, affected dependency or
+   verification gap. Apply the same rule across different symptoms or paths
+   when repeated attempts to establish the same affected criterion fail or
+   are invalidated, or when recurring unexpected events undermine its planned
+   verification coverage. Account for expected partial results under the
+   planned checks still due and continue work whose own gates are satisfied.
+   Before another equivalent retry, reassess classification, potential common
+   cause, verification method and coverage, and the adequacy of the task
+   breakdown. Record what is known and
    route remaining questions through the shared investigation process. Record
    a supported cause separately from a hypothesis based on similarity. Resume
    affected work only through normal conditions and authority.
@@ -358,6 +403,15 @@ whether it introduces or changes any of these material dependencies or risks:
 - Human interactions, including a dependency on a human decision, a hold or
   release condition, or delivery under the existing rules.
 
+After result reassessment, require focused review before advancing any affected
+dependent transition whose recommendation materially relies on disputed or
+stale evidence or materially changed verification coverage. The trigger also
+applies when the response fits PM discretion and the plan revision is
+unchanged. Keep that transition subject to applicable owner verification and
+all existing gates. Other authorized work, including work to close the evidence
+gap, can proceed when its own gates are satisfied without treating that
+evidence or changed coverage as sufficient.
+
 A routine informational notice alone does not require review. Its delivery
 is reviewed only when the plan introduces or changes a material dependency
 on that delivery. The notice retains its no-reply and no-agreement rule.
@@ -374,10 +428,11 @@ answer unresolved.
 Use the existing workflow binding for dispatch. A delegated PM coordinator
 requests independent dispatch through the main agent or host under the
 Skill Operating Contract (XID `B7A2C94F0E61`). Give each reviewer the plan
-revision, proposal, relevant criteria, evidence and XIDs, and the assigned
-questions. Request findings, evidence links and affected goal, task or
-interaction IDs. Bind actual results to the exact reviewed revision and
-proposal. Request a fresh review when reviewed inputs change.
+revision, proposal or transition basis, relevant criteria, evidence and XIDs,
+and the assigned questions. Request findings, evidence links and affected
+goal, task or interaction IDs. Bind actual results to the exact reviewed
+revision and proposal or transition basis. Request a fresh review when
+reviewed inputs change.
 
 When a required review is unavailable, partial, or conflicting, record the
 open questions and evidence, and use the existing hold and handoff route to
@@ -397,10 +452,10 @@ acceptance and authorization retain their existing procedures and owners.
 
 Record the recommendation with the plan revision, affected goals and tasks,
 condition results, evidence references, outstanding holds and decisions, and
-the requested next action. Link any investigation IDs, quality condition
-coverage, interaction results, discovered subtasks and task-change notices
-and applicable SubAgent review findings and disposition relevant to the
-transition. The Skill owns this judgment; the existing decision
+the requested next action. Link applicable task-result reassessments,
+including the affected criteria, evidence scope and dependent holds. Link
+relevant investigation IDs, quality coverage, interaction results, discovered
+subtasks, task-change notices and SubAgent review findings and disposition. The Skill owns this judgment; the existing decision
 and quality owners retain their authority. Runtime owns deterministic
 state-transition enforcement where a supported operation exists. It checks
 current revisions, required condition results and applicable authorization,
