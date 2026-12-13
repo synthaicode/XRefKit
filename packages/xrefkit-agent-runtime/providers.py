@@ -114,6 +114,9 @@ def _validate_body(body, deployment):
         options = {"testIds": ids}
         if any(t["name"] == workspace_protocol.COMMAND for t in body["tools"]):
             options["commands"] = True
+        offered = {tool["name"] for tool in body["tools"]}
+        if workspace_protocol.PM in offered:
+            options["pm"] = "with_workspace" if workspace_protocol.LIST in offered else "only"
         expected = workspace_protocol.tools(options)
         _require(body["tools"] == [dict(tool, type="function") for tool in expected])
     _require(set(body) == fields)

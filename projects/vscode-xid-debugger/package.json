@@ -44,6 +44,10 @@
         "title": "XRefKit: MCP参照を確認"
       },
       {
+        "command": "xrefkitDebugger.connectPmRuntime",
+        "title": "XRefKit: Runtimeに接続（XRefKit MCP・進捗調整）"
+      },
+      {
         "command": "xrefkitDebugger.connectRuntime",
         "title": "XRefKit: Runtimeに接続"
       },

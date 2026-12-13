@@ -29,6 +29,8 @@ const relative=value=>typeof value==='string'&&value.length<=4096&&
 
 function validCall(name,a,testIds){
   switch(name){
+    case 'pm_get_skill':return fields(a,'skill_id')&&a.skill_id==='work_progress_coordination';
+    case 'pm_get_document':return fields(a,'xid')&&a.xid==='62A9D4E7B103';
     case 'run_command':
       return fields(a,'executable','args')&&require('../../packages/xrefkit-agent-runtime/command-runner.cjs').valid(a);
     case 'list_workspace_files':
@@ -66,6 +68,8 @@ function validResult(name,r){
       return fields(r,'status','matches')&&Array.isArray(r.matches)&&r.matches.every(m=>
         fields(m,'path','line','text')&&relative(m.path)&&Number.isSafeInteger(m.line)&&
         m.line>0&&typeof m.text==='string');
+    case 'pm_get_skill':
+    case 'pm_get_document':
     case 'git_workspace':
       return fields(r,'status','text')&&typeof r.text==='string';
     case 'apply_workspace_edits':
@@ -100,7 +104,7 @@ function create({python,profile,profileSha256,provider,offline},workspace){
     hello:()=>({version:1,imageInput,capabilities:[
       'raw-input','cancel','capture','selected-context','host-gated-public-read'
     ]}),
-    models:()=>[{id:model,label:offline?'Azure OpenAI / fixture':'Azure OpenAI'}],
+    models:()=>[{id:model,label:offline?'Azure OpenAI / fixture':workspace?.pm?'Azure OpenAI / XRefKit MCP':'Azure OpenAI'}],
     async run(request,{emit,signal,trace,recordLocal}){
       const {requestId,mode,input}=request;
       const comparison=mode==='comparison'&&!offline;
@@ -118,6 +122,7 @@ function create({python,profile,profileSha256,provider,offline},workspace){
           if(digest!==profileSha256.toLowerCase())throw Error('runtime_agent_config_invalid');
         }
         if(!comparison)payload.workspace=!offline&&workspace.commands===true?{testIds,commands:true}:{testIds};
+        if(!comparison&&!offline&&workspace.pm)payload.workspace.pm=workspace.pm;
       }
       // This digest acknowledges the Controller request, before any provider activity.
       const sha256=createHash('sha256').update(JSON.stringify(request)).digest('hex');
@@ -143,8 +148,8 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
     images.some(image=>value.includes(image.data));
   const token=value=>typeof value==='string'&&/^[a-zA-Z][a-zA-Z0-9_.-]{0,95}$/.test(value)&&!sensitive(value);
   const decoder=new TextDecoder('utf-8',{fatal:true});
+  const lifecycle=new AbortController();
   return new Promise((resolve,reject)=>{
-    const lifecycle=new AbortController();
     let child,terminal,span;
     let closed=false,settled=false,buffer='',sequence=0;
     const calls=new Set(),effects=new Set();
@@ -166,6 +171,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
             testFailed?'test_failed':pending?'operation_failed':'exchange_failed'});
         }catch{ /* A rejected trace must not prevent cancellation. */ }
       }
+      if(error?.message==='runtime_pm_unavailable')return reject(Error('runtime_pm_unavailable'));
       if(dismissed)return reject(Error('workspace_decision_cancelled'));
       if(pending&&!signal.aborted&&error?.message==='workspace_operation_refused'){
         const reason={run_command:'command',git_workspace:'git',read_workspace_file:'read',list_workspace_files:'list',
@@ -200,6 +206,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
       if(!workspace||closed||exited||signal.aborted||testFailed||
          !fields(event,'type','requestId','callId','name','arguments')||
          !identifier(callId)||calls.has(callId)||!validCall(name,a,payload.workspace.testIds)||
+         (name.startsWith('pm_')?!payload.workspace.pm:payload.workspace.pm==='only')||
          (name==='run_command'&&payload.workspace.commands!==true)||
          (offline&&(calls.size||name!=='list_workspace_files'||a.path!=='.')))throw Error();
       // A replay may have a fresh call ID or reordered argument keys.
@@ -312,7 +319,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
       if(workspace)child.stdin.write(initial,'utf8');
       else child.stdin.end(initial,'utf8');
     }catch{fail();}
-  });
+  }).finally(()=>workspace?.closePm?.(lifecycle.signal));
 }
 
 module.exports={create};

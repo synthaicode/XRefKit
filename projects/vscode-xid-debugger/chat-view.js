@@ -41,6 +41,7 @@ function chatClient(){
     runtime_recovery_unavailable:'通常モードでRuntimeに接続してから取得してください。'};
   const providerReasons={
     runtime_workspace_command_failed:'コマンドの結果を確認できません。再実行前に実行中の処理と作業フォルダーを確認してください。',
+    runtime_pm_unavailable:'XRefKit MCPのPM資料を取得できません。MCP用Python、接続先と資料の版を確認して再接続してください。',
     runtime_workspace_git_failed:'ローカルGit参照に失敗しました。選択フォルダーの対象パスと履歴を確認してください。GitHubの検索とは別の操作です。',
     runtime_workspace_read_failed:'ファイル読取に失敗しました。再実行前に対象パスとファイルの状態を確認してください。',
     runtime_workspace_list_failed:'一覧を取得できませんでした。選択したフォルダーと対象パスを確認してください。',
@@ -209,6 +210,7 @@ function chatClient(){
     stop.hidden=!state?.busy;
     stop.disabled=!state?.busy;
     for(const control of [model,mode,el('agents'),el('connect')])control.disabled=busy;
+    el('connectPm').disabled=busy||mode.value==='comparison';
     const recover=el('recover');
     recover.hidden=!state?.recoveryCandidate||mode.value==='comparison';
     recover.disabled=busy||recover.hidden;
@@ -248,7 +250,7 @@ function chatClient(){
   });
   mode.addEventListener('change',()=>api.postMessage({type:'setMode',mode:mode.value}));
   model.addEventListener('change',controls);
-  for(const [id,type] of [['agents','selectAgents'],['debug','showDebug'],['connect','connectRuntime'],['cancel','cancel']])
+  for(const [id,type] of [['agents','selectAgents'],['debug','showDebug'],['connect','connectRuntime'],['connectPm','connectPmRuntime'],['cancel','cancel']])
     el(id).addEventListener('click',()=>api.postMessage({type}));
   el('recover').addEventListener('click',()=>{
     if(!el('recover').disabled)api.postMessage({type:'recoverRuntime'});
@@ -649,6 +651,7 @@ small{display:block;margin-top:5px}
  <div class="row"><h1>XRefKit チャット</h1><span id="status" class="status" role="status">未接続</span></div>
  <div class="row">
   <button id="connect" type="button">Runtimeに接続</button>
+  <button id="connectPm" type="button" title="通常モードで進捗調整の公開スキルと引継ぎ資料を利用">XRefKit MCPに接続</button>
   <button id="recover" type="button" hidden>保存した応答を取得</button>
   <button id="agents" type="button" hidden>AGENTS.md を選択</button>
   <details><summary>診断</summary><pre id="diagnostic" class="metadata"></pre><button id="debug" type="button">Debug Log を表示</button></details>

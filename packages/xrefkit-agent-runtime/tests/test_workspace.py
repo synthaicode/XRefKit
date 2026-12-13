@@ -4,7 +4,7 @@ import io
 import json
 import sys
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -183,16 +183,53 @@ def test_offline_cli(session, profile, query, isolated, monkeypatch, fault):
         assert cli()[-1]["text"] == rows[-1]["text"]
 
 
+def assert_command_output(body, call_id, expected):
+    output = body["input"][-1]
+    assert output["type"] == "function_call_output"
+    assert output["call_id"] == call_id
+    decoded = json.loads(output["output"])
+    assert decoded == expected
+    assert decoded["truncated"] is False
+    assert type(decoded["exitCode"]) is type(expected["exitCode"])
+
+
 def test_command_retry(session, query, reads):
     query["workspace"]["commands"] = True
-    first = base.call("cmd1", "run_command", executable="git", args=["unknown"])
-    second = base.call("cmd2", "run_command", executable="git", args=["--version"])
-    result = dict(status="ok", exitCode=1, stdout="", stderr="unknown", truncated=False)
-    callback = Mock(side_effect=[result, dict(result, exitCode=0, stderr="", stdout="v1")])
+    first = base.call("cmd1", "run_command", executable="node", args=["-e", "process.exit(1)"])
+    second = base.call("cmd2", "run_command", executable="node", args=["--version"])
+    failure = dict(status="ok", exitCode=1, stdout="", stderr="unknown", truncated=False)
+    success = dict(failure, exitCode=0, stderr="", stdout="v1")
+    callback = Mock(side_effect=[failure.copy(), success.copy()])
     bodies = session(first, second, base.MESSAGE, callback=callback, expected=("result",))
-    assert callback.call_count == 2
-    assert json.loads(bodies[1]["input"][-1]["output"]) == result
-    assert json.loads(bodies[2]["input"][-1]["output"])["exitCode"] == 0
+    command, = [tool for tool in bodies[0]["tools"] if tool["name"] == "run_command"]
+    schema = command["parameters"]
+    assert schema["type"] == "object"
+    assert schema["additionalProperties"] is False
+    assert sorted(schema["required"]) == ["args", "executable"]
+    properties = schema["properties"]
+    assert properties.keys() == {"executable", "args"}
+    assert properties["executable"]["type"] == "string"
+    assert properties["args"] == {"type": "array", "items": {"type": "string"}, "maxItems": 64}
+    assert callback.call_args_list == [
+        call("run_command", {"executable": "node", "args": ["-e", "process.exit(1)"]}, "cmd1"),
+        call("run_command", {"executable": "node", "args": ["--version"]}, "cmd2"),
+    ]
+    assert_command_output(bodies[1], "cmd1", failure)
+    assert_command_output(bodies[2], "cmd2", success)
+
+
+@pytest.mark.parametrize("executable,args,code,stderr", [
+    ("missing-xrefkit-program-1382", [], None, "Executable not found on PATH"),
+    ("node", ["-e", "process.exit(127)"], 127, ""),
+])
+def test_command_shared_result(session, query, reads, executable, args, code, stderr):
+    query["workspace"]["commands"] = True
+    request = base.call("cmd1", "run_command", executable=executable, args=args)
+    result = dict(status="ok", exitCode=code, stdout="", stderr=stderr, truncated=False)
+    callback = Mock(return_value=result.copy())
+    _, following = session(request, base.MESSAGE, callback=callback, expected=("result",))
+    callback.assert_called_once_with("run_command", {"executable": executable, "args": args}, "cmd1")
+    assert_command_output(following, "cmd1", result)
 
 
 @pytest.mark.parametrize("executable,args,enabled", [
@@ -203,4 +240,28 @@ def test_command_rejected(session, query, reads, executable, args, enabled):
         query["workspace"]["commands"] = True
     callback = Mock()
     session(base.call("deny", "run_command", executable=executable, args=args), callback=callback)
+    callback.assert_not_called()
+
+
+@pytest.mark.parametrize("selection", ["only", "with_workspace"])
+def test_pm_mcp_tools(session, query, reads, selection):
+    query["workspace"] = {"testIds": [], "pm": selection}
+    skill = base.call("pm1", "pm_get_skill", skill_id="work_progress_coordination")
+    doc = base.call("pm2", "pm_get_document", xid="62A9D4E7B103")
+    callback = Mock(side_effect=[dict(status="ok", text="skill"), dict(status="ok", text="doc")])
+    bodies = session(skill, doc, base.MESSAGE, callback=callback, expected=("result",))
+    names = {t["name"] for t in bodies[0]["tools"]}
+    assert names == {"pm_get_skill", "pm_get_document"} | (
+        set(FIELDS) - {"run_workspace_test"} if selection == "with_workspace" else set())
+    assert [c.args[0] for c in callback.call_args_list] == ["pm_get_skill", "pm_get_document"]
+    assert json.loads(bodies[2]["input"][-1]["output"])["text"] == "doc"
+
+
+@pytest.mark.parametrize("bad", [
+    base.call("pm1", "pm_get_document", xid="62A9D4E7B103"),
+    base.call("pm1", "pm_get_skill", skill_id="not_allowed"), LIST])
+def test_pm_mcp_rejects_unselected_or_out_of_order(session, query, reads, bad):
+    query["workspace"] = {"testIds": [], "pm": "only"}
+    callback = Mock()
+    session(bad, callback=callback)
     callback.assert_not_called()

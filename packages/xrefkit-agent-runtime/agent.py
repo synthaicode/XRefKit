@@ -290,7 +290,7 @@ def run(profile, request, *, transport, emit, workspace=None, comparison=False):
         images = request["images"]
         selected = callable(workspace) and "workspace" in request
         if selected and offline:
-            require("commands" not in request["workspace"], "invalid_request")
+            require(not {"commands", "pm"}.intersection(request["workspace"]), "invalid_request")
         tools = workspace_protocol.tools(request["workspace"]) if selected else TOOLS
         progress("request" if comparison else "catalog_load", role="user", promptSha256=digest(request["prompt"]),
                  imageSha256=image_hashes(images))
@@ -303,6 +303,7 @@ def run(profile, request, *, transport, emit, workspace=None, comparison=False):
             catalog, startup = context(root, progress)
             messages.insert(0, dict(role="user", text=startup, images=[]))
         seen = set()
+        pm_sequence = [workspace_protocol.PM, workspace_protocol.DOC]
         for step in range(1, rounds + 1):
             reason = "invalid_provider_request"
             # Advertise only the next permitted lookup. Past calls stay in history.
@@ -339,10 +340,15 @@ def run(profile, request, *, transport, emit, workspace=None, comparison=False):
             if selected:
                 reason = "unauthorized_call"
                 workspace_protocol.validate_arguments(name, args, tools)
+                if name in (workspace_protocol.PM, workspace_protocol.DOC):
+                    require(pm_sequence and pm_sequence.pop(0) == name, "unauthorized_call")
                 progress(name, role="tool", step=step)
                 try:
                     result = workspace(name, args.copy(), cid)
                     output = workspace_protocol.output(name, result)
+                    if name in (workspace_protocol.PM, workspace_protocol.DOC):
+                        progress("mcp_verified", role="tool", callId=cid, source=name,
+                                 sha256=digest(result["text"]), outputSha256=digest(output))
                 except Exception:
                     raise Hold("workspace_failed") from None
             else:

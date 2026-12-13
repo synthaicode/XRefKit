@@ -54,6 +54,7 @@ function activate(context){
         else if(m.type==='cancel')controller.cancel();
         else if(m.type==='setMode')controller.setMode(m.mode);
         else if(m.type==='showDebug')output.show(true);
+        else if(m.type==='connectPmRuntime')await vscode.commands.executeCommand('xrefkitDebugger.connectPmRuntime');
         else if(m.type==='connectRuntime')await vscode.commands.executeCommand('xrefkitDebugger.connectRuntime');
         else if(m.type==='recoverRuntime')await controller.recover();
         else if(m.type==='executionDecision')controller.decideExecution(m.runId,m.decisionId,m.choice);
@@ -64,7 +65,10 @@ function activate(context){
   let workspaceHost,workspaceActive=false,connection=0;
   const commands={
     'xrefkitDebugger.open':open,
-    'xrefkitDebugger.connectRuntime':async()=>{
+    'xrefkitDebugger.connectPmRuntime':()=>connect(true),
+    'xrefkitDebugger.connectRuntime':()=>connect(false)
+  };
+  async function connect(pm){
       const attempt=++connection;
       const optIn=process.env.XREFKIT_AGENT_WORKSPACE==='1';
       try{
@@ -80,6 +84,8 @@ function activate(context){
         }
         if(!allowed())throw Error('trusted_local_host_required');
         const profile=process.env.XREFKIT_AGENT_PROFILE;
+        if(pm&&(!profile||process.env.XREFKIT_AGENT_OFFLINE==='1'||controller.snapshot().mode==='comparison'))
+          throw Error('通常モードでAzureの実接続プロファイルを指定してください。');
         if(controller.snapshot().mode==='comparison'&&(profile===undefined||process.env.XREFKIT_AGENT_OFFLINE==='1'))
           throw Error('comparison_effect_denied');
         if(optIn){
@@ -89,7 +95,7 @@ function activate(context){
             process.env.XREFKIT_AGENT_WORKSPACE==='1'&&!controller.disposed;
           const {workspace,check}=await workspaceHost.connect(config,workspaceTests,current,isDirty);
           check();
-          const adapter=require('./foundry-adapter').create(config,workspace);
+          const adapter=require('./foundry-adapter').create(config,pm?require('./pm-session').attach(config,workspace,current):workspace);
           const run=adapter.run.bind(adapter);
           adapter.run=async(request,options)=>{
             check(options.signal);
@@ -98,7 +104,9 @@ function activate(context){
           await controller.connect(adapter);
         }else if(profile!==undefined){
           const {config}=agentConfig(profile);
-          await controller.connect(require('./foundry-adapter').create(config));
+          const host=pm?require('./pm-session').attach(config,null,()=>allowed()&&attempt===connection&&!controller.disposed):undefined;
+          const adapter=require('./foundry-adapter');
+          await controller.connect(pm?adapter.create(config,host):adapter.create(config));
         }else{
           const bridge=require('./runtime-adapter');
           const config=bridge.userConfig(vscode.workspace.getConfiguration('xrefkitDebugger').inspect('runtime'));
@@ -112,7 +120,8 @@ function activate(context){
         }
         open();report();
       }catch(e){vscode.window.showErrorMessage(e.message);}
-    },
+    }
+  Object.assign(commands,{
     'xrefkitDebugger.checkMcpReference':async()=>{try{if(controller.snapshot().mode==='comparison')throw Error('comparison_effect_denied');const xid=await vscode.window.showInputBox({prompt:'取得するXID（MCP診断・AI送信なし）',value:'C3A1F78D9B22',validateInput:v=>/^[A-F0-9]{12}$/.test(v)?null:'12桁の大文字16進XIDを指定してください'});if(!xid)return;const config=require('./mcp').userConfig(vscode.workspace.getConfiguration('xrefkitDebugger').inspect('mcp'));open();output.show(true);await controller.readMcp(config,xid);vscode.window.showInformationMessage('MCP参照取得を確認しました。AIへの送信は行っていません。');}catch(e){vscode.window.showErrorMessage(e.message);}},
     'xrefkitDebugger.recoverRuntime':async()=>{
       try{open();await controller.recover();report();}
@@ -121,7 +130,7 @@ function activate(context){
     'xrefkitDebugger.showDebugLog':()=>output.show(true),
     'xrefkitDebugger.runtimeDiagnostic':()=>{const d=controller.snapshot().diagnostic;vscode.window.showInformationMessage(d?`${d.distribution} ${d.version}: host-neutral=${d.hostNeutral}, tool往復=${d.toolRoundtrip}`:'Runtime診断未取得。汎用adapter未接続。');},
     'xrefkitDebugger.enableSynthetic':async()=>{if(!testOrDevelopment)throw Error('development_only');await controller.connect(require('./synthetic')());open();report();}
-  };
+  });
   for(const [name,fn]of Object.entries(commands))context.subscriptions.push(vscode.commands.registerCommand(name,fn));
   context.subscriptions.push(output,{dispose:()=>{controller.dispose();if(panel)panel.dispose();}});
   // Trusted composition-root integration only. Never reachable through webview messages.

@@ -11,7 +11,9 @@ GIT = "git_workspace"
 EDIT = "apply_workspace_edits"
 TEST = "run_workspace_test"
 COMMAND = "run_command"
-NAMES = {COMMAND, LIST, READ, SEARCH, GIT, EDIT, TEST}
+PM = "pm_get_skill"
+DOC = "pm_get_document"
+NAMES = {PM, DOC, COMMAND, LIST, READ, SEARCH, GIT, EDIT, TEST}
 _LIMIT = 1024 * 1024
 
 
@@ -21,8 +23,12 @@ def _check(condition):
 
 
 def tools(payload):
-    _check(isinstance(payload, dict) and set(payload) in ({"testIds"}, {"testIds", "commands"})
+    _check(isinstance(payload, dict) and set(payload) - {"pm"} in ({"testIds"}, {"testIds", "commands"})
            and ("commands" not in payload or payload["commands"] is True))
+    if "pm" in payload:
+        _check(payload["pm"] in ("only", "with_workspace"))
+        if payload["pm"] == "only":
+            _check(not payload["testIds"] and "commands" not in payload)
     ids = payload["testIds"]
     _check(isinstance(ids, list) and all(isinstance(i, str) and
            re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", i) for i in ids))
@@ -55,6 +61,15 @@ def tools(payload):
     if ids:
         result.append(tool(TEST, "Request approval to run a configured test.",
                            test_id=dict(type="string", enum=ids.copy())))
+    if "pm" in payload:
+        if payload["pm"] == "only":
+            result = []
+        result += [
+            tool(PM, "Read the public Project Management progress coordination Skill via XRefKit MCP first.",
+                 skill_id=dict(type="string", enum=["work_progress_coordination"])),
+            tool(DOC, "After pm_get_skill read its public handoff reference via XRefKit MCP.",
+                 xid=dict(type="string", enum=["62A9D4E7B103"])),
+        ]
     return result
 
 
@@ -95,7 +110,7 @@ def validate_arguments(name, args, selected):
 
 def output(name, result):
     _check(isinstance(result, dict) and result.get("status") == "ok")
-    fields = {COMMAND: {"exitCode", "stdout", "stderr", "truncated"},
+    fields = {PM: {"text"}, DOC: {"text"}, COMMAND: {"exitCode", "stdout", "stderr", "truncated"},
               LIST: {"entries"}, READ: {"text", "sha256"}, SEARCH: {"matches"},
               GIT: {"text"}, EDIT: {"sha256"}, TEST: {"passed", "exitCode"}}
     _check(set(result) == fields[name] | {"status"})
@@ -105,7 +120,7 @@ def output(name, result):
                and type(result["truncated"]) is bool
                and all(isinstance(result[k], str) and len(result[k]) <= 32768
                        for k in ("stdout", "stderr")))
-    if name in (READ, GIT):
+    if name in (READ, GIT, PM, DOC):
         _check(isinstance(result["text"], str))
     if name in (READ, EDIT):
         _check(_sha(result["sha256"]))

@@ -3,6 +3,9 @@ const {test, beforeEach} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const Module = require('node:module'), cp = require('node:child_process');
+const {spawn,execFile} = cp;
+const systemRoot = process.env.SystemRoot;
+const runner = require.resolve('../../packages/xrefkit-agent-runtime/command-runner.cjs');
 const {EventEmitter} = require('node:events'), {PassThrough} = require('node:stream');
 const {setImmediate:tick} = require('node:timers/promises');
 const provider = 'azure-openai', requestId = 'req1', line = obj => JSON.stringify(obj)+'\n';
@@ -20,12 +23,26 @@ beforeEach(t => {
   process.env = {XREFKIT_AGENT_WORKSPACE:'1',XREFKIT_AGENT_PROFILE:profile,XREFKIT_AGENT_PYTHON:python,
     AZURE_OPENAI_API_KEY:'TOKEN_CANARY',HOME:dir,USERPROFILE:dir,TEMP:dir,TMP:dir,TMPDIR:dir};
   const unexpected = [], commands = {}, providers = {}, prompts = t.prompts = [];
-  t.after(() => { process.env=env; fs.rmSync(dir,{recursive:true,force:true}); assert.deepEqual(unexpected,[]); });
+  t.after(async () => {
+    process.env=env;
+    for(const {child,closed} of t.launches??[]){
+      if(child.exitCode===null&&child.signalCode===null)child.kill();
+      await closed;
+    }
+    fs.rmSync(dir,{recursive:true,force:true});
+    assert.deepEqual(unexpected,[]);
+  });
   for (const [obj,names] of [[cp,['exec','execSync','execFile','execFileSync','fork','spawnSync']],
     [require('node:net').Socket.prototype,['connect']],[globalThis,['fetch']]])
     for (const name of names) t.mock.method(obj,name,()=>{ unexpected.push(name); throw Error(name); });
   t.wire = '';
   t.mock.method(cp,'spawn',(file,args,options)=>{
+    if(t.launches&&file===t.node&&options.shell===false&&options.cwd===t.root){
+      const child=spawn(file,args,options);
+      const closed=new Promise(resolve=>child.once('close',resolve));
+      t.launches.push({file,args:[...args],cwd:options.cwd,child,closed});
+      return child;
+    }
     if (file!==python || t.child || options.shell) { unexpected.push(file); throw Error(); }
     t.args = args;
     const stdin = new PassThrough();
@@ -35,6 +52,9 @@ beforeEach(t => {
   const folder = t.folder = {name:'project',index:0,uri:{scheme:'file',fsPath:root}};
   const prompt = async (message,...items)=>{
     prompts.push([message,...items]);
+    if(t.decisions&&items[0]?.modal)return new Promise(resolve=>{
+      t.decisions.push({action:items[1],detail:items[0].detail,resolve});
+    });
     if (t.preview) await t.preview();
     if (t.deny) return;
     if(t.commands&&items.includes('コマンド付きで接続'))return 'コマンド付きで接続';
@@ -62,6 +82,7 @@ beforeEach(t => {
     if (id==='./workspace-session') return {create(options){
       const session=mod.create(options);
       t.options=options;
+      if(t.sessions)t.sessions.push(t.mock.method(session,'perform'));
       if(t.realSession)return session;
       return {...session,perform:(...args)=>t.perform(...args)};
     }};
@@ -71,6 +92,7 @@ beforeEach(t => {
   t.controller=controller;
   t.mock.method(controller,'linkRun',async()=>{});
   t.after(()=>controller.dispose());
+  t.connectPm=commands['xrefkitDebugger.connectPmRuntime'];
   t.connect=commands['xrefkitDebugger.connectRuntime'];
   t.perform=t.mock.fn(async()=>result);
   t.abort=new AbortController();
@@ -100,7 +122,7 @@ for (const flag of [undefined,'0']) test('default connection '+flag,async t=>{
   assert.deepEqual(await t.close(),{requestId,mode:'normal',text:'done'});
   const manifest=fs.readFileSync(path.join(__dirname,'package.json'),'utf8').replaceAll('\r\n','\n');
   assert.equal(require('node:crypto').createHash('sha256').update(manifest).digest('hex'),
-    '02b05abcac112cb3c68e117280f2cb612efa0cf5553c85da0b0e1097a44895a3');
+    'd8ec5c4321ac59e7ce53f4c95cb94a77a55083ea8f176308af688c89fbcc823d');
 });
 
 for (const [name,change] of Object.entries({
@@ -583,35 +605,198 @@ for (const fault of ['malformed','wrong','duplicate','concurrent','error','cance
     assert.ok(t.perform.mock.callCount()<=(['wrong','malformed'].includes(fault)?0:1));
   });
 
-for(const choice of ['disabled','send','cancel'])test('command gate '+choice,async t=>{
-  t.commands=choice!=='disabled';
-  t.perform=async()=>({status:'ok',stdout:'sample',stderr:'',truncated:false,exitCode:2});
+const execute='コマンドを実行',share='結果を送信';
+const firstArgs=['-e','console.log(process.argv[1]);process.exitCode=2','first value'];
+
+async function until(check,label){
+  const end=Date.now()+8000;
+  while(!check()){
+    if(Date.now()>=end)assert.fail('Timed out waiting for '+label);
+    await tick();
+  }
+  await tick();
+}
+
+async function commandTurn(t,enabled=true){
+  t.commands=enabled;
+  t.realSession=true;
+  process.env.PATH=path.dirname(process.execPath);
+  if(process.platform==='win32'){
+    process.env.SystemRoot=systemRoot;
+    cp.execFile.mock.mockImplementation((file,args,options,callback)=>{
+      assert.equal(file,path.join(systemRoot,'System32','taskkill.exe'));
+      assert.deepEqual(args,['/PID',String(t.launches[0].child.pid),'/T','/F']);
+      return execFile(file,args,options,callback);
+    });
+  }
+  t.node=fs.realpathSync.native(process.execPath);
+  t.root=fs.realpathSync.native(t.folder.uri.fsPath);
+  t.launches=[];
+  t.sessions=[];
+  // Bind the runner to this case's spawn observer, independently of the adapter child.
+  delete require.cache[runner];
+  t.after(()=>{delete require.cache[runner];});
   await t.connect();
+  t.decisions=[];
   const done=t.controller.run({mode:'normal',model:provider,prompt:'trial',images:[]});
   await tick();
-  const initial=t.wire,request=JSON.parse(initial);
-  assert.equal(request.workspace.commands,t.commands?true:undefined);
-  if(t.commands){
-    assert.equal(await t.options.approve({kind:'command',root:t.folder.uri.fsPath,
-      file:smoke.executable,args:['--version']}),true);
-    const detail=t.prompts.at(-1)[1].detail;
-    assert.match(detail,/フォルダー外/);
-    assert.match(detail,/--version/);
+  const initial=t.wire,request=JSON.parse(initial),id=request.requestId;
+  assert.equal(request.workspace.commands,enabled?true:undefined);
+  const turn=()=>t.controller.chatSnapshot().turns.find(entry=>entry.requestId===id);
+  const frames=[];
+  let accepted=initial;
+  function checkWire(){
+    assert.equal(t.wire,accepted);
   }
-  t.deny=choice==='cancel';
-  t.child.stdout.write(line({...call,requestId:request.requestId,name:'run_command',
-    arguments:{executable:'git',args:['--version']}}));
+  function recordFrame(){
+    assert.ok(t.wire.startsWith(accepted)&&t.wire.endsWith('\n'));
+    const rest=t.wire.slice(initial.length);
+    assert.deepEqual(rest.slice(0,-1).split('\n').map(row=>JSON.parse(row)),frames);
+    accepted=t.wire;
+  }
+  function invoke(callId,args,executable='node'){
+    t.child.stdout.write(line({...call,requestId:id,callId,name:'run_command',arguments:{executable,args}}));
+  }
+  const actions=[];
+  async function decision(action){
+    actions.push(action);
+    await until(()=>t.decisions.length>=actions.length,action);
+    assert.deepEqual(t.decisions.map(d=>d.action),actions);
+    checkWire();
+    const {detail,resolve}=t.decisions.at(-1);
+    return {detail,preview:JSON.parse(detail.slice(detail.indexOf('{'))),answer:yes=>resolve(yes?action:undefined)};
+  }
+  async function consent(args,yes=true){
+    const {detail,preview,answer}=await decision(execute);
+    assert.match(detail,/フォルダー外/);
+    assert.equal(fs.realpathSync.native(preview.folder),t.root);
+    assert.equal(preview.executable,t.node);
+    assert.deepEqual(preview.args,args);
+    assert.equal(t.launches.length,frames.length);
+    answer(yes);
+  }
+  function checkSpawn(index,args){
+    assert.equal(t.launches.length,index+1);
+    const {file,cwd,args:argv}=t.launches[index];
+    assert.deepEqual({file,cwd,argv},{file:t.node,cwd:t.root,argv:args});
+  }
+  const local=[];
+  async function sharing(callId,executable,args,expected,yes=true){
+    const {preview,answer}=await decision(share);
+    if(expected.exitCode===null)assert.equal(t.launches.length,0);
+    else checkSpawn(frames.length,args);
+    local.push({name:'run_command',executable,exitCode:expected.exitCode});
+    assert.deepEqual(turn().localOperations,local);
+    if(args[0]==='--version'){
+      assert.equal(preview.stdout.replace(/\r\n$/, '\n'),expected.stdout);
+      expected={...expected,stdout:preview.stdout};
+    }
+    assert.deepEqual(preview,expected);
+    const calls=t.sessions.flatMap(perform=>perform.mock.calls);
+    assert.equal(calls.length,local.length);
+    assert.deepEqual(await calls.at(-1).result,expected);
+    checkWire();
+    const before=t.wire;
+    answer(yes);
+    if(yes){
+      frames.push({type:'workspace_result',requestId:id,callId,result:expected});
+      await until(()=>t.wire!==before,'workspace_result');
+      recordFrame();
+    }
+  }
+  async function finish(status){
+    if(status==='result_available')t.child.stdout.end(line({...terminal,requestId:id}));
+    else await done;
+    t.child.emit('close',0);
+    await done;
+    await tick();
+    assert.equal(turn().status,status);
+    assert.deepEqual(turn().localOperations??[],local);
+    assert.deepEqual(t.decisions.map(d=>d.action),actions);
+    assert.equal(t.launches.length,local.filter(op=>op.exitCode!==null).length);
+    checkWire();
+  }
+  return {invoke,consent,sharing,finish,checkSpawn,turn,done,checkWire};
+}
+
+test('command gate disabled',{timeout:10000},async t=>{
+  const run=await commandTurn(t,false);
+  run.invoke('cmd1',firstArgs);
+  await run.finish('held_adapter_error');
+});
+
+for(const choice of ['deny execution','deny sharing','deny retry','accept retry'])
+  test('command approvals '+choice,{timeout:25000},async t=>{
+    const run=await commandTurn(t);
+    run.invoke('cmd1',firstArgs);
+    await run.consent(firstArgs,choice!=='deny execution');
+    if(choice==='deny execution')return run.finish('cancelled');
+    await run.sharing('cmd1','node',firstArgs,
+      {status:'ok',stdout:'first value\n',stderr:'',truncated:false,exitCode:2},choice!=='deny sharing');
+    assert.match(renderedTurnText(t.controller.chatSnapshot()),/コマンド node.*終了コード 2/);
+    if(choice==='deny sharing')return run.finish('cancelled');
+    const args=['--version'];
+    run.invoke('cmd2',args);
+    await run.consent(args,choice==='accept retry');
+    if(choice==='deny retry')return run.finish('cancelled');
+    await run.sharing('cmd2','node',args,
+      {status:'ok',stdout:process.version+'\n',stderr:'',truncated:false,exitCode:0});
+    await run.finish('result_available');
+  });
+
+for(const [executable,args,exitCode,stderr] of [
+  ['missing-xrefkit-program-1382',[],null,'Executable not found on PATH'],
+  ['node',['-e','process.exit(127)'],127,'']
+])test('separate sharing approval for '+executable,{timeout:15000},async t=>{
+  const run=await commandTurn(t);
+  run.invoke('cmd1',args,executable);
+  if(exitCode!==null)await run.consent(args);
+  await run.sharing('cmd1',executable,args,{status:'ok',exitCode,stdout:'',stderr,truncated:false});
+  await run.finish('result_available');
+});
+
+test('cancel a running command and observe the late close',{timeout:20000},async t=>{
+  const run=await commandTurn(t);
+  const args=['-e','require("fs").writeFileSync("ready","1");setInterval(()=>{},1000)'];
+  run.invoke('cmd1',args);
+  await run.consent(args);
+  await until(()=>fs.existsSync(path.join(t.root,'ready')),'command ready marker');
+  run.checkSpawn(0,args);
+  const {child,closed}=t.launches[0];
+  assert.equal(child.exitCode,null);
+  assert.equal(child.signalCode,null);
+  assert.deepEqual(run.turn().localOperations??[],[]);
+  t.controller.cancel();
+  await run.done;
+  await closed;
+  const calls=t.sessions.flatMap(perform=>perform.mock.calls);
+  assert.equal(calls.length,1);
+  await assert.rejects(calls[0].result,/workspace_operation_refused/);
+  t.child.emit('close',1);
   await tick();
-  if(choice==='send'){
-    assert.equal(JSON.parse(t.wire.slice(initial.length)).result.exitCode,2);
-    t.child.stdout.end(line({...terminal,requestId:request.requestId}));
-  }else assert.equal(t.wire,initial);
+  assert.equal(t.sessions.flatMap(perform=>perform.mock.calls).length,1);
+  assert.deepEqual(run.turn().localOperations,[{name:'run_command',executable:'node',unverified:true}]);
+  assert.deepEqual(t.decisions.map(d=>d.action),[execute]);
+  run.checkSpawn(0,args);
+  run.checkWire();
+});
+
+for (const mode of ['normal','comparison']) test('PM selection and isolation '+mode, async t=>{
+  fs.writeFileSync(process.env.XREFKIT_AGENT_PROFILE,JSON.stringify({provider,root:t.folder.uri.fsPath}));
+  await t.connectPm();
+  assert.equal(t.controller.snapshot().status,'ready');
+  assert.match(t.controller.snapshot().models[0].label,/XRefKit MCP/);
+  t.controller.setMode(mode);
+  const done=t.controller.run({mode,model:provider,prompt:'test',images:[]});
+  await tick();
+  const initial=JSON.parse(t.wire);
+  if(mode==='normal') assert.equal(initial.workspace.pm,'with_workspace');
+  else {
+    assert.equal(initial.workspace,undefined);
+    assert(!t.args.includes('--workspace'));
+  }
+  t.child.stdout.end(line({...terminal,requestId:initial.requestId}));
   t.child.emit('close',0);
   await done;
-  const state=t.controller.chatSnapshot(),turn=state.turns.at(-1);
-  if(t.commands){
-    assert.equal(turn.localOperations[0].exitCode,2);
-    assert.match(renderedTurnText(state),/コマンド git.*終了コード 2/);
-  }
-  assert.equal(turn.status,choice==='send'?'result_available':choice==='cancel'?'cancelled':'held_adapter_error');
+  assert.equal(t.controller.snapshot().status,'result_available');
 });

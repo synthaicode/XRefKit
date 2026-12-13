@@ -76,8 +76,8 @@ async function readXid({config,xid,signal,mode,log=()=>{},spawnFn,includeContent
   }catch(e){callId=e.callId??callId;const code=/^mcp_[a-z_]+$/.test(e.message)||e.message==='run_reference_stale'?e.message:'mcp_failure';emit('failure',code);throw Error(code);}
   finally{await client?.close();if(signal.aborted)throw Error('mcp_cancelled');if(runReference)require('./run-reference').verify(runReference);}
 }
-async function openSession(config,signal){
-  const client=new Client(config,signal);
+async function openSession(config,signal,spawnFn){
+  const client=new Client(config,signal,spawnFn);
   const allowed=['get_startup_context','list_skills','bind_skill_run','end_skill_run','get_skill','get_document_by_xid'];
   try{
     const init=await client.rpc('initialize',{protocolVersion:WIRE,capabilities:{},
