@@ -49,7 +49,6 @@ def session(profile, query, monkeypatch):
         assert terminal["requestId"] == query["requestId"]
         assert terminal["type"] in expected
         if terminal["type"] == "result":
-            assert callback is None or callback.called
             assert terminal["text"] == base.MESSAGE["content"][0]["text"]
         base.scrub(json.dumps([events, terminal]))
         return bodies
@@ -64,11 +63,10 @@ def test_opt_in(session, query, missing):
     callback = Mock(return_value=FILES)
     bodies = session(LIST, base.MESSAGE, callback=callback if missing == "workspace" else None)
     callback.assert_not_called()
-    for body in bodies:
-        assert {t["name"] for t in body["tools"]} == {"get_skill", "get_document_by_xid"}
+    assert len(bodies) == 1
+    assert [tool["name"] for tool in bodies[0]["tools"]] == ["get_skill"]
     if missing == "both":
-        assert bodies
-        session(base.SELECT, base.MESSAGE)
+        session(base.SELECT, base.MESSAGE, expected=("result",))
         session(base.SELECT, base.READ, base.MESSAGE, expected=("result",))
 
 
@@ -98,13 +96,18 @@ def test_workspace_round_trip(session, profile, query, reads, ids):
                    for row in rows)
 
 
-@pytest.mark.parametrize("case", ["early", "error", "failed", "budget", "rounds"])
+def test_workspace_text_without_operations(session, reads):
+    callback = Mock(side_effect=AssertionError("unexpected local operation"))
+    bodies = session(base.MESSAGE, callback=callback, expected=("result",))
+    callback.assert_not_called()
+    assert len(bodies) == 1
+    assert {tool["name"] for tool in bodies[0]["tools"]} == set(FIELDS)
+    assert not any(name in {"get_skill", "get_document_by_xid"} for name, _ in reads)
+
+
+@pytest.mark.parametrize("case", ["error", "failed", "budget", "rounds"])
 def test_cannot_claim_completion(session, profile, case):
     callback = Mock(return_value=FILES)
-    if case == "early":
-        assert len(session(base.MESSAGE, callback=callback)) == 1
-        callback.assert_not_called()
-        return
     if case == "error":
         callback.side_effect = RuntimeError("P26_PRIVATE")
     if case == "failed":

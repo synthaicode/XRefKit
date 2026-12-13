@@ -108,6 +108,18 @@ test('trusted desktop uses only the user profile and Python', async t => {
   assert.equal(controller.snapshot().status, 'ready');
 });
 
+test('live Foundry connects with comparison selected', async t => {
+  delete process.env.XREFKIT_AGENT_OFFLINE;
+  const {connect, errors, legacy, controller} = activate(t);
+  controller.setMode('comparison');
+  await connect();
+  assert.deepEqual(errors, []);
+  assert.deepEqual(legacy, []);
+  assert.equal(controller.snapshot().status, 'ready');
+  assert.equal(controller.snapshot().mode, 'comparison');
+  assert.deepEqual(controller.snapshot().models.map(m=>m.id), [provider]);
+});
+
 test('absent profile retains legacy run binding', async t => {
   delete process.env.XREFKIT_AGENT_PROFILE;
   const {connect, errors, legacy, configs} = activate(t);
@@ -125,7 +137,6 @@ for (const [name, change] of Object.entries({
   'relative Python':() => { process.env.XREFKIT_AGENT_PYTHON = 'python.exe'; },
   unreadable:(_, t) => fs.unlinkSync(t.config.profile),
   provider:(_, t) => fs.writeFileSync(t.config.profile, JSON.stringify({...t.profile,provider:'openai'})),
-  'live comparison':({controller}) => { delete process.env.XREFKIT_AGENT_OFFLINE; controller.setMode('comparison'); }
 })) test('rejects ' + name + ' without fallback', async t => {
   const route = activate(t);
   change(route, t);
@@ -258,13 +269,33 @@ for (const [name, output] of Object.entries({
   assert.equal(state.turns[0].text, '');
 });
 
-test('mocked live run denies comparison and local cancellation leaves outcome unknown', {timeout:3000}, async t => {
+test('live comparison sends only user text and images and preserves mode', {timeout:3000}, async t => {
+  const {controller, child, traces, events} = await session(t, false);
+  controller.setMode('comparison');
+  const chunks = [];
+  child.stdin.on('data', chunk => chunks.push(chunk));
+  const done = controller.run({prompt, model:provider, mode:'comparison', images:images()});
+  await Promise.race([done, tick()]);
+  assert.equal(t.launches.length, 1);
+  const [{args}] = t.launches;
+  assert.ok(args.includes('--comparison') && !args.includes('--workspace'));
+  const wire = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const {requestId} = wire;
+  assert.ok(requestId);
+  assert.deepEqual(wire, {requestId, model:provider, prompt, images:images()});
+  child.stdout.end(line({type:'result', requestId, text:'comparison reply'}));
+  child.emit('close', 0);
+  await done;
+  const state = controller.snapshot();
+  assert.equal(state.status, 'result_available');
+  assert.equal(state.mode, 'comparison');
+  assert.equal(state.result, 'comparison reply');
+  assert.equal(state.turns[0].requestId, requestId);
+  assert.doesNotMatch(JSON.stringify([traces, events]), /AGENTS_CANARY|KEY_CANARY_26|data:image/);
+});
+
+test('mocked live local cancellation leaves outcome unknown', {timeout:3000}, async t => {
   const {controller, child, start} = await session(t, false);
-  const denied = await controller.run({prompt,model:provider,mode:'comparison'})
-    .then(() => controller.snapshot().status, error => error.message);
-  assert.match(denied, /comparison/);
-  assert.equal(t.launches.length, 0);
-  controller.setMode('normal');
   const {progress, result, close} = await start();
   child.stdout.write(line(progress));
   await tick();

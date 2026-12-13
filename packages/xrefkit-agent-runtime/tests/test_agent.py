@@ -177,6 +177,7 @@ def test_wire(profile, query, images):
     assert url == profile["endpoint"].rstrip("/") + "/responses"
     assert body["model"] == profile["deployment"] and body["store"] is False
     assert body["max_output_tokens"] == 2048
+    assert body["parallel_tool_calls"] is False
     assert not {"instructions", "previous_response_id", "api-key"}.intersection(body)
     assert KEY not in json.dumps(body)
     assert body["tools"] == [dict(tool, type="function") for tool in TOOLS]
@@ -265,6 +266,43 @@ def exercise(profile, query, responses=(), *, success=False, optional_last=False
         assert terminal["reason"] and not terminal.get("text")
     scrub(json.dumps([events, terminal]))
     return bodies, events + [terminal]
+
+
+@pytest.mark.parametrize("with_images", [False, True])
+def test_comparison_only_sends_prompt_and_attachments(profile, query, monkeypatch, with_images):
+    if not with_images:
+        query["images"] = []
+    monkeypatch.setattr(agent, "context", lambda *a: pytest.fail("unexpected startup"))
+    monkeypatch.setattr(agent, "lookup", lambda *a: pytest.fail("unexpected catalog access"))
+    transport = Mock(return_value=raw(1, MESSAGE))
+    workspace = Mock(side_effect=AssertionError("unexpected host operation"))
+    terminal = agent.run(profile, query, transport=transport, emit=lambda e: None,
+                         comparison=True, workspace=workspace)
+    transport.assert_called_once()
+    body = transport.call_args.args[1]
+    assert body["model"] == profile["deployment"]
+    assert body["tools"] == []
+    assert body["input"] == [dict(role="user", content=[
+        dict(type="input_text", text=query["prompt"]),
+        *(dict(type="input_image", image_url=f"data:{i['mediaType']};base64,{i['data']}")
+          for i in query["images"]),
+    ])]
+    assert not {"instructions", "previous_response_id"}.intersection(body)
+    workspace.assert_not_called()
+    assert terminal["type"] == "result" and terminal["text"] == MESSAGE["content"][0]["text"]
+
+
+@pytest.mark.parametrize("item", [SELECT, call("wc1", "list_workspace_files", path=".")])
+def test_comparison_rejects_unrequested_tool_calls(profile, query, monkeypatch, item):
+    monkeypatch.setattr(agent, "context", lambda *a: pytest.fail("unexpected startup"))
+    monkeypatch.setattr(agent, "lookup", lambda *a: pytest.fail("unexpected catalog access"))
+    transport = Mock(return_value=raw(1, item))
+    workspace = Mock(side_effect=AssertionError("unexpected host operation"))
+    terminal = agent.run(profile, query, transport=transport, emit=lambda e: None,
+                         comparison=True, workspace=workspace)
+    transport.assert_called_once()
+    workspace.assert_not_called()
+    assert terminal["type"] == "held" and not terminal.get("text")
 
 
 def evidence(profile, offline=False):
@@ -364,8 +402,10 @@ def test_catalog_replay(profile, query, reads, source_hashes, images, monkeypatc
     assert ("get_startup_context", None) in reads[:selected]
     assert ("list_skills", None) in reads[:selected]
     assert ("get_document_by_xid", XID) in reads[selected+1:]
+    assert [[tool["name"] for tool in body["tools"]] for body in bodies] == [
+        ["get_skill"], ["get_document_by_xid"], [],
+    ]
     for body in bodies:
-        assert {tool["name"] for tool in body["tools"]} == {tool["name"] for tool in TOOLS}
         assert body["store"] is False and "previous_response_id" not in body
     first = json.dumps(bodies[0], ensure_ascii=False)
     assert query["prompt"] in first and SKILL in first and "progress_rules_setup" not in first
@@ -396,8 +436,22 @@ def test_catalog_replay(profile, query, reads, source_hashes, images, monkeypatc
     assert any("status" in row and ("actor" in row or "role" in row) for row in rows)
 
 
+@pytest.mark.parametrize("skill_only", [False, True])
+def test_completed_catalog_text_needs_no_additional_reads(profile, query, reads, skill_only):
+    items = [SELECT, MESSAGE] if skill_only else [MESSAGE]
+    bodies, _ = exercise(profile, query, [raw(i, item) for i, item in enumerate(items, 1)],
+                         success=True)
+    assert all(body["parallel_tool_calls"] is False for body in bodies)
+    assert ("get_startup_context", None) in reads
+    lookups = [entry for entry in reads if entry[0] in ("get_skill", "get_document_by_xid")]
+    assert lookups == ([("get_skill", SKILL)] if skill_only else [])
+    if skill_only:
+        output = bodies[-1]["input"][-1]
+        assert output["type"] == "function_call_output" and output["call_id"] == SELECT["call_id"]
+
+
 @pytest.mark.parametrize("items", [
-    [MESSAGE], [SELECT, MESSAGE], [READ],
+    [READ],
     [SELECT, call("c2", "get_document_by_xid", xid="C3A1F78D9B22")],
     [call("c1", "get_skill", skill_id="progress_rules_setup")],
     [SELECT, dict(READ, call_id="c1")], [dict(SELECT, name="apply_workspace_edits")],

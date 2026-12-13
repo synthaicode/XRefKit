@@ -112,6 +112,31 @@ for (const [name,change] of Object.entries({
   assert.ok(!t.adapter && !t.child && !t.legacy);
 });
 
+for (const connectInComparison of [true,false])
+  test('comparison bypasses workspace operations, selected before connect '+connectInComparison,async t=>{
+    t.profile({smoke});
+    if (connectInComparison) t.controller.setMode('comparison');
+    await t.connect();
+    assert.equal(t.controller.snapshot().status,'ready');
+    t.controller.setMode('comparison');
+    t.prompts.length=0;
+    const done=t.controller.run({requestId,model:provider,mode:'comparison',prompt:'compare'});
+    await Promise.race([done,tick()]);
+    assert.ok(t.child);
+    assert.ok(t.args.includes('--comparison') && !t.args.includes('--workspace'));
+    const initial=t.wire;
+    const {requestId:id}=JSON.parse(initial);
+    assert.deepEqual(JSON.parse(initial),{requestId:id,model:provider,prompt:'compare',images:[]});
+    t.child.stdout.end(line({...terminal,requestId:id}));
+    t.child.emit('close',0);
+    await done;
+    assert.equal(t.controller.snapshot().status,'result_available');
+    assert.equal(t.controller.snapshot().result,terminal.text);
+    assert.deepEqual(t.prompts,[]);
+    assert.equal(t.perform.mock.callCount(),0);
+    assert.equal(t.wire,initial);
+  });
+
 test('changing the connection profile before a run prevents launch',async t=>{
   t.profile({smoke});
   await t.connect();
@@ -263,6 +288,28 @@ test('host reviews readonly edit and local command even with claimed approval',a
   for (const value of [smoke.executable,...smoke.args]) assert.ok(details.includes(value));
   assert.match(details,/permission|privilege|権限/i);
   t.abort.abort(); await assert.rejects(t.done);
+});
+
+test('live-mode workspace accepts a normal text result without a tool call',async t=>{
+  await t.start();
+  const initial=t.wire;
+  assert.deepEqual(JSON.parse(initial).workspace,{testIds:[]});
+  t.prompts.length=0;
+  assert.deepEqual(await t.close(),{requestId,mode:'normal',text:terminal.text});
+  assert.equal(t.perform.mock.callCount(),0);
+  assert.equal(t.wire,initial);
+  assert.deepEqual(t.prompts,[]);
+});
+
+test('offline workspace fixture still requires its list operation',async t=>{
+  process.env.XREFKIT_AGENT_OFFLINE='1';
+  await t.start();
+  const initial=t.wire;
+  t.child.stdout.end(line({...terminal,fixture:true}));
+  t.child.emit('close',0);
+  await assert.rejects(t.done);
+  assert.equal(t.perform.mock.callCount(),0);
+  assert.equal(t.wire,initial);
 });
 
 test('offline list needs no sharing prompt',async t=>{
