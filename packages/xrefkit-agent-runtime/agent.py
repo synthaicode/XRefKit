@@ -34,6 +34,26 @@ TITLE = "Persistence and receiving-route handoff"
 # SHA-256 of the reviewed, Core-normalized D4E8A1C63B57 body.
 STARTUP_HASH = "997a171481fed8e726440616dacb7b261e1136fe690012931d0d752e554edd64"
 LIMIT = 20_000_000
+SOL_ENDPOINT_SHA256 = "2e09b96520a1f3178d32bf4b8975b8ad46b10d56acf67a218d9ea8e5aca3349c"
+
+
+def azure_managed(profile, now):
+    """P8-V07-04 applies only to the opted-in resource during the approved JST window."""
+    if "budgetPeriod" not in profile:
+        return False
+    require(profile["budgetPeriod"] == "sol-20261220"
+            and profile.get("provider") == "azure-openai"
+            and profile.get("deployment") == "gpt-6.2-sol-1"
+            and isinstance(profile.get("endpoint"), str)
+            and digest(profile["endpoint"]) == SOL_ENDPOINT_SHA256
+            and profile.get("reserveMicrousd") == 1_250_000, "invalid_budget")
+    instant = datetime.fromisoformat(now.replace("Z", "+00:00"))
+    require(datetime(2026, 12, 13, 13, tzinfo=timezone.utc) <= instant
+            < datetime(2026, 12, 20, 15, tzinfo=timezone.utc), "budget_period_inactive")
+    return True
+
+
+
 READS = (("get_skill", "skill_id", SKILL), ("get_document_by_xid", "xid", XID))
 TOOLS = [
     dict(name=name, description="Read public catalog content", parameters=dict(
@@ -143,9 +163,11 @@ def reserve(profile, body, request_id, step):
             "SELECT coalesce(max(prior),0), coalesce(sum(amount),0) FROM reservations"
         ).fetchone()
         prior = max(prior, profile["priorMicrousd"])
-        require(prior + used + amount <= LIMIT, "budget_exceeded")
+        now = timestamp()
+        if not azure_managed(profile, now):
+            require(prior + used + amount <= LIMIT, "budget_exceeded")
         db.execute("INSERT INTO reservations VALUES (?,?,?,?,?)",
-                   (request_id, step, timestamp(), prior, amount))
+                   (request_id, step, now, prior, amount))
     return bound
 
 
@@ -259,7 +281,8 @@ def run(profile, request, *, transport, emit, workspace=None):
             prior, amount = profile.get("priorMicrousd"), profile.get("reserveMicrousd")
             require(type(prior) is int and prior >= 0 and type(amount) is int and amount > 0,
                     "invalid_budget")
-            require(prior + amount <= LIMIT, "budget_exceeded")
+            if not azure_managed(profile, timestamp()):
+                require(prior + amount <= LIMIT, "budget_exceeded")
 
         reason = "invalid_request"
         require(rid and request["model"] == PROVIDER and isinstance(request["prompt"], str)
@@ -284,6 +307,8 @@ def run(profile, request, *, transport, emit, workspace=None):
                          reserveMicrousd=profile["reserveMicrousd"])
             reason = "provider_outcome_unknown"
             progress("dispatch", step=step, sha256=digest(encode(body)))
+            if not offline and "budgetPeriod" in profile:
+                azure_managed(profile, timestamp())
             raw = transport(profile, body)
             reason = "invalid_provider_response"
             progress("response", step=step, role="assistant", **response_fields(raw))
