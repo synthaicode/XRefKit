@@ -194,80 +194,66 @@ def _packaged_method(sid, *required_criteria):
     return ' '.join(method.lower().split())
 
 
-@pytest.mark.skipif(not IS_STAKEHOLDER_RELEASE, reason='PM 0.1.12 discovery contract')
-def test_discovery_preserves_operating_requirements_with_quality_cases():
-    method = _packaged_method(
-        'requirements_discovery_coordination',
-        'operating_requirements_traceability',
-        'quality_characteristic_requirements_decomposition',
-    )
-    assert 'for each characteristic in the adopted model' in method
-    assert 'hold only dependent approval or use' in method
-    goal = method.split('## goal finalization and planning handoff', 1)[1].split('##', 1)[0]
-    for clause in (
-        'who will use the result',
-        'in what situation they will use it and what triggers or enables them to start',
-        'what they will do',
-        'what result they need or what decision they need to make',
-        'what observable conditions will establish that the operation succeeds',
-        "record the responsible owner's explicit agreement, its source, affected scope and the exact version agreed",
-        'link each extracted feature candidate to the agreed operating requirement it supports',
-        "carry those links, the agreement record, and the candidates' approval status into planning",
-        'hold goal finalization and feature approval for that scope',
-        'continue permitted discovery and independent work',
-        'track feature acceptance against its agreed criteria separately from evidence of actual use',
-        'passing feature acceptance does not establish actual use or operational success',
-    ):
-        assert clause in goal
+if IS_STAKEHOLDER_RELEASE:
+    def test_discovery_preserves_operating_requirements_with_quality_cases():
+        method = _packaged_method(
+            'requirements_discovery_coordination',
+            'operating_requirements_traceability',
+            'quality_characteristic_requirements_decomposition',
+        )
+        assert 'for each characteristic in the adopted model' in method
+        assert 'hold only dependent approval or use' in method
+        goal = method.split('## goal finalization and planning handoff', 1)[1].split('##', 1)[0]
+        for clause in (
+            'who will use the result',
+            'in what situation they will use it and what triggers or enables them to start',
+            'what they will do',
+            'what result they need or what decision they need to make',
+            'what observable conditions will establish that the operation succeeds',
+            "record the responsible owner's explicit agreement, its source, affected scope and the exact version agreed",
+            'link each extracted feature candidate to the agreed operating requirement it supports',
+            "carry those links, the agreement record, and the candidates' approval status into planning",
+            'hold goal finalization and feature approval for that scope',
+            'continue permitted discovery and independent work',
+            'track feature acceptance against its agreed criteria separately from evidence of actual use',
+            'passing feature acceptance does not establish actual use or operational success',
+        ):
+            assert clause in goal
 
 
-@pytest.mark.skipif(not IS_STAKEHOLDER_RELEASE, reason='PM 0.1.12 stakeholder roles')
-def test_stakeholder_authority_and_decision_ownership():
-    setup = _packaged_method('pm_coordination_setup', 'stakeholder_authority_mapping')
-    assert ('verify each assignment against applicable project rules and confirmation '
-            'from the responsible organization') in setup
-    assert 'neither the ai nor this setup assigns people or changes authority' in setup
-    assert 'if authority is missing, expired or disputed' in setup
-    assert 'hold only dependent decisions and work' in setup
+    def test_stakeholder_authority_and_decision_ownership():
+        setup = _packaged_method('pm_coordination_setup', 'stakeholder_authority_mapping')
+        assert ('verify each assignment against applicable project rules and confirmation '
+                'from the responsible organization') in setup
+        assert 'neither the ai nor this setup assigns people or changes authority' in setup
+        assert 'if authority is missing, expired or disputed' in setup
+        assert 'hold only dependent decisions and work' in setup
 
-    assessment = _packaged_method(
-        'current_artifact_assessment', 'bounded_scope', 'versioned_observation', 'explicit_gap', 'declared_output',
-    )
-    assert 'use observed outputs or content as evidence of the stated observation only' in assessment
-    assert 'saving a record confers no approval' in assessment
-    assert 'agreement, applicability and acceptance remain with their assigned owners' in assessment
+        assessment = _packaged_method(
+            'current_artifact_assessment', 'bounded_scope', 'versioned_observation', 'explicit_gap', 'declared_output',
+        )
+        assert 'use observed outputs or content as evidence of the stated observation only' in assessment
+        assert 'saving a record confers no approval' in assessment
+        assert 'agreement, applicability and acceptance remain with their assigned owners' in assessment
 
-    design = _packaged_method(
-        'stakeholder_agreement_point_design', 'current_artifact_basis', 'question_and_scope',
-        'observable_evidence', 'independent_decisions',
-    )
-    assert 'leave a topic provisional if its authority' in design
-    assert 'the decision owner supplies any actual answer' in design
+        design = _packaged_method(
+            'stakeholder_agreement_point_design', 'current_artifact_basis', 'question_and_scope',
+            'observable_evidence', 'independent_decisions',
+        )
+        assert 'leave a topic provisional if its authority' in design
+        assert 'the decision owner supplies any actual answer' in design
 
 
-@pytest.mark.skipif(not IS_STAKEHOLDER_RELEASE, reason='PM 0.1.12 change handoff')
-def test_stakeholder_change_handoff_requires_separate_authorization():
-    method = _packaged_method(
-        'stakeholder_change_handoff', 'effective_authority', 'decision_continuity', 'bounded_hold',
-    )
-    assert 'block disputed or unknown authority indications from advancing their dependent decisions' in method
-    assert 'propose a bounded hold or consultation and explicit release condition' in method
-    assert 'any changes to the master follow its recorded human approval route' in method
-    # Keep each prohibited action in the scope of a denial about the handoff.
-    denial = r'\bhandoff\b[^.;]*?\b(?:cannot|does not|must not|never)\b[^.;]*?'
-    for action in (
-        r'approve (?:the )?scope',
-        r'(?:revise|change) (?:the |a |an )?(?:execution )?plans?',
-        r'(?:start|begin) work',
-        r'authorize external actions?',
-    ):
-        assert re.search(denial + action, method), action
-    authorization = r'(?:current,? (?:and )?explicit|explicit,? (?:and )?current) (?:human )?authorization'
-    assert re.search(
-        rf'\bchanges?\b[^.]*\brequire[sd]? {authorization}'
-        rf'|(?:require|obtain|confirm) {authorization}[^.]*\b(?:changes?|changing)\b',
-        method,
-    )
+    def test_stakeholder_change_handoff_requires_separate_authorization():
+        method = _packaged_method(
+            'stakeholder_change_handoff', 'effective_authority', 'decision_continuity', 'bounded_hold',
+        )
+        assert 'block disputed or unknown authority indications from advancing their dependent decisions' in method
+        assert 'propose a bounded hold or consultation and explicit release condition' in method
+        assert 'any changes to the master follow its recorded human approval route' in method
+        # Keep each prohibited action in the scope of a denial about the handoff.
+        assert 'the handoff cannot approve scope, revise plans, start work or authorize external actions.' in method
+        assert 'changes require current, explicit human authorization for the affected scope.' in method
 
 
 def test_shared_persistence_procedure_is_reachable_from_coordination_methods():
