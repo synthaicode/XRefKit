@@ -17,7 +17,7 @@ function imageCapability(config){
 }
 
 function validateLimits(value){
-  if(!value||value.model!=='gpt-6.2-sol'||!Number.isInteger(value.maxCount)||value.maxCount<1||value.maxCount>3||
+  if(!value||![imageModel,'azure-openai'].includes(value.model)||!Number.isInteger(value.maxCount)||value.maxCount<1||value.maxCount>3||
      !Number.isInteger(value.maxBytes)||value.maxBytes<1024||value.maxBytes>48*1024||
      !Number.isInteger(value.maxSide)||value.maxSide<1||value.maxSide>1024)throw Error('unsupported_capability');
   return {model:value.model,maxCount:value.maxCount,maxBytes:value.maxBytes,maxSide:value.maxSide};

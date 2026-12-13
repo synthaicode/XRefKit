@@ -3,6 +3,18 @@ const vscode=require('vscode');
 const path=require('node:path');
 const {html}=require('./chat-view');
 const {Controller}=require('./controller');
+function agentConfig(profile){
+  const python=process.env.XREFKIT_AGENT_PYTHON;
+  const offline=process.env.XREFKIT_AGENT_OFFLINE==='1';
+  try{
+    if(![profile,python].every(file=>typeof file==='string'&&path.isAbsolute(file)&&
+       (process.platform!=='win32'||/^[a-z]:[\\/]/i.test(file))))throw Error();
+    const {provider}=JSON.parse(require('node:fs').readFileSync(profile,'utf8'));
+    if(provider!=='azure-openai')throw Error();
+    return {python,profile,provider,offline};
+  }catch{throw Error('runtime_agent_config_invalid');}
+}
+
 function activate(context){
   const testOrDevelopment=[vscode.ExtensionMode.Development,vscode.ExtensionMode.Test].includes(context.extensionMode);
   let panel; let readyCount=0; const debugLines=[]; const output=vscode.window.createOutputChannel('XRefKit Debug');
@@ -47,7 +59,28 @@ function activate(context){
   }
   const commands={
     'xrefkitDebugger.open':open,
-    'xrefkitDebugger.connectRuntime':async()=>{try{if(!allowed())throw Error('trusted_local_host_required');if(controller.snapshot().mode==='comparison')throw Error('comparison_effect_denied');const bridge=require('./runtime-adapter');const config=bridge.userConfig(vscode.workspace.getConfiguration('xrefkitDebugger').inspect('runtime'));await controller.linkRun({python:config.corePython,log:config.runLog,request:config.bindingRequest});await controller.connect(bridge.create(config,{runReference:controller.runReference,onWorkOutcome:e=>controller.recordWorkOutcome(e),onReviewOutcome:e=>controller.recordReviewOutcome(e),allowed:()=>allowed()&&controller.snapshot().mode!=='comparison',isDirty,workspaceRootForTarget,log:line=>{output.appendLine(line);debugLines.push(line);if(debugLines.length>100)debugLines.shift();}}));open();report();}catch(e){vscode.window.showErrorMessage(e.message);}},
+    'xrefkitDebugger.connectRuntime':async()=>{
+      try{
+        if(!allowed())throw Error('trusted_local_host_required');
+        if(controller.snapshot().mode==='comparison')throw Error('comparison_effect_denied');
+        const profile=process.env.XREFKIT_AGENT_PROFILE;
+        if(profile!==undefined){
+          const config=agentConfig(profile);
+          await controller.connect(require('./foundry-adapter').create(config));
+        }else{
+          const bridge=require('./runtime-adapter');
+          const config=bridge.userConfig(vscode.workspace.getConfiguration('xrefkitDebugger').inspect('runtime'));
+          await controller.linkRun({python:config.corePython,log:config.runLog,request:config.bindingRequest});
+          await controller.connect(bridge.create(config,{
+            runReference:controller.runReference,onWorkOutcome:e=>controller.recordWorkOutcome(e),
+            onReviewOutcome:e=>controller.recordReviewOutcome(e),
+            allowed:()=>allowed()&&controller.snapshot().mode!=='comparison',isDirty,workspaceRootForTarget,
+            log:line=>{output.appendLine(line);debugLines.push(line);if(debugLines.length>100)debugLines.shift();}
+          }));
+        }
+        open();report();
+      }catch(e){vscode.window.showErrorMessage(e.message);}
+    },
     'xrefkitDebugger.checkMcpReference':async()=>{try{if(controller.snapshot().mode==='comparison')throw Error('comparison_effect_denied');const xid=await vscode.window.showInputBox({prompt:'取得するXID（MCP診断・AI送信なし）',value:'C3A1F78D9B22',validateInput:v=>/^[A-F0-9]{12}$/.test(v)?null:'12桁の大文字16進XIDを指定してください'});if(!xid)return;const config=require('./mcp').userConfig(vscode.workspace.getConfiguration('xrefkitDebugger').inspect('mcp'));open();output.show(true);await controller.readMcp(config,xid);vscode.window.showInformationMessage('MCP参照取得を確認しました。AIへの送信は行っていません。');}catch(e){vscode.window.showErrorMessage(e.message);}},
     'xrefkitDebugger.recoverRuntime':async()=>{
       try{open();await controller.recover();report();}

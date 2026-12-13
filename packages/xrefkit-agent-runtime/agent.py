@@ -1,0 +1,345 @@
+"""P26 read-only Responses runtime. Catalog reads never execute a Skill."""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import struct
+import sys
+from contextlib import closing
+from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
+from threading import Lock
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import providers
+from xrefkit.mcp.catalog import XRefCatalog
+
+
+PROVIDER = "azure-openai"
+SKILL = "work_progress_coordination"
+DEFINITION = "A4D902C7E651"
+PACKAGE = "xrefkit.skills.project_management"
+SOURCE = "installed_skill_package"
+XID = "62A9D4E7B103"
+TITLE = "Persistence and receiving-route handoff"
+# SHA-256 of the reviewed, Core-normalized D4E8A1C63B57 body.
+STARTUP_HASH = "997a171481fed8e726440616dacb7b261e1136fe690012931d0d752e554edd64"
+LIMIT = 10_000_000
+READS = (("get_skill", "skill_id", SKILL), ("get_document_by_xid", "xid", XID))
+TOOLS = [
+    dict(name=name, description="Read public catalog content", parameters=dict(
+        type="object", properties={key: dict(type="string", enum=[value])},
+        required=[key], additionalProperties=False))
+    for name, key, value in READS
+]
+_catalog_lock = Lock()
+_event_lock = Lock()
+
+
+class Hold(Exception):
+    """Only fixed local reason codes may be exposed to the caller."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise Hold(reason)
+
+
+def digest(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def timestamp():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def identifier(value):
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value):
+        key = os.environ.get("AZURE_OPENAI_API_KEY")
+        if not key or key not in value:
+            return value
+    return None
+
+
+def dimensions(data, media):
+    if media == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"):
+        if len(data) >= 45 and data.endswith(b"\0\0\0\0IEND\xaeB\x60\x82"):
+            return struct.unpack_from(">II", data, 16)
+    if media == "image/jpeg" and data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"):
+        pos = 2
+        while pos + 3 < len(data) and data[pos] == 255:
+            pos += 1
+            marker = data[pos]
+            if marker == 255:
+                continue
+            pos += 1
+            size = int.from_bytes(data[pos:pos + 2], "big")
+            if size < 2 or pos + size > len(data) or marker == 0xDA:
+                break
+            if marker in (0xC0, 0xC1, 0xC2) and size >= 8:
+                return struct.unpack_from(">HH", data, pos + 3)
+            pos += size
+    raise Hold("invalid_image")
+
+
+def image_hashes(images):
+    require(isinstance(images, list) and len(images) <= 3, "invalid_images")
+    hashes = []
+    remaining = 48 * 1024
+    for item in images:
+        require(set(item) == {"mediaType", "data"}, "invalid_image")
+        data = item["data"]
+        require(isinstance(data, str) and len(data) <= 65536, "invalid_image")
+        binary = base64.b64decode(data, validate=True)
+        remaining -= len(binary)
+        require(remaining >= 0 and base64.b64encode(binary).decode() == data, "invalid_image")
+        require(all(0 < n <= 1024 for n in dimensions(binary, item["mediaType"])), "invalid_image")
+        hashes.append(hashlib.sha256(binary).hexdigest())
+    return hashes
+
+
+def bound_microusd(body):
+    """Trial allowance, recomputed over all replayed input at each dispatch."""
+    if body["max_output_tokens"] != 2048:
+        raise ValueError("unknown_output_bound")
+    units = len(encode(body).encode("utf-8")) + 2048
+    for item in body["input"]:
+        if item.get("role") != "user":
+            continue
+        for part in item["content"]:
+            if part["type"] == "input_image":
+                match = re.fullmatch(r"data:image/(?:png|jpeg);base64,([a-zA-Z0-9+/=]+)",
+                                     part["image_url"])
+                if not match:
+                    raise ValueError("unknown_image_bound")
+                units += 8192 - len(match[1])
+    return 8 * units + 24 * 2048
+
+
+def reserve(profile, body, request_id, step):
+    amount = profile["reserveMicrousd"]
+    bound = bound_microusd(body)
+    require(type(bound) is int and 0 < bound <= amount, "insufficient_coverage")
+    # Keep every reservation, including interrupted and indeterminate dispatches.
+    with closing(sqlite3.connect(profile["ledger"])) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS reservations (
+            request_id TEXT NOT NULL, step INTEGER NOT NULL, timestamp TEXT NOT NULL,
+            prior INTEGER NOT NULL, amount INTEGER NOT NULL CHECK(amount > 0))""")
+        prior, used = db.execute(
+            "SELECT coalesce(max(prior),0), coalesce(sum(amount),0) FROM reservations"
+        ).fetchone()
+        prior = max(prior, profile["priorMicrousd"])
+        require(prior + used + amount <= LIMIT, "budget_exceeded")
+        db.execute("INSERT INTO reservations VALUES (?,?,?,?,?)",
+                   (request_id, step, timestamp(), prior, amount))
+    return bound
+
+
+@lru_cache(maxsize=4)
+def build_catalog(root, builder):
+    return builder(root, discover_packages=True)
+
+
+def public_skill(entry):
+    zone = entry["zone_metadata"]
+    require(entry["skill_id"] == SKILL and entry["definition_xid"] == DEFINITION
+            and entry["package_id"] == PACKAGE and zone["source"] == SOURCE
+            and zone["package_id"] == PACKAGE and not zone.get("identity_conflict"),
+            "unapproved_skill")
+    return {k: entry[k] for k in ("skill_id", "definition_xid", "package_id",
+                                  "title", "summary", "maturity")}
+
+
+def context(root, progress):
+    # Serialize cache misses, including simultaneous first calls for the same root.
+    with _catalog_lock:
+        catalog = build_catalog(root.resolve(), XRefCatalog.build)
+    startup = catalog.get_startup_context()["startup_contract_pack"]["body"]
+    require(digest(startup) == STARTUP_HASH, "unapproved_startup")
+    progress("get_startup_context", source="D4E8A1C63B57", sha256=STARTUP_HASH)
+    selected, = [s for s in catalog.list_skills() if s["skill_id"] == SKILL]
+    metadata = encode(public_skill(selected))
+    progress("list_skills", source=SKILL, sha256=digest(metadata))
+    return catalog, startup + "\n" + metadata
+
+
+def lookup(catalog, name):
+    if name == "get_skill":
+        entry = catalog.get_skill(SKILL)
+        metadata = public_skill(entry)
+        content = entry["skill_content"]
+        require(re.search(r"\]\([^)\r\n]*#xid-" + XID + r"\)", content), "missing_link")
+        require(digest(content) == entry["definition_content_hash"], "changed_definition")
+        return encode(metadata) + "\n" + content, content
+    doc = catalog.get_document_by_xid(XID)
+    # Core omits paths from public XRefDocument responses.
+    require(doc["xid"] == XID and doc["title"] == TITLE
+            and not {"path", "source", "package_id", "zone_metadata", "error"}.intersection(doc)
+            and doc["content"].strip() and digest(doc["content"]) == doc["content_hash"],
+            "unapproved_document")
+    return f"{XID} {TITLE}\n" + doc["content"], doc["content"]
+
+
+def response_fields(raw):
+    """Capture safe wire evidence even when the provider parser rejects output."""
+    error = raw.get("error") or {}
+    details = raw.get("incomplete_details") or {}
+    usage = raw.get("usage") or {}
+    return dict(responseId=identifier(raw.get("id")),
+                providerStatus=identifier(raw.get("status")) or "unknown",
+                errorCode=identifier(error.get("code")) if isinstance(error, dict) else None,
+                incompleteReason=identifier(details.get("reason")) if isinstance(details, dict) else None,
+                usage={k: usage[k] for k in ("input_tokens", "output_tokens", "total_tokens")
+                       if isinstance(usage, dict) and type(usage.get(k)) is int})
+
+
+def fixture(profile, body):
+    step = sum(item.get("type") == "function_call_output" for item in body["input"])
+    if step < len(READS):
+        name, key, value = READS[step]
+        item = dict(type="function_call", id=f"fc_{step}", call_id=f"call_{step}",
+                    name=name, arguments=encode({key: value}), status="completed")
+    else:
+        item = dict(type="message", id="msg_fixture", role="assistant", status="completed",
+                    content=[dict(type="output_text", annotations=[],
+                                  text=f"[fixture] Simulated reads of {SKILL} and {XID}.")])
+    return dict(id=f"resp_fixture_{step}", status="completed", error=None, output=[item],
+                usage=dict(input_tokens=0, output_tokens=0, total_tokens=0))
+
+
+def run(profile, request, *, transport, emit):
+    offline = transport is fixture
+    rid = identifier(request.get("requestId")) if isinstance(request, dict) else None
+    base = dict(requestId=rid, actor="runtime", provider=PROVIDER, fixture=offline)
+    path = None
+
+    def record(row):
+        with _event_lock, path.open("a", encoding="utf-8") as log:
+            log.write(encode(row) + "\n")
+
+    def progress(stage, **fields):
+        event = dict(base, type="progress", stage=stage, timestamp=timestamp(),
+                     status="progress", **fields)
+        record(event)
+        emit(event)
+
+    reason = "invalid_profile"
+    try:
+        ledger = Path(profile["ledger"])
+        require(ledger.is_absolute() and not ledger.is_dir(), "invalid_ledger")
+        path = Path(str(ledger) + (".offline" if offline else "") + ".events.jsonl")
+        root = Path(profile["root"])
+        rounds = profile["maxRounds"]
+        require(root.is_absolute() and root.is_dir() and profile["provider"] == PROVIDER
+                and profile["skills"] == [SKILL] and type(rounds) is int and rounds > 0
+                and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", profile["deployment"]), reason)
+        if not offline:
+            require(profile["enableLive"] is True and os.getenv("AZURE_OPENAI_API_KEY", "").strip(),
+                    "live_disabled")
+            prior, amount = profile.get("priorMicrousd"), profile.get("reserveMicrousd")
+            require(type(prior) is int and prior >= 0 and type(amount) is int and amount > 0,
+                    "invalid_budget")
+            require(prior + amount <= LIMIT, "budget_exceeded")
+
+        reason = "invalid_request"
+        require(rid and request["model"] == PROVIDER and isinstance(request["prompt"], str)
+                and request["prompt"].strip(), reason)
+        images = request["images"]
+        progress("catalog_load", role="user", promptSha256=digest(request["prompt"]),
+                 imageSha256=image_hashes(images))
+        reason = "catalog_unavailable"
+        catalog, startup = context(root, progress)
+        messages = [dict(role="user", text=startup, images=[]),
+                    dict(role="user", text=request["prompt"], images=images)]
+        seen = set()
+        for step in range(1, rounds + 1):
+            reason = "invalid_provider_request"
+            _, body = providers.build_request(profile, messages, TOOLS)
+            if not offline:
+                reason = "reservation_unavailable"
+                bound = reserve(profile, body, rid, step)
+                progress("reserved", step=step, boundMicrousd=bound,
+                         reserveMicrousd=profile["reserveMicrousd"])
+            reason = "provider_outcome_unknown"
+            progress("dispatch", step=step, sha256=digest(encode(body)))
+            raw = transport(profile, body)
+            reason = "invalid_provider_response"
+            progress("response", step=step, role="assistant", **response_fields(raw))
+            parsed = providers.parse_response(PROVIDER, raw)
+            calls, text = parsed["calls"], parsed["text"]
+            if not calls:
+                require(len(seen) == len(READS) and text.strip(), "incomplete_reads")
+                terminal = dict(base, type="result", status="completed", timestamp=timestamp())
+                record(dict(terminal, sha256=digest(text)))
+                return dict(terminal, text=text)
+
+            require(len(calls) == 1 and len(seen) < len(READS), "unexpected_calls")
+            name, key, value = READS[len(seen)]
+            call = calls[0]
+            cid = identifier(call["id"])
+            require(cid and cid not in seen and call["name"] == name
+                    and call["arguments"] == {key: value}, "unauthorized_call")
+            seen.add(cid)
+            reason = "lookup_failed"
+            output, content = lookup(catalog, name)
+            progress(name, role="tool", callId=cid, source=value, sha256=digest(content),
+                     outputSha256=digest(output), definitionXid=DEFINITION)
+            messages.extend([dict(role="assistant", text=text, calls=calls),
+                             dict(role="tool", id=cid, output=output)])
+        reason = "round_limit"
+    except Hold as exc:
+        reason = str(exc)
+    except KeyboardInterrupt:
+        reason = "interrupted"
+    except Exception:
+        # Never forward exception text, provider messages or catalog paths.
+        pass
+    terminal = dict(base, type="held", status="held", timestamp=timestamp(), reason=reason)
+    if path is not None:
+        try:
+            record(terminal)
+        except (OSError, ValueError):
+            terminal["reason"] = "evidence_unavailable"
+    return terminal
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--offline", action="store_true")
+    args = parser.parse_args()
+    if args.offline:
+        os.environ.pop("AZURE_OPENAI_API_KEY", None)
+
+    def emit(event):
+        sys.stdout.buffer.write((encode(event) + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
+
+    request = {}
+    try:
+        request = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
+        require(args.config.is_absolute(), "invalid_config")
+        profile = json.loads(args.config.read_text(encoding="utf-8"))
+    except Exception:
+        emit(dict(type="held", actor="runtime", reason="invalid_input", timestamp=timestamp(),
+                  requestId=identifier(request.get("requestId")) if isinstance(request, dict) else None,
+                  fixture=args.offline))
+        return
+    emit(run(profile, request, transport=fixture if args.offline else providers.send, emit=emit))
+
+
+if __name__ == "__main__":
+    main()
