@@ -131,7 +131,20 @@ def test_package_contains_no_project_configuration_or_adapter():
     assert (stage_methods in {row["source"] for row in source["sources"]}) == has_stage_methods
     expected_count = (len(EXPECTED_SKILLS) + (5 if INSTALLED_VERSION in TRIAL_RELEASES else 3)
                       + int(has_process_cli) + int("domain_agreement_learning" in EXPECTED_SKILLS))
-    assert len(source["sources"]) == expected_count + int(has_stage_methods)
+    # Earlier wheels of the same release predate this trial review.
+    review = "observations/2026-12-13_pm_operating_results.md"
+    has_review = (package_root() / review).is_file()
+    assert (review in {row["source"] for row in source["sources"]}) == has_review
+    assert len(source["sources"]) == expected_count + int(has_stage_methods) + int(has_review)
+    if has_review:
+        for sid, criterion in [
+            ("requirements_discovery_coordination", "operating_requirements_traceability"),
+            ("work_progress_coordination", "task_result_parent_reassessment"),
+        ]:
+            record = package_root() / "governance" / "skills" / f"{sid}.json"
+            assert review in json.loads(record.read_text(encoding="utf-8"))["observation_refs"]
+            definition = package_root() / "skills" / "packs" / "project-management" / sid / "SKILL.v1.md"
+            assert f"- id: {criterion}\n" in definition.read_text(encoding="utf-8").split("---", 2)[1]
 
 
 def test_shared_persistence_procedure_is_reachable_from_coordination_methods():

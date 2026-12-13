@@ -18,6 +18,9 @@ criteria:
 - id: evidence_and_candidate_separation
   statement: Observations, human statements, proposed changes, agreement and final requirement decisions remain separately traceable.
   verification: Trace each candidate to evidence or hypothesis, answer source, scope and explicit decision owner.
+- id: operating_requirements_traceability
+  statement: Goal finalization and feature extraction require owner agreement on intended operation for the affected scope. Planning retains links from feature candidates to that agreed operation.
+  verification: Trace each handed-off feature candidate to the versioned operating requirements and the responsible owner's agreement. Check that gaps hold the affected finalization and feature approval, and that feature acceptance and actual use are tracked separately.
 - id: durable_iteration
   statement: Each completed cycle persists questions, findings, human answers, changed scope and next actions in the designated records.
   verification: Inspect saved artifacts or record links and project-required delivery evidence, including unapplied answers and unresolved gaps.
@@ -94,6 +97,33 @@ delegated method in prose or bypass a route that refuses missing prerequisites.
    explicitly finalize the bounded requirement set, or until a named issue
    needs human resolution. No automatic iteration count grants approval.
 
+## Goal finalization and planning handoff
+
+Before finalizing a goal and moving to feature extraction for a bounded scope,
+record the intended operation alongside the purpose or problem:
+
+- who will use the result;
+- in what situation they will use it and what triggers or enables them to start;
+- what they will do;
+- what result they need or what decision they need to make;
+- what observable conditions will establish that the operation succeeds.
+
+Record the responsible owner's explicit agreement, its source, affected scope
+and the exact version agreed. Link each extracted feature candidate to the
+agreed operating requirement it supports. Carry those links, the agreement
+record, and the candidates' approval status into planning. Feature approval
+remains with the responsible owner.
+
+Record each unresolved operating requirement or missing agreement with its
+affected scope, owner and next action. Hold goal finalization and feature
+approval for that scope. Continue permitted discovery and independent work
+whose prerequisites are met.
+
+Track feature acceptance against its agreed criteria separately from evidence
+of actual use after delivery. Verify operational success against the intended
+users, situations and success conditions when actual-use evidence is available.
+Passing feature acceptance does not establish actual use or operational success.
+
 ## Decision plans and Brownfield trace continuity
 
 For configured scheduling, maintain the Decision plan for questions, investigation,
@@ -128,7 +158,8 @@ endpoint. This preparation does not change the agreed destination, format or
 sharing method; route any alternative through progress_rules_setup for human
 confirmation. A waiting cycle is not a finalized
 requirement. For finalization, link the responsible owner's explicit decision
-and exact requirement version before handing approved work to planning.
+and exact requirement version before handing approved work to planning. Include
+the agreed intended operation and feature-candidate links for the approved scope.
 Persist remaining unknowns/holds even when another bounded part can advance.
 Stop only the affected discovery, delivery or readiness claim when its required
 permission, route, evidence or destination is missing. Continue independent

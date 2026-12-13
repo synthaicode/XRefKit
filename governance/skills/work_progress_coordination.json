@@ -2,9 +2,10 @@
   "schema_version": 1,
   "skill_id": "work_progress_coordination",
   "definition_xid": "A4D902C7E651",
-  "definition_content_hash": "322f6c0c88793d7dd96cd244239cf9a40e09ff31d54304b18aac5466905addd4",
+  "definition_content_hash": "1cf49ee8f014e5733077018db79ba09fa96c5590d6631df8e9e6c5d6b059baec",
   "maturity": "trial",
   "observation_refs": [
+    "observations/2026-12-13_pm_operating_results.md",
     "observations/2026-11-14_project_management_trial_authoring.md"
   ],
   "governance_refs": [],

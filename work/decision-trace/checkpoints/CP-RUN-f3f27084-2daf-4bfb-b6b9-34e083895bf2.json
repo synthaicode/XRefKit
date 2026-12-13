@@ -1,0 +1,12 @@
+{
+  "recorded_by": "ai_protocol",
+  "checkpoint_id": "CP-RUN-f3f27084-2daf-4bfb-b6b9-34e083895bf2",
+  "checkpoint_type": "before-ai-run",
+  "created_at": "2026-12-13T06:02:58Z",
+  "git_commit": "fcbdf62386d5815fbf22fccfc92eb99e6c333d5e",
+  "purpose": "before AI Skill run skill_flow_authoring",
+  "work_item_id": null,
+  "run_id": "f3f27084-2daf-4bfb-b6b9-34e083895bf2",
+  "context_policy": "current-only",
+  "human_approved": false
+}
