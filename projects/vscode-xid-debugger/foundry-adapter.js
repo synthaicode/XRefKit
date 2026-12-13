@@ -96,7 +96,7 @@ function create({python,profile,profileSha256,provider,offline},workspace){
       'raw-input','cancel','capture','selected-context','host-gated-public-read'
     ]}),
     models:()=>[{id:model,label:offline?'Azure OpenAI / fixture':'Azure OpenAI'}],
-    async run(request,{emit,signal,trace}){
+    async run(request,{emit,signal,trace,recordLocal}){
       const {requestId,mode,input}=request;
       if(mode!=='normal')throw Error('comparison_effect_denied');
       if(request.model!==model||input?.length!==1||input[0]?.kind!=='request'||
@@ -118,12 +118,12 @@ function create({python,profile,profileSha256,provider,offline},workspace){
       if(signal.aborted)throw Error('runtime_agent_refused');
       if(emit({type:'sent',requestId,sha256})===false||signal.aborted)
         throw Error('runtime_agent_refused');
-      return exchange(python,args,offline,payload,signal,trace,workspace);
+      return exchange(python,args,offline,payload,signal,trace,workspace,recordLocal);
     }
   };
 }
 
-function exchange(python,args,offline,payload,signal,trace,workspace){
+function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal){
   const {requestId,images}=payload;
   const env=environment(offline);
   const key=process.env.AZURE_OPENAI_API_KEY;
@@ -201,6 +201,10 @@ function exchange(python,args,offline,payload,signal,trace,workspace){
           const event={...span,state:reason?'AwaitingDecision':'Running'};
           if(reason)event.reason=reason;
           if(trace(event)===false)throw Error();
+        },local=>{
+          if(!validResult(name,local))throw Error();
+          if(name==='apply_workspace_edits')recordLocal?.({name,path:a.path,sha256:local.sha256});
+          if(name==='run_workspace_test')recordLocal?.({name,testId:a.test_id,exitCode:local.exitCode});
         });
         if(settled||closed||signal.aborted)return;
         if(!validResult(name,result))throw Error();

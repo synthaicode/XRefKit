@@ -146,7 +146,7 @@ function create(vscode,context,log=()=>{}){
     }
     check();
     const sessions=new WeakMap();
-    async function perform(name,args,signal,update=()=>{}){
+    async function perform(name,args,signal,update=()=>{},recordLocal=()=>{}){
       const task={update,dismissed:false};
       let status='';
       try{
@@ -156,6 +156,8 @@ function create(vscode,context,log=()=>{}){
         if(offline)requireAccess(name==='list_workspace_files'&&args.path==='.');
         if(!sessions.has(signal))sessions.set(signal,session(signal));
         const result=await sessions.get(signal).perform(name,args,signal);
+        // Sharing the result is a separate decision from the local effect.
+        if(name==='apply_workspace_edits'||name==='run_workspace_test')recordLocal(result);
         if(name==='apply_workspace_edits')status='編集はローカルに適用済みです。';
         if(name==='run_workspace_test')status='テストはローカルで実行済みです（'+(result.passed?'成功':'失敗')+'）。';
         check(signal);

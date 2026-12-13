@@ -197,6 +197,11 @@ class Controller {
       this.executions.running(request.requestId);
       this.changed();
       const execution=this.adapter.run(request,{signal:active.abort.signal,emit:e=>this.event(active,e),
+        recordLocal:operation=>{
+          if(this.disposed||mode!=='normal'||!this.state.turns.includes(turn))return;
+          (turn.localOperations??=[]).push(operation);
+          this.changed();
+        },
         trace:e=>this.traceExecution(active,e),requestDecision:decision=>this.requestDecision(active,decision)});
       let result;
       if(this.state.responseRecovery)result=await execution;

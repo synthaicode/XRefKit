@@ -245,7 +245,7 @@ function chatClient(){
     if(!el('recover').disabled)api.postMessage({type:'recoverRuntime'});
   });
 
-  function turnSummary(capture, receipt, actions, status){
+  function turnSummary(capture, receipt, actions, status, local=[]){
     const accepted=capture?.contextAcceptance;
     const skill=accepted?.skill||receipt?.skillId||capture?.contextTrace?.skill||capture?.contextSelection?.skill;
     const xids=Array.isArray(capture?.contextSteps)?capture.contextSteps
@@ -267,8 +267,11 @@ function chatClient(){
     return [
       ['Skill',skill??(status==='running'?'選択を確認中':'選択記録なし')],
       ['API受理済みのXID',xids?xids.join('、')||'なし':'受理記録なし'],
-      ['変更ファイル',[...edits.keys()].join('、')||'変更記録なし'],
-      ['テスト（記録された同一版）',results.join(' / ')||'テスト記録なし']
+      ...(local.length?local.map(op=>op.name==='apply_workspace_edits'
+        ?['ローカルで変更済み',op.path+'（版 '+op.sha256.slice(0,12)+'）']
+        :['登録テスト '+op.testId,(op.exitCode===0?'成功':'失敗')+'（終了コード '+op.exitCode+'、対象版は未確認）'])
+        :[['変更ファイル',[...edits.keys()].join('、')||'変更記録なし']]),
+      ...(local.length?[]:[['テスト（記録された同一版）',results.join(' / ')||'テスト記録なし']])
     ].map(([label,value])=>`${label}：${value}`);
   }
 
@@ -362,7 +365,7 @@ function chatClient(){
       const sentImages=Array.isArray(turn.images)?turn.images:[];
       card.userImages.hidden=sentImages.length===0;
       card.userImages.textContent=sentImages.length?`添付画像 ${sentImages.length}枚`:'';
-      const summary=turnSummary(capture,receipt,actions,turn.status);
+      const summary=turnSummary(capture,receipt,actions,turn.status,turn.localOperations);
       if(card.summaryKey!==summary.join('\n')){
         card.summaryKey=summary.join('\n');
         card.overview.replaceChildren(...summary.map(value=>make('li','',value)));
