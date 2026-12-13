@@ -209,6 +209,47 @@ for (const outcome of ['allow','dismiss','profile-change'])
     }
   });
 
+for (const operation of ['edit','test-pass','test-fail'])
+  test('local operation recorded before sharing and retained on refusal '+operation,{timeout:3000},async t=>{
+    const edit=operation==='edit', sha256='b'.repeat(64), exitCode=operation==='test-fail'?1:0;
+    const name=edit?'apply_workspace_edits':'run_workspace_test';
+    const args=edit?{path:'note.txt',sha256:'a'.repeat(64),find:'OLD_CANARY',replace:'NEW_CANARY'}:
+      {test_id:'smoke'};
+    const local=edit?{status:'ok',sha256}:{status:'ok',passed:exitCode===0,exitCode};
+    const expected=edit?{name,path:'note.txt',sha256}:{name,testId:'smoke',exitCode};
+    t.profile({smoke});
+    t.perform=t.mock.fn(async()=>local);
+    await t.connect();
+    const done=t.controller.run({mode:'normal',model:provider,prompt:'hello',images:[]});
+    await tick();
+    const initial=t.wire;
+    const {requestId:id}=JSON.parse(initial);
+    const turn=()=>t.controller.chatSnapshot().turns.find(entry=>entry.requestId===id);
+    assert.deepEqual(turn().localOperations??[],[]);
+    t.prompts.length=0;
+    let release;
+    t.preview=()=>new Promise(resolve=>{ release=resolve; });
+    t.child.stdout.write(line({...call,requestId:id,name,arguments:args}));
+    await tick();
+    assert.equal(t.perform.mock.callCount(),1);
+    assert.deepEqual(t.perform.mock.calls[0].arguments.slice(0,2),[name,args]);
+    assert.match(t.prompts[0][0],/送信/);
+    assert.equal(t.wire,initial);
+    assert.deepEqual(turn().localOperations,[expected]);
+    assert.doesNotMatch(JSON.stringify(turn()),/OLD_CANARY|NEW_CANARY|TOKEN_CANARY/);
+
+    t.preview=null;
+    t.deny=true;
+    release();
+    await tick();
+    t.child.emit('close',1);
+    await done;
+    assert.equal(t.controller.snapshot().status,'cancelled');
+    assert.equal(t.wire,initial);
+    assert.deepEqual(turn().localOperations,[expected]);
+    assert.doesNotMatch(JSON.stringify(turn()),/OLD_CANARY|NEW_CANARY|TOKEN_CANARY/);
+  });
+
 test('host reviews readonly edit and local command even with claimed approval',async t=>{
   t.profile({smoke}); await t.start();
   t.deny=true; t.prompts.length=0;
