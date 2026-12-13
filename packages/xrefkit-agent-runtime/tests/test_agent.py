@@ -454,7 +454,7 @@ def test_invalid_input(profile, query, change):
 
 @pytest.mark.parametrize("change", [
     dict(root="."), dict(ledger="relative.db"), dict(enableLive=False),
-    dict(priorMicrousd=None), dict(priorMicrousd=-1), dict(priorMicrousd=7_000_001),
+    dict(priorMicrousd=None), dict(priorMicrousd=-1), dict(priorMicrousd=17_000_001),
     dict(reserveMicrousd=True), dict(reserveMicrousd=0), "no prior", "no key", "directory",
 ])
 def test_preflight(profile, query, change, monkeypatch, isolated):
@@ -501,14 +501,14 @@ def test_recheck_replay_cost(profile, query, monkeypatch, next_bound):
 
 
 def test_full_reservation_retained(profile, query):
-    profile["priorMicrousd"] = 7_000_000
+    profile["priorMicrousd"] = 17_000_000
     exercise(profile, query, [raw(1, SELECT)])
     exercise(profile, dict(query, requestId="next"))
 
 
 @pytest.mark.parametrize("failure", [TimeoutError, KeyboardInterrupt])
 def test_shared_last_reservation(profile, query, failure):
-    profile["priorMicrousd"] = 7_000_000
+    profile["priorMicrousd"] = 17_000_000
     start, entered, release = Barrier(2), Event(), Event()
     sent = []
 
