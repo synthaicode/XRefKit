@@ -102,25 +102,48 @@ def _inspection_names(args):
     return names
 
 
+class CommandArgumentRejection(ValueError):
+    """A refused command for which the model may submit a new proposal."""
+
+    def __init__(self, reason, guidance):
+        super().__init__(reason)
+        self.output = json.dumps(dict(status="rejected", executed=False, reason=reason,
+                                      guidance=guidance), separators=(",", ":"))
+
+
+def _validate_command(args):
+    executable, argv = args["executable"], args["args"]
+    _check(isinstance(executable, str) and re.fullmatch(_EXECUTABLE, executable))
+    # Terminal violations take precedence even in an oversized argument list.
+    _check(isinstance(argv, list) and all(
+        isinstance(v, str) and not re.search(
+            r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069\ud800-\udfff]", v)
+        for v in argv))
+    if any(re.search(r"[\r\n\t]", v) for v in argv):
+        raise CommandArgumentRejection(
+            "command_control_character",
+            "Remove CR, LF and tab characters from arguments and re-propose the command.")
+    if len(argv) > 64 or len(json.dumps(argv, ensure_ascii=False, separators=(",", ":")).encode()) > 8192:
+        raise CommandArgumentRejection(
+            "command_argument_limit",
+            "Reduce args to at most 64 items and 8192 UTF-8 bytes of compact JSON, then re-propose the command.")
+
+
 def validate_arguments(name, args, selected):
     schema = next(tool["parameters"] for tool in selected if tool["name"] == name)
     if name == INSPECT:
         _inspection_names(args)
         return
     _check(isinstance(args, dict) and args.keys() == schema["properties"].keys())
+    if name == COMMAND:
+        return _validate_command(args)
     for key, field in schema["properties"].items():
         value = args[key]
-        if field["type"] == "array":
-            _check(isinstance(value, list) and len(value) <= 64 and
-                   all(isinstance(v, str) and not re.search(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]", v) for v in value)
-                   and len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()) <= 8192)
-        elif field["type"] == "integer":
+        if field["type"] == "integer":
             _check(type(value) is int and 1 <= value <= 2**53 - 1)
         else:
             _check(isinstance(value, str) and "\0" not in value and (value or key == "replace"))
             _check("enum" not in field or value in field["enum"])
-    if name == COMMAND:
-        _check(re.fullmatch(schema["properties"]["executable"]["pattern"], args["executable"]))
     if "path" in args:
         root_allowed = name == LIST or (name == GIT and args["operation"] != "diff")
         _check((root_allowed and args["path"] == ".") or _relative(args["path"]))

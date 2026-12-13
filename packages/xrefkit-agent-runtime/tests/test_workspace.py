@@ -34,20 +34,26 @@ def session(profile, query, monkeypatch):
     query["workspace"] = {"testIds": ["smoke"]}
     monkeypatch.setattr(base.providers, "send", lambda *a: pytest.fail("provider send"))
 
-    def run(*rounds, callback=None, expected=("held",)):
-        bodies, events = [], []
+    def run(*rounds, callback=None, expected=("held",), events=None, held_reason=None):
+        bodies = []
+        if events is None:
+            events = []
 
         def transport(p, body):
             bodies.append(body)
             if len(bodies) > len(rounds):
                 pytest.fail("unexpected provider round")
             items = rounds[len(bodies) - 1]
+            if isinstance(items, KeyboardInterrupt):
+                raise items
             return base.raw(len(bodies), *(items if isinstance(items, tuple) else (items,)))
 
         terminal = base.agent.run(profile, query, workspace=callback,
                                   transport=transport, emit=events.append)
         assert terminal["requestId"] == query["requestId"]
         assert terminal["type"] in expected
+        if held_reason is not None:
+            assert terminal["reason"] == held_reason
         if terminal["type"] == "result":
             assert terminal["text"] == base.MESSAGE["content"][0]["text"]
         base.scrub(json.dumps([events, terminal]))
@@ -233,13 +239,156 @@ def test_command_shared_result(session, query, reads, executable, args, code, st
 
 
 @pytest.mark.parametrize("executable,args,enabled", [
-    ("git", [], False), ("../git", [], True), ("git", ["x\n"], True),
-    ("git", "clone", True), ("git", ["x"] * 65, True)])
+    ("git", [], False), ("git", ["x\n"], False), ("git", ["x"] * 65, False),
+    ("../git", [], True), ("../git", ["x\n"], True), ("git\n", ["x"] * 65, True),
+    (None, ["x\n"], True), ("git", "clone", True), ("git", "x\n", True),
+    ("git", ["x\n", False], True), ("git", ["x"] * 64 + [1], True),
+    ("git", ["\0"], True), ("git", ["\u202e"], True),
+    ("git", ["x"] * 64 + ["\0"], True), ("git", ["x" * 8192, "\u2066"], True),
+    *[("git", ["x\n", char], True) for char in ("\0", "\x0b", "\x1b", "\x7f", "\u202a", "\u2069")],
+])
 def test_command_rejected(session, query, reads, executable, args, enabled):
     if enabled:
         query["workspace"]["commands"] = True
     callback = Mock()
     session(base.call("deny", "run_command", executable=executable, args=args), callback=callback)
+    callback.assert_not_called()
+
+
+CONTROL = "command_control_character"
+LIMIT = "command_argument_limit"
+BAD_COMMAND = base.call("bad", "run_command", executable="probe", args=["P26_PRIVATE\n"])
+CORRECTED = base.call("fixed", "run_command", executable="probe", args=["two words", "", "--flag"])
+# Two bytes per character plus the four JSON array/string delimiters.
+FULL_ARG = "\u00e9" * 4094
+
+
+def assert_command_feedback(body, request, reason):
+    action, output = body["input"][-2:]
+    assert action["type"] == "function_call" and action["name"] == "run_command"
+    assert output["type"] == "function_call_output"
+    assert action["call_id"] == output["call_id"] == request["call_id"]
+    assert json.loads(action["arguments"]) == json.loads(request["arguments"])
+    feedback = json.loads(output["output"])
+    assert feedback["status"] == "rejected" and feedback["executed"] is False
+    assert feedback["reason"] == reason
+    guidance, = [v for k, v in feedback.items() if k not in {"status", "executed", "reason"}]
+    assert isinstance(guidance, str) and guidance.strip()
+    assert any(word in guidance.lower() for word in (
+        "propos", "correct", "retry", "again", "resubmit", "revise", "remove", "reduce", "shorten"))
+    base.scrub(output["output"])
+    assert not any(value in guidance.lower() for value in (
+        "probe", "invalid_workspace_data", "valueerror", "traceback", "\u00e9", "\n", "\r", "\t"))
+    assert_neutral_tools([dict(name="run_command", feedback=feedback)])
+    return feedback
+
+
+@pytest.mark.parametrize("args,reason", [
+    (["P26_PRIVATE" + char + "end"], CONTROL) for char in ("\r", "\n", "\t", "\r\n\t")
+] + [(["P26_PRIVATE"] * 65, LIMIT), ([FULL_ARG + "x"], LIMIT)])
+def test_command_corrected_after_feedback(session, query, reads, args, reason):
+    query["workspace"]["commands"] = True
+    bad = base.call("bad", "run_command", executable="probe", args=args)
+    result = dict(status="ok", exitCode=0, stdout="ok", stderr="", truncated=False)
+    callback = Mock(return_value=result.copy())
+    events = []
+    _, retry, final = session(bad, CORRECTED, base.MESSAGE, callback=callback,
+                              expected=("result",), events=events)
+    assert_command_feedback(retry, bad, reason)
+    callback.assert_called_once_with("run_command", json.loads(CORRECTED["arguments"]), "fixed")
+    assert_command_output(final, "fixed", result)
+    fields = {
+        "requestId", "actor", "provider", "fixture", "type", "stage", "timestamp", "status",
+        "role", "promptSha256", "imageSha256", "source", "sha256", "step", "boundMicrousd",
+        "reserveMicrousd", "responseId", "providerStatus", "errorCode", "incompleteReason",
+        "usage", "callId", "outputSha256", "definitionXid",
+    }
+    assert all(event.keys() <= fields for event in events)
+
+
+@pytest.mark.parametrize("args", [["x"] * 64, [FULL_ARG]])
+def test_command_exact_limits_reach_host(session, query, reads, args):
+    query["workspace"]["commands"] = True
+    callback = Mock(return_value=dict(status="ok", exitCode=0, stdout="", stderr="", truncated=False))
+    request = base.call("full", "run_command", executable="probe", args=args)
+    session(request, base.MESSAGE, callback=callback, expected=("result",))
+    callback.assert_called_once_with("run_command", {"executable": "probe", "args": args}, "full")
+
+
+@pytest.mark.parametrize("first,second,third,reason,other", [
+    (BAD_COMMAND, ["x"] * 65, ["x\t"], CONTROL, LIMIT),
+    (base.call("first", "run_command", executable="probe", args=["P26_PRIVATE"] * 65),
+     ["x\r"], [FULL_ARG + "x"], LIMIT, CONTROL),
+])
+def test_command_feedback_budget_per_run(session, profile, query, reads,
+                                         first, second, third, reason, other):
+    query["workspace"]["commands"] = True
+    profile["maxRounds"] = 4
+    second = base.call("second", "run_command", executable="probe", args=second)
+    third = base.call("third", "run_command", executable="probe", args=third)
+    callback = Mock()
+    _, retry, last = session(first, second, third, callback=callback)
+    first_feedback = assert_command_feedback(retry, first, reason)
+    assert_command_feedback(last, second, other)
+    assert last["input"][-4:-2] == retry["input"][-2:]
+    _, retry = session(third, base.MESSAGE, callback=callback, expected=("result",))
+    assert assert_command_feedback(retry, third, reason) == first_feedback
+    callback.assert_not_called()
+
+
+def test_command_feedback_consumes_round(session, profile, query, reads):
+    query["workspace"]["commands"] = True
+    profile["maxRounds"] = 1
+    callback = Mock()
+    session(BAD_COMMAND, callback=callback, held_reason="round_limit")
+    callback.assert_not_called()
+
+
+@pytest.mark.parametrize("request_item", [
+    (LIST, BAD_COMMAND), (BAD_COMMAND, LIST),
+    dict(BAD_COMMAND, call_id="invalid id"),
+    base.call("bad", "run_command", args=["x\n"]),
+    base.call("bad", "run_command", executable="probe", args=["x\n"], extra=True),
+    dict(BAD_COMMAND, name="inspect_environment"),
+])
+def test_command_feedback_requires_single_authorized_call(session, query, reads, request_item):
+    query["workspace"]["commands"] = True
+    callback = Mock()
+    session(request_item, callback=callback)
+    callback.assert_not_called()
+
+
+def test_command_feedback_requires_workspace_callback(session, query, reads):
+    query["workspace"]["commands"] = True
+    first, = session(BAD_COMMAND)
+    assert "run_command" not in {tool["name"] for tool in first["tools"]}
+
+
+def test_command_feedback_consumes_call_id(session, query, reads):
+    query["workspace"]["commands"] = True
+    callback = Mock()
+    _, retry = session(BAD_COMMAND, dict(CORRECTED, call_id="bad"), callback=callback)
+    assert_command_feedback(retry, BAD_COMMAND, CONTROL)
+    callback.assert_not_called()
+
+
+@pytest.mark.parametrize("denial", [
+    PermissionError("P26_PRIVATE"), dict(status="denied"), KeyboardInterrupt(),
+])
+def test_command_correction_requires_host_approval(session, query, reads, denial):
+    query["workspace"]["commands"] = True
+    callback = Mock(side_effect=[denial])
+    reason = "interrupted" if isinstance(denial, KeyboardInterrupt) else "workspace_failed"
+    _, retry = session(BAD_COMMAND, CORRECTED, callback=callback, held_reason=reason)
+    assert_command_feedback(retry, BAD_COMMAND, CONTROL)
+    callback.assert_called_once_with("run_command", json.loads(CORRECTED["arguments"]), "fixed")
+
+
+def test_command_feedback_cancelled_before_correction(session, query, reads):
+    query["workspace"]["commands"] = True
+    callback = Mock()
+    _, retry = session(BAD_COMMAND, KeyboardInterrupt(), callback=callback, held_reason="interrupted")
+    assert_command_feedback(retry, BAD_COMMAND, CONTROL)
     callback.assert_not_called()
 
 
