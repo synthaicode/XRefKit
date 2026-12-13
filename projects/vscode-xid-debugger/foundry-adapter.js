@@ -138,7 +138,8 @@ function exchange(python,args,offline,payload,signal,trace,workspace){
     const calls=new Set(),effects=new Set();
     let pending=false,testFailed=false,exited=false;
 
-    function fail(){
+    function fail(error){
+      const dismissed=pending&&!signal.aborted&&error?.message==='workspace_decision_cancelled';
       if(settled)return;
       settled=true;
       signal.removeEventListener('abort',fail);
@@ -148,10 +149,12 @@ function exchange(python,args,offline,payload,signal,trace,workspace){
       }
       if(workspace&&terminal?.type!=='held'){
         try{
-          observe({type:'held',actor:'workspace',reason:signal.aborted?'cancelled':
+          if(dismissed)trace({...span,state:'Cancelled',reason:'利用者が確認を取り消しました'});
+          else observe({type:'held',actor:'workspace',reason:signal.aborted?'cancelled':
             testFailed?'test_failed':pending?'operation_failed':'exchange_failed'});
         }catch{ /* A rejected trace must not prevent cancellation. */ }
       }
+      if(dismissed)return reject(Error('workspace_decision_cancelled'));
       reject(Error(terminal?.type==='held'?'runtime_agent_held':'runtime_agent_failed'));
     }
 
@@ -193,7 +196,12 @@ function exchange(python,args,offline,payload,signal,trace,workspace){
       // Check the rest of this batch before starting any local work.
       Promise.resolve().then(async()=>{
         if(settled||closed||signal.aborted)return;
-        const result=await workspace.perform(name,a,lifecycle.signal);
+        const result=await workspace.perform(name,a,lifecycle.signal,reason=>{
+          if(settled||signal.aborted||closed||exited)throw Error();
+          const event={...span,state:reason?'AwaitingDecision':'Running'};
+          if(reason)event.reason=reason;
+          if(trace(event)===false)throw Error();
+        });
         if(settled||closed||signal.aborted)return;
         if(!validResult(name,result))throw Error();
         const reply=JSON.stringify({type:'workspace_result',requestId,callId,result})+'\n';

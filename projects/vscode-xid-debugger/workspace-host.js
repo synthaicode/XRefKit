@@ -72,17 +72,30 @@ function create(vscode,context,log=()=>{}){
       requireAccess(allowed()&&!signal?.aborted);
       verify();
     }
+    const pending=new WeakMap();
+    async function ask(signal,reason,show){
+      const task=pending.get(signal);
+      task?.update(reason);
+      const choice=await show();
+      check(signal);
+      if(window.state?.focused===false)return false;
+      if(task&&choice===undefined)task.dismissed=true;
+      if(choice!==undefined)task?.update(null);
+      return choice;
+    }
     async function confirm(signal,message,detail,action){
       check(signal);
       if(window.state?.focused===false)return false;
-      const choice=await window.showWarningMessage(message,{modal:true,detail},action);
+      const reason=action==='結果を送信'?'利用者の結果送信承認待ち':
+        action==='編集を適用'?'利用者の編集承認待ち':'利用者のテスト実行承認待ち';
+      const choice=await ask(signal,reason,()=>window.showWarningMessage(message,{modal:true,detail},action));
       if(!allowed()||signal?.aborted||window.state?.focused===false)return false;
       verify();
       return choice===action;
     }
     async function review(signal,message){
       check(signal);
-      const choice=await window.showInformationMessage(message,'確認しました');
+      const choice=await ask(signal,'利用者のプレビュー確認待ち',()=>window.showInformationMessage(message,'確認しました'));
       check(signal);
       return choice==='確認しました';
     }
@@ -133,11 +146,13 @@ function create(vscode,context,log=()=>{}){
     }
     check();
     const sessions=new WeakMap();
-    async function perform(name,args,signal){
+    async function perform(name,args,signal,update=()=>{}){
+      const task={update,dismissed:false};
       let status='';
       try{
         check(signal);
         requireAccess(signal&&typeof signal==='object');
+        pending.set(signal,task);
         if(offline)requireAccess(name==='list_workspace_files'&&args.path==='.');
         if(!sessions.has(signal))sessions.set(signal,session(signal));
         const result=await sessions.get(signal).perform(name,args,signal);
@@ -160,8 +175,9 @@ function create(vscode,context,log=()=>{}){
         return result;
       }catch{
         if(status)void window.showInformationMessage(status+'結果は送信していません。操作は取り消されません。');
+        if(task.dismissed)throw Error('workspace_decision_cancelled');
         throw Error('workspace_operation_refused');
-      }
+      }finally{pending.delete(signal);}
     }
     return {workspace:{testIds,perform},check};
   }

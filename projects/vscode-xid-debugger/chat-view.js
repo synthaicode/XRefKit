@@ -18,7 +18,7 @@ function chatClient(){
     disconnected:'未接続',ready:'接続済み',running:'実行中',result_available:'応答を受信',
     run_reference_loading:'実行環境を確認中',run_reference_linked:'実行環境の確認済み',
     mcp_diagnostic_running:'MCPを確認中',mcp_reference_acquired:'MCP参照を取得',
-    cancel_requested:'停止を要求しました',cancel_confirmed:'APIの取消を確認しました',
+    cancel_requested:'停止を要求しました。APIでの取消は未確認です',cancel_confirmed:'APIの取消を確認しました',
     cancel_recorded:'停止を記録しました。APIでの取消は未確認です',
     cancel_unconfirmed:'停止を要求しました。停止記録は未確認です',
     cancelled:'利用者の判断で停止しました',
@@ -459,7 +459,8 @@ function chatClient(){
       if(state.models.some(entry=>entry.id===previous))model.value=previous;
     }
     const connected=state.models.length>0;
-    el('status').textContent=statuses[state.status]||state.status;
+    const waiting=state.status==='running'&&state.executions?.at(-1)?.nodes.some(n=>n.state==='AwaitingDecision');
+    el('status').textContent=waiting?'利用者の判断待ち':statuses[state.status]||state.status;
     el('status').classList.toggle('connected',connected);
     el('connect').hidden=connected;
     el('agents').hidden=!connected||state.selectedContext;

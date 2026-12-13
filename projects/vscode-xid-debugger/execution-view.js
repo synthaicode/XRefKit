@@ -162,8 +162,9 @@ function executionView({el, make, post, describeReason}) {
     const root=run.nodes.find(node=>node.id===run.id);
     const usage=usageOf(run.nodes);
     const active=run.nodes.filter(node=>node.id!==run.id&&ongoing.has(node.state));
-    el('execution-state').textContent=labels[root.state];
-    el('execution-state').className='exec-badge '+root.state;
+    const waiting=active.find(node=>node.state==='AwaitingDecision');
+    el('execution-state').textContent=labels[waiting?.state??root.state];
+    el('execution-state').className='exec-badge '+(waiting?.state??root.state);
     const stop=el('execution-stop');
     stop.hidden=!showStop||run.id!==latest.id||!ongoing.has(root.state);
     stop.disabled=stopRequested||run.stopRequestedAt!==null;
@@ -171,6 +172,7 @@ function executionView({el, make, post, describeReason}) {
 
     const unresolved=run.nodes.filter(node=>node.id!==run.id&&node.kind==='agent'&&['Failed','Unknown','Cancelled'].includes(node.state));
     fields(el('execution-facts'),[
+      ['実行ID',run.id],['開始時刻',stamp(root.startedAt)],['終了時刻',stamp(root.endedAt)],
       ['作業全体の目的',root.purpose],
       [run.goalSource==='user'?'ゴール（利用者の依頼）':'ゴール（ハーネス）',run.goal+(run.goalTruncated?'…（全文は会話を参照）':'')],
       ['完了条件',run.completionCondition],
@@ -181,7 +183,7 @@ function executionView({el, make, post, describeReason}) {
         active.length?`${active.length} 件の処理を追跡中`:'実行中の子処理なし',
         unresolved.length?`未解決 ${unresolved.length} 件（${unresolved.map(node=>node.name).join('、')}）`:''
       ].filter(Boolean).join('\n')],
-      ['完了見通し（予測）','未取得'],['人間による判断',run.decision?.prompt??'現在の要求なし'],
+      ['完了見通し（予測）','未取得'],['人間による判断',run.decision?.prompt??waiting?.reason??'現在の要求なし'],
       ...(run.attachment?[['取り込んだ入力ファイル',`${run.attachment.name} · ${run.attachment.bytes} バイト`]]:[])
     ]);
     renderDecision(run);

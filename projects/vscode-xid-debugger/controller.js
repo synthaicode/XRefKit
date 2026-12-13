@@ -229,6 +229,8 @@ class Controller {
             this.state.status='cancel_confirmed';
           else if(error.runtimeDetails?.stopRecorded===true)
             this.state.status='cancel_recorded';
+        }else if(error.message==='workspace_decision_cancelled'){
+          this.state.status='cancelled';
         }else if(error.message==='review_decision_stopped'){
           this.state.status='cancelled';
           this.state.adapterError='review_decision_stopped';
