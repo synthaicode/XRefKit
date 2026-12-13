@@ -327,16 +327,29 @@ async function gitWorkspace(root, operation, relative, signal, guard) {
   }
 }
 
-function register(tests) {
+function testExecutable(root, executable) {
+  check(absolute(executable) && outside(root, executable));
+  const file = fs.realpathSync.native(executable);
+  check(outside(root, file));
+  for (const name of [executable, file]) {
+    if (windows) check(path.extname(name).toLowerCase() === '.exe');
+    check(!/^(cmd|powershell|pwsh|sh|bash|dash|zsh|ksh|fish)(\.exe)?$/i.test(path.basename(name)));
+  }
+  const stat = fs.statSync(file, { bigint: true });
+  check(stat.isFile());
+  return { file, identity: [stat.dev, stat.ino, stat.size, stat.mtimeNs].join(':') };
+}
+
+function register(root, tests) {
   check(record(tests));
   const commands = new Map();
   for (const [id, spec] of Object.entries(tests)) {
     check(/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}$/.test(id));
     fields(spec, ['executable', 'args']);
     const { executable, args } = spec;
-    check(executable === process.execPath && absolute(executable) && Array.isArray(args) &&
+    check(Array.isArray(args) &&
       args.every(arg => typeof arg === 'string' && !arg.includes('\0')));
-    commands.set(id, { executable, args: [...args] });
+    commands.set(id, { executable, args: [...args], ...testExecutable(root, executable) });
   }
   return commands;
 }
@@ -345,7 +358,7 @@ function session({ root, tests = {}, allowed, isDirty, approve }) {
   check(absolute(root));
   root = workspaceRoot(root);
   const origin = ancestry(root);
-  const commands = register(tests);
+  const commands = register(root, tests);
   const reads = new Map();
 
   async function dispatch(name, args, signal) {
@@ -408,8 +421,9 @@ function session({ root, tests = {}, allowed, isDirty, approve }) {
         const command = commands.get(test_id);
         check(await approve({ kind: 'test', test_id, executable: command.executable, args: [...command.args] }) === true);
         guard();
-        check(outside(root, fs.realpathSync.native(command.executable)));
-        const { exitCode } = await execute(command.executable, command.args, root, signal);
+        const current = testExecutable(root, command.executable);
+        check(current.file === command.file && current.identity === command.identity);
+        const { exitCode } = await execute(command.file, command.args, root, signal);
         guard();
         return { passed: exitCode === 0, exitCode };
       }
