@@ -40,6 +40,7 @@ function chatClient(){
     disconnected:'Runtimeに接続してください。',agents_required:'AGENTS.mdを選択してください。',
     runtime_recovery_unavailable:'通常モードでRuntimeに接続してから取得してください。'};
   const providerReasons={
+    runtime_workspace_environment_failed:'実行環境を確認できませんでした。作業フォルダーと接続設定を確認してください。',
     runtime_workspace_command_failed:'コマンドの結果を確認できません。再実行前に実行中の処理と作業フォルダーを確認してください。',
     runtime_pm_unavailable:'XRefKit MCPのPM資料を取得できません。MCP用Python、接続先と資料の版を確認して再接続してください。',
     runtime_workspace_git_failed:'ローカルGit参照に失敗しました。選択フォルダーの対象パスと履歴を確認してください。GitHubの検索とは別の操作です。',

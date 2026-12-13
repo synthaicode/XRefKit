@@ -265,3 +265,123 @@ def test_pm_mcp_rejects_unselected_or_out_of_order(session, query, reads, bad):
     callback = Mock()
     session(bad, callback=callback)
     callback.assert_not_called()
+
+
+INSPECT = "inspect_environment"
+PROGRAMS = ["probe-2", "a+b", "_test.exe", "x" * 64, *[f"tool{i}" for i in range(8)]]
+
+
+def assert_neutral_tools(tools):
+    import re
+
+    for tool in tools:
+        # Git metadata is a workspace operation. It must not recommend an acquisition method.
+        text = json.dumps(tool, ensure_ascii=False)
+        if tool["name"] == "git_workspace":
+            text = text.replace("Git metadata", "metadata")
+        assert not re.search(
+            r"\b(git|clone|gh|github|curl|wget|powershell|pwsh|invoke-webrequest|iwr|"
+            r"python\d*|node|npm|pip|tar|unzip|downloadfile|webclient|invoke-restmethod|"
+            r"certutil|bitsadmin|aria2c|gitlab|codeload)\b", text, re.I
+        ), tool["name"]
+
+
+@pytest.mark.parametrize("names", [PROGRAMS[:1], PROGRAMS])
+def test_inspection_schema_and_delivery(session, query, reads, names):
+    query["workspace"]["commands"] = True
+    selected = base.agent.workspace_protocol.tools(query["workspace"])
+    result = dict(status="ok", platform="linux", arch="x64",
+                  programs=[dict(name=name, available=i == 0) for i, name in enumerate(names)])
+    callback = Mock(return_value=result)
+    first, second = session(base.call("env1", INSPECT, names=names), base.MESSAGE,
+                            callback=callback, expected=("result",))
+    callback.assert_called_once_with(INSPECT, {"names": names}, "env1")
+    for tools in (selected, first["tools"], second["tools"]):
+        assert_neutral_tools(tools)
+        schema, = [t["parameters"] for t in tools if t["name"] == INSPECT]
+        assert schema["type"] == "object" and schema["additionalProperties"] is False
+        assert schema["required"] == ["names"] and schema["properties"].keys() == {"names"}
+        field = schema["properties"]["names"]
+        assert field["type"] == "array" and (field["minItems"], field["maxItems"]) == (1, 12)
+        assert field["uniqueItems"] is True
+        command, = [t["parameters"] for t in tools if t["name"] == "run_command"]
+        assert field["items"]["type"] == "string"
+        assert field["items"]["pattern"] == command["properties"]["executable"]["pattern"]
+    output = second["input"][-1]
+    assert output["type"] == "function_call_output" and output["call_id"] == "env1"
+    delivered = json.loads(output["output"])
+    assert delivered == result
+    assert all(type(row["available"]) is bool for row in delivered["programs"])
+
+
+@pytest.mark.parametrize("args", [
+    None, "probe", ["probe"], {}, {"names": ["probe"], "extra": True},
+    *[{"names": value} for value in (
+        "probe", None, 1, [], PROGRAMS + ["extra"], ["probe", "probe"], [False], [1],
+        [None], [{}], [""], [" "], ["dir/tool"], [r"dir\tool"], ["tool --help"],
+        ["a;b"], ["a|b"], ["$(tool)"], [".tool"], ["x" * 65], ["probe", "bad&name"],
+    )],
+])
+def test_invalid_inspection_never_reaches_host(session, query, reads, args):
+    query["workspace"]["commands"] = True
+    protocol = base.agent.workspace_protocol
+    selected = protocol.tools(query["workspace"])
+    with pytest.raises(ValueError):
+        protocol.validate_arguments(INSPECT, args, selected)
+    request = dict(base.call("env1", INSPECT), arguments=json.dumps(args))
+    callback = Mock()
+    first, = session(request, callback=callback)
+    assert INSPECT in {tool["name"] for tool in first["tools"]}
+    callback.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["workspace", "only", "with_workspace", "offline", "comparison"])
+def test_inspection_unavailable(profile, query, reads, monkeypatch, mode):
+    if mode != "comparison":
+        query["workspace"] = {"testIds": []}
+        if mode in ("only", "with_workspace"):
+            query["workspace"]["pm"] = mode
+        selected = base.agent.workspace_protocol.tools(query["workspace"])
+        assert INSPECT not in {tool["name"] for tool in selected}
+        assert_neutral_tools(selected)
+    transport = Mock(return_value=base.raw(1, base.call("env1", INSPECT, names=["probe"])))
+    if mode == "offline":
+        monkeypatch.setattr(base.agent, "fixture", transport)
+    callback = Mock()
+    terminal = base.agent.run(profile, query, transport=transport, emit=lambda event: None,
+                              workspace=callback, comparison=mode == "comparison")
+    assert terminal["type"] == "held"
+    callback.assert_not_called()
+    transport.assert_called_once()
+    tools = transport.call_args.args[1]["tools"]
+    assert INSPECT not in {tool["name"] for tool in tools}
+    assert_neutral_tools(tools)
+    if mode == "workspace":
+        assert "availab" not in json.dumps(tools).lower()
+
+
+@pytest.mark.parametrize("mode", ["offline", "comparison", "only"])
+def test_forged_commands_flag(profile, query, monkeypatch, mode):
+    query["workspace"] = {"testIds": [], "commands": True}
+    if mode == "only":
+        query["workspace"]["pm"] = "only"
+    transport, callback = Mock(), Mock()
+    if mode == "offline":
+        monkeypatch.setattr(base.agent, "fixture", transport)
+    terminal = base.agent.run(profile, query, transport=transport, emit=lambda event: None,
+                              workspace=callback, comparison=mode == "comparison")
+    assert terminal["type"] == "held"
+    transport.assert_not_called()
+    callback.assert_not_called()
+
+
+@pytest.mark.parametrize("bad", [
+    {"available": 1}, {"available": "false"}, {"path": "/P26_PRIVATE/bin/probe"},
+])
+def test_invalid_inspection_result_is_withheld(session, query, reads, bad):
+    query["workspace"]["commands"] = True
+    row = {"name": "probe", "available": True, **bad}
+    callback = Mock(return_value=dict(status="ok", platform="linux", arch="x64", programs=[row]))
+    first, = session(base.call("env1", INSPECT, names=["probe"]), callback=callback)
+    callback.assert_called_once()
+    assert "P26_PRIVATE/bin" not in json.dumps(first)

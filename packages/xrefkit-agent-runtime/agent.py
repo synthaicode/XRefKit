@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -344,8 +345,8 @@ def run(profile, request, *, transport, emit, workspace=None, comparison=False):
                     require(pm_sequence and pm_sequence.pop(0) == name, "unauthorized_call")
                 progress(name, role="tool", step=step)
                 try:
-                    result = workspace(name, args.copy(), cid)
-                    output = workspace_protocol.output(name, result)
+                    result = workspace(name, copy.deepcopy(args), cid)
+                    output = workspace_protocol.output(name, result, args)
                     if name in (workspace_protocol.PM, workspace_protocol.DOC):
                         progress("mcp_verified", role="tool", callId=cid, source=name,
                                  sha256=digest(result["text"]), outputSha256=digest(output))

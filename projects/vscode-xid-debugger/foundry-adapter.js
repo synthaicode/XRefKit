@@ -31,6 +31,8 @@ function validCall(name,a,testIds){
   switch(name){
     case 'pm_get_skill':return fields(a,'skill_id')&&a.skill_id==='work_progress_coordination';
     case 'pm_get_document':return fields(a,'xid')&&a.xid==='62A9D4E7B103';
+    case 'inspect_environment':
+      return fields(a,'names')&&require('../../packages/xrefkit-agent-runtime/command-runner.cjs').validNames(a.names);
     case 'run_command':
       return fields(a,'executable','args')&&require('../../packages/xrefkit-agent-runtime/command-runner.cjs').valid(a);
     case 'list_workspace_files':
@@ -54,9 +56,16 @@ function validCall(name,a,testIds){
   }
 }
 
-function validResult(name,r){
+function validResult(name,r,a){
   if(r?.status!=='ok')return false;
   switch(name){
+    case 'inspect_environment':
+      return fields(r,'status','platform','arch','programs')&&r.platform===process.platform&&r.arch===process.arch
+        &&Array.isArray(r.programs)&&r.programs.length===a.names.length
+        &&a.names.every((expected,i)=>{
+          const row=r.programs[i];
+          return fields(row,'name','available')&&row.name===expected&&typeof row.available==='boolean';
+        });
     case 'run_command':
       return fields(r,'status','exitCode','stdout','stderr','truncated')&&(r.exitCode===null||Number.isSafeInteger(r.exitCode))
         &&typeof r.truncated==='boolean'&&[r.stdout,r.stderr].every(s=>typeof s==='string'&&s.length<=32768);
@@ -174,7 +183,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
       if(error?.message==='runtime_pm_unavailable')return reject(Error('runtime_pm_unavailable'));
       if(dismissed)return reject(Error('workspace_decision_cancelled'));
       if(pending&&!signal.aborted&&error?.message==='workspace_operation_refused'){
-        const reason={run_command:'command',git_workspace:'git',read_workspace_file:'read',list_workspace_files:'list',
+        const reason={inspect_environment:'environment',run_command:'command',git_workspace:'git',read_workspace_file:'read',list_workspace_files:'list',
           search_workspace:'search',apply_workspace_edits:'edit',run_workspace_test:'test'}[pending];
         return reject(Error('runtime_workspace_'+reason+'_failed'));
       }
@@ -207,7 +216,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
          !fields(event,'type','requestId','callId','name','arguments')||
          !identifier(callId)||calls.has(callId)||!validCall(name,a,payload.workspace.testIds)||
          (name.startsWith('pm_')?!payload.workspace.pm:payload.workspace.pm==='only')||
-         (name==='run_command'&&payload.workspace.commands!==true)||
+         ((name==='run_command'||name==='inspect_environment')&&payload.workspace.commands!==true)||
          (offline&&(calls.size||name!=='list_workspace_files'||a.path!=='.')))throw Error();
       // A replay may have a fresh call ID or reordered argument keys.
       if(name==='apply_workspace_edits'||name==='run_workspace_test'){
@@ -221,7 +230,8 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
       // Check the rest of this batch before starting any local work.
       Promise.resolve().then(async()=>{
         if(settled||closed||signal.aborted)return;
-        const result=await workspace.perform(name,a,lifecycle.signal,reason=>{
+        const args=name==='inspect_environment'?{names:[...a.names]}:a;
+        const result=await workspace.perform(name,args,lifecycle.signal,reason=>{
           if(settled||signal.aborted||closed||exited)throw Error();
           const event={...span,state:reason?'AwaitingDecision':'Running'};
           if(reason)event.reason=reason;
@@ -234,13 +244,13 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
             if(name==='run_workspace_test')recordLocal?.({name,testId:a.test_id,unverified:true});
             return;
           }
-          if(!validResult(name,local))throw Error();
+          if(!validResult(name,local,a))throw Error();
           if(name==='run_command')recordLocal?.({name,executable:a.executable,exitCode:local.exitCode});
           if(name==='apply_workspace_edits')recordLocal?.({name,path:a.path,sha256:local.sha256});
           if(name==='run_workspace_test')recordLocal?.({name,testId:a.test_id,exitCode:local.exitCode});
         });
         if(settled||closed||signal.aborted)return;
-        if(!validResult(name,result))throw Error();
+        if(!validResult(name,result,a))throw Error();
         const reply=JSON.stringify({type:'workspace_result',requestId,callId,result})+'\n';
         if(Buffer.byteLength(reply)>1024*1024||sensitive(reply))throw Error();
         testFailed=name==='run_workspace_test'&&!result.passed;

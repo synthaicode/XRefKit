@@ -7,8 +7,17 @@ const {spawn, execFile} = require('node:child_process');
 const win = process.platform === 'win32';
 const limit = 32768;
 
+function validName(name) {
+  return typeof name === 'string' && /^[A-Za-z0-9_+-][A-Za-z0-9_.+-]{0,63}$/.test(name);
+}
+
+function validNames(names) {
+  return Array.isArray(names) && names.length >= 1 && names.length <= 12
+    && [...names].every(validName) && new Set(names).size === names.length;
+}
+
 function valid({executable,args}) {
-  return typeof executable === 'string' && /^[A-Za-z0-9_+-][A-Za-z0-9_.+-]{0,63}$/.test(executable)
+  return validName(executable)
     && Array.isArray(args) && args.length <= 64
     && args.every(s => typeof s === 'string' && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(s))
     && Buffer.byteLength(JSON.stringify(args)) <= 8192;
@@ -42,6 +51,12 @@ function resolve(root, name) {
       return {file,identity:snapshot(file),search:dirs.join(path.delimiter)};
     } catch { /* Continue looking for an installed program. */ }
   }
+}
+
+function inspect(root,names) {
+  if (!validNames(names)) throw Error('invalid_command');
+  return {platform:process.platform,arch:process.arch,
+    programs:names.map(name=>({name,available:Boolean(resolve(root,name))}))};
 }
 
 async function run({root,request,approve,guard,signal,markEffect,timeout=120000}) {
@@ -102,4 +117,4 @@ async function run({root,request,approve,guard,signal,markEffect,timeout=120000}
   });
 }
 
-module.exports={run,valid};
+module.exports={run,valid,inspect,validNames};

@@ -413,6 +413,14 @@ function session({ root, tests = {}, enableCommands = false, allowed, isDirty, a
         reads.delete(relative);
         return { sha256: digest(after) };
       }
+      case 'inspect_environment': {
+        check(enableCommands === true);
+        fields(args, ['names']);
+        const result = require('../../packages/xrefkit-agent-runtime/command-runner.cjs')
+          .inspect(root, args.names);
+        guard();
+        return result;
+      }
       case 'run_command': {
         check(enableCommands === true);
         fields(args, ['executable', 'args']);

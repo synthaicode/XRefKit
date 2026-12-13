@@ -800,3 +800,84 @@ for (const mode of ['normal','comparison']) test('PM selection and isolation '+m
   await done;
   assert.equal(t.controller.snapshot().status,'result_available');
 });
+
+const inspectCall={...call,name:'inspect_environment',arguments:{names:['node']}};
+
+for(const mode of ['workspace','pm-only','offline','comparison'])
+  test('forged inspection never reaches host in '+mode,{timeout:3000},async t=>{
+    if(mode==='offline')process.env.XREFKIT_AGENT_OFFLINE='1';
+    if(mode==='pm-only'){
+      delete process.env.XREFKIT_AGENT_WORKSPACE;
+      fs.writeFileSync(process.env.XREFKIT_AGENT_PROFILE,JSON.stringify({provider,root:t.folder.uri.fsPath}));
+      await t.connectPm();
+    }else{
+      t.commands=mode==='comparison';
+      await t.connect();
+    }
+    const perform=t.mock.method(t.config[1],'perform',async()=>{throw Error('unexpected dispatch');});
+    const done=t.adapter.run({requestId,model:provider,mode:mode==='comparison'?'comparison':'normal',
+      input:[{kind:'request',text:'hello'}],images:[]},{signal:t.abort.signal,emit(){},trace(){}});
+    const rejected=assert.rejects(done);
+    await tick();
+    const initial=t.wire, request=JSON.parse(initial);
+    if(mode==='comparison'){
+      assert.equal(t.config[1].commands,true);
+      assert.equal(request.workspace,undefined);
+      assert.ok(t.args.includes('--comparison'));
+    }else{
+      assert.deepEqual(request.workspace,mode==='pm-only'?{testIds:[],pm:'only'}:{testIds:[]});
+      assert.equal(t.args.includes('--offline'),mode==='offline');
+    }
+    t.prompts.length=0;
+    t.child.stdout.write(line(inspectCall));
+    await rejected;
+    t.child.emit('close',1);
+    assert.equal(perform.mock.callCount(),0);
+    assert.deepEqual(t.prompts,[]);
+    assert.equal(t.wire,initial);
+  });
+
+for(const choice of ['deny','cancel','approve'])
+  test('inspection sharing '+choice,{timeout:12000},async t=>{
+    t.commands=t.realSession=true;
+    process.env.PATH=path.dirname(process.execPath);
+    delete require.cache[runner];
+    t.after(()=>{delete require.cache[runner];});
+    await t.start();
+    const initial=t.wire;
+    assert.equal(JSON.parse(initial).workspace.commands,true);
+    t.decisions=[];
+    t.child.stdout.write(line(inspectCall));
+    await until(()=>t.decisions.length>0,'inspection review');
+    assert.deepEqual(t.decisions.map(d=>d.action),[share]);
+    const review=t.decisions[0], preview=JSON.parse(review.detail);
+    assert.deepEqual(preview,{status:'ok',platform:process.platform,arch:process.arch,
+      programs:[{name:'node',available:true}]});
+    assert.equal(t.wire,initial);
+    if(choice==='cancel')t.abort.abort();
+    // A late affirmative answer must not revive a cancelled operation.
+    review.resolve(choice==='deny'?undefined:share);
+    await tick();
+    let expected=initial;
+    if(choice==='approve'){
+      await until(()=>t.wire!==initial,'approved inspection');
+      assert.deepEqual(JSON.parse(t.wire.slice(initial.length)),
+        {type:'workspace_result',requestId,callId:inspectCall.callId,result:preview});
+      expected=t.wire;
+      t.child.stdout.write(line({...call,callId:'cmd2',name:'run_command',
+        arguments:{executable:'node',args:['--version']}}));
+      await until(()=>t.decisions.length>1,'fresh execution approval');
+      assert.deepEqual(t.decisions.map(d=>d.action),[share,execute]);
+      const execution=t.decisions[1];
+      const command=JSON.parse(execution.detail.slice(execution.detail.indexOf('{')));
+      assert.equal(command.executable,fs.realpathSync.native(process.execPath));
+      assert.deepEqual(command.args,['--version']);
+      assert.equal(t.wire,expected);
+      execution.resolve(undefined);
+      await tick();
+    }
+    await assert.rejects(t.done);
+    t.child.emit('close',1);
+    assert.equal(t.wire,expected);
+    assert.equal(cp.spawn.mock.callCount(),1); // Only the simulated runtime.
+  });

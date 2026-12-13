@@ -121,3 +121,96 @@ test('MCP rejects changed public content and closes session',async t=>{
   await host.closePm(signal);
   assert.equal(closed,1);
 });
+
+const inspectionNames=['probe-2','local','missing','a+b','_test.exe','x'.repeat(64),
+  ...Array.from({length:6},(_,i)=>'tool'+i)];
+
+function inspectionFixture(t,enableCommands=true){
+  const options=setup(t), parent=options.root;
+  const bin=path.join(parent,'PATH_CANARY'), stale=path.join(parent,'STALE_CANARY');
+  const root=path.join(parent,'ROOT_CANARY'), local=path.join(root,'tools');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(local,{recursive:true});
+  const filename=name=>process.platform==='win32'&&!name.endsWith('.exe')?name+'.exe':name;
+  for(const [dir,name] of [[local,'local'],[bin,'probe-2'],[bin,'_test.exe']])
+    fs.writeFileSync(path.join(dir,filename(name)),'fixture',{mode:0o755});
+  process.env.PATH=[stale,local,bin].join(path.delimiter);
+  const previous=process.env.AZURE_OPENAI_API_KEY;
+  process.env.AZURE_OPENAI_API_KEY='SECRET_CANARY';
+  t.after(()=>{
+    if(previous===undefined)delete process.env.AZURE_OPENAI_API_KEY;
+    else process.env.AZURE_OPENAI_API_KEY=previous;
+  });
+  const launches=[];
+  for(const method of ['exec','execSync','execFile','execFileSync','spawn','spawnSync','fork'])
+    t.mock.method(cp,method,()=>{launches.push(method);throw Error('unexpected launch');});
+  const sessionId=require.resolve('./workspace-session');
+  delete require.cache[runner];
+  delete require.cache[sessionId];
+  t.after(()=>{
+    delete require.cache[runner];
+    delete require.cache[sessionId];
+    assert.deepEqual(launches,[]);
+  });
+  // Observe the shared PATH search at the filesystem boundary, including failed probes.
+  const lookups=[], real=fs.realpathSync.native;
+  t.mock.method(fs.realpathSync,'native',function(file,...args){
+    if([stale,bin].includes(file)||[bin,local].includes(path.dirname(file)))lookups.push(file);
+    return real(file,...args);
+  });
+  const approve=t.mock.fn(async()=>false);
+  const session=require(sessionId).create({...options,root,enableCommands,approve});
+  const signal=new AbortController().signal;
+  return {perform:(name,args)=>session.perform(name,args,signal),approve,lookups,
+    candidate:name=>path.join(bin,filename(name))};
+}
+
+const privateData=/ROOT_CANARY|PATH_CANARY|STALE_CANARY|SECRET_CANARY/;
+for(const names of [inspectionNames.slice(0,1),inspectionNames])
+  test('inspection follows command resolution without launching, count '+names.length,async t=>{
+    const {perform,approve,lookups,candidate}=inspectionFixture(t);
+    const result=await perform('inspect_environment',{names:[...names]});
+    assert.equal(approve.mock.callCount(),0);
+    assert.doesNotMatch(JSON.stringify(result),privateData);
+    const inspected=lookups.splice(0);
+    const programs=[];
+    for(const name of names){
+      const available=['probe-2','_test.exe'].includes(name);
+      assert.ok(inspected.includes(candidate(name)),name);
+      const command=perform('run_command',{executable:name,args:[]});
+      if(available){
+        await assert.rejects(command,/workspace_operation_refused/);
+        assert.equal(approve.mock.callCount(),1);
+        assert.equal(approve.mock.calls[0].arguments[0].file,candidate(name));
+        approve.mock.resetCalls();
+      }else{
+        assert.equal((await command).exitCode,null);
+        assert.equal(approve.mock.callCount(),0);
+      }
+      assert.ok(lookups.splice(0).includes(candidate(name)),name);
+      programs.push({name,available});
+    }
+    assert.deepEqual(result,{status:'ok',platform:process.platform,arch:process.arch,programs});
+  });
+
+for(const enabled of [false,true])
+  test('inspection refused before PATH lookup, commands enabled '+enabled,async t=>{
+    const {perform,approve,lookups}=inspectionFixture(t,enabled);
+    const invalid=[null,'probe-2',['probe-2'],{},{names:['probe-2'],extra:true},
+      ...['probe-2',null,1,[],[...inspectionNames,'extra'],['probe-2','probe-2'],[false],[1],
+        [null],[{}],[''],[' '],['dir/tool'],['dir\\tool'],['tool --help'],['a;b'],['a|b'],
+        ['$(tool)'],['.tool'],['x'.repeat(65)],['probe-2','bad&name']].map(names=>({names}))];
+    for(const args of enabled?invalid:[{names:['probe-2']},{names:['missing']}]){
+      await assert.rejects(perform('inspect_environment',args),error=>{
+        assert.doesNotMatch(error.message+JSON.stringify(error),privateData);
+        assert.equal(error.message,'workspace_operation_refused');
+        return true;
+      });
+      assert.deepEqual(lookups,[]);
+      assert.equal(approve.mock.callCount(),0);
+    }
+    if(!enabled){
+      assert.deepEqual(await perform('list_workspace_files',{path:'.'}),{status:'ok',entries:['tools']});
+      assert.deepEqual(lookups,[]);
+    }
+  });
