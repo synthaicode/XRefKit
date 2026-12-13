@@ -32,7 +32,7 @@ XID = "62A9D4E7B103"
 TITLE = "Persistence and receiving-route handoff"
 # SHA-256 of the reviewed, Core-normalized D4E8A1C63B57 body.
 STARTUP_HASH = "997a171481fed8e726440616dacb7b261e1136fe690012931d0d752e554edd64"
-LIMIT = 10_000_000
+LIMIT = 20_000_000
 READS = (("get_skill", "skill_id", SKILL), ("get_document_by_xid", "xid", XID))
 TOOLS = [
     dict(name=name, description="Read public catalog content", parameters=dict(
