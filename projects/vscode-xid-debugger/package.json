@@ -1,0 +1,74 @@
+{
+  "name": "xrefkit-xid-debugger",
+  "displayName": "XRefKit XID Debugger",
+  "description": "Local XRefKit connection shell; production Runtime adapter pending.",
+  "version": "0.0.1",
+  "publisher": "xrefkit-local",
+  "private": true,
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": false
+  },
+  "activationEvents": [
+    "onCommand:xrefkitDebugger.open"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "xrefkitDebugger.open",
+        "title": "XRefKit: チャットを開く"
+      },
+      {
+        "command": "xrefkitDebugger.showDebugLog",
+        "title": "XRefKit: Debug Log を表示"
+      },
+      {
+        "command": "xrefkitDebugger.runtimeDiagnostic",
+        "title": "XRefKit: Runtime 診断"
+      },
+      {
+        "command": "xrefkitDebugger.enableSynthetic",
+        "title": "XRefKit: 開発用合成バックエンドを有効化"
+      },
+      {
+        "command": "xrefkitDebugger.checkMcpReference",
+        "title": "XRefKit: MCP参照を確認"
+      },
+      {
+        "command": "xrefkitDebugger.connectRuntime",
+        "title": "XRefKit: Runtimeに接続"
+      },
+      {
+        "command": "xrefkitDebugger.recoverRuntime",
+        "title": "XRefKit: 保存した応答を取得"
+      }
+    ],
+    "configuration": {
+      "title": "XRefKit",
+      "properties": {
+        "xrefkitDebugger.mcp": {
+          "description": "User-only trusted stdio MCP diagnostic command/args/env. Workspace overrides refused.",
+          "type": "object",
+          "scope": "application"
+        },
+        "xrefkitDebugger.runtime": {
+          "description": "User-only explicit text Runtime/Core paths, model prices, budget and retention acknowledgement. No secrets; workspace overrides refused.",
+          "type": "object",
+          "scope": "application"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

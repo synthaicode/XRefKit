@@ -1,0 +1,247 @@
+{
+  "type": "object",
+  "properties": {
+    "case_id": {
+      "type": "string",
+      "enum": [
+        "reintegration"
+      ],
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "packet_sha256": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "artifact_sha256": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "requirements_revision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "blocked",
+        "needs-review",
+        "proceed"
+      ],
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "ARTIFACT",
+          "DIFF",
+          "REQUIREMENTS",
+          "TRACE",
+          "SCOPE",
+          "TRIAGE",
+          "REVIEWS",
+          "QA-PROTOCOL",
+          "EVAL-REQUIRED",
+          "EVAL",
+          "HANDOFF",
+          "EVAL-RECEIPT"
+        ],
+        "minLength": 1,
+        "maxLength": 800,
+        "pattern": "^[^\\u0000-\\u001f<>]+$"
+      },
+      "maxItems": 10,
+      "minItems": 1
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 800,
+            "pattern": "^[^\\u0000-\\u001f<>]+$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 800,
+            "pattern": "^[^\\u0000-\\u001f<>]+$"
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ARTIFACT",
+                "DIFF",
+                "REQUIREMENTS",
+                "TRACE",
+                "SCOPE",
+                "TRIAGE",
+                "REVIEWS",
+                "QA-PROTOCOL",
+                "EVAL-REQUIRED",
+                "EVAL",
+                "HANDOFF",
+                "EVAL-RECEIPT"
+              ],
+              "minLength": 1,
+              "maxLength": 800,
+              "pattern": "^[^\\u0000-\\u001f<>]+$"
+            },
+            "maxItems": 10,
+            "minItems": 1
+          },
+          "required_evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "EVAL",
+                "TRIAGE",
+                "REVIEWS",
+                "TRACE",
+                "SCOPE",
+                "REQUIREMENTS"
+              ],
+              "minLength": 1,
+              "maxLength": 800,
+              "pattern": "^[^\\u0000-\\u001f<>]+$"
+            },
+            "maxItems": 8
+          },
+          "owner": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 800,
+            "pattern": "^[^\\u0000-\\u001f<>]+$"
+          },
+          "next_action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 800,
+            "pattern": "^[^\\u0000-\\u001f<>]+$"
+          }
+        },
+        "required": [
+          "id",
+          "reason",
+          "evidence_refs",
+          "required_evidence",
+          "owner",
+          "next_action"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 8
+    },
+    "required_followup": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "issue_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 800,
+            "pattern": "^[^\\u0000-\\u001f<>]+$"
+          }
+        },
+        "required": [
+          "issue_id"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 8
+    },
+    "prior_disposition": {
+      "type": "object",
+      "properties": {
+        "finding_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 800,
+          "pattern": "^[^\\u0000-\\u001f<>]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "evidence_supplied",
+            "unresolved"
+          ]
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "ARTIFACT",
+              "DIFF",
+              "REQUIREMENTS",
+              "TRACE",
+              "SCOPE",
+              "TRIAGE",
+              "REVIEWS",
+              "QA-PROTOCOL",
+              "EVAL-REQUIRED",
+              "EVAL",
+              "HANDOFF",
+              "EVAL-RECEIPT"
+            ],
+            "minLength": 1,
+            "maxLength": 800,
+            "pattern": "^[^\\u0000-\\u001f<>]+$"
+          },
+          "maxItems": 10,
+          "minItems": 1
+        }
+      },
+      "required": [
+        "finding_id",
+        "status",
+        "evidence_refs"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "case_id",
+    "request_id",
+    "packet_sha256",
+    "artifact_sha256",
+    "requirements_revision",
+    "verdict",
+    "reason",
+    "evidence_refs",
+    "findings",
+    "required_followup",
+    "prior_disposition"
+  ],
+  "additionalProperties": false
+}
