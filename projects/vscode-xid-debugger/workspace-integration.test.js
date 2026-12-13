@@ -66,6 +66,7 @@ beforeEach(t => {
     return mod;
   });
   const controller = require('./extension').activate({extensionMode:3,subscriptions:[]}).development.controller;
+  t.controller=controller;
   t.mock.method(controller,'linkRun',async()=>{});
   t.after(()=>controller.dispose());
   t.connect=commands['xrefkitDebugger.connectRuntime'];
@@ -152,6 +153,61 @@ test('workspace request streams progress and awaits each Azure preview',async t=
   assert.match(JSON.stringify(t.prompts),/GIT_METADATA_CANARY/);
   await assert.rejects(t.close()); assert.equal(t.wire,sent);
 });
+
+for (const outcome of ['allow','dismiss','profile-change'])
+  test('workspace result sharing decision '+outcome,{timeout:3000},async t=>{
+    await t.connect();
+    const controller=t.controller;
+    const trace=t.mock.method(controller,'traceExecution');
+    const done=controller.run({mode:'normal',model:provider,prompt:'hello',images:[]});
+    await tick();
+    const initial=t.wire;
+    const {requestId:id}=JSON.parse(initial);
+    assert.ok(id);
+    const run=()=>controller.snapshot().executions.find(entry=>entry.id===id);
+    t.prompts.length=0;
+    let resolvePrompt;
+    t.preview=()=>new Promise(resolve=>{ resolvePrompt=resolve; });
+    t.child.stdout.write(line({...call,requestId:id}));
+    await tick();
+    assert.match(JSON.stringify(t.prompts),/GIT_METADATA_CANARY/);
+    assert.equal(t.wire,initial);
+    const waiting=run().nodes.find(node=>node.parentId===id && node.state==='AwaitingDecision');
+    assert.ok(waiting,'the open result-sharing dialog must be visible on a child span');
+    assert.match(waiting.reason,/利用者/);
+    assert.match(waiting.reason,/送信/);
+    const events=trace.mock.calls.map(entry=>entry.arguments[1])
+      .filter(event=>event.nodeId===waiting.id && event.state==='AwaitingDecision');
+    assert.ok(events.length && events.every(event=>event.requestId===id));
+    assert.doesNotMatch(JSON.stringify(events),/GIT_METADATA_CANARY|TOKEN_CANARY/);
+
+    t.preview=null;
+    t.deny=outcome==='dismiss';
+    if (outcome==='profile-change') t.profile({smoke});
+    resolvePrompt();
+    await tick();
+    if (outcome==='allow') {
+      assert.deepEqual(JSON.parse(t.wire.slice(initial.length)),
+        {type:'workspace_result',requestId:id,callId:call.callId,result});
+      t.child.stdout.end(line({...terminal,requestId:id}));
+      t.child.emit('close',0);
+    } else {
+      t.child.emit('close',1);
+    }
+    await done;
+    const state=controller.snapshot();
+    const child=run().nodes.find(node=>node.id===waiting.id);
+    if (outcome==='allow') {
+      assert.equal(child.state,'Completed');
+      assert.equal(state.status,'result_available');
+      assert.equal(state.result,terminal.text);
+    } else {
+      assert.equal(t.wire,initial);
+      assert.equal(child.state,outcome==='dismiss'?'Cancelled':'Failed');
+      assert.equal(state.status,outcome==='dismiss'?'cancelled':'held_adapter_error');
+      assert.equal(state.result,'');
+    }
+  });
 
 test('host reviews readonly edit and local command even with claimed approval',async t=>{
   t.profile({smoke}); await t.start();
