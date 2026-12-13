@@ -37,6 +37,7 @@ beforeEach(t => {
     prompts.push([message,...items]);
     if (t.preview) await t.preview();
     if (t.deny) return;
+    if(t.commands&&items.includes('コマンド付きで接続'))return 'コマンド付きで接続';
     return items.find(i=>typeof i==='string'||i.title);
   };
   const workspace = t.ws = {isTrusted:true,textDocuments:[],workspaceFolders:[folder],
@@ -61,6 +62,7 @@ beforeEach(t => {
     if (id==='./workspace-session') return {create(options){
       const session=mod.create(options);
       t.options=options;
+      if(t.realSession)return session;
       return {...session,perform:(...args)=>t.perform(...args)};
     }};
     return mod;
@@ -98,7 +100,7 @@ for (const flag of [undefined,'0']) test('default connection '+flag,async t=>{
   assert.deepEqual(await t.close(),{requestId,mode:'normal',text:'done'});
   const manifest=fs.readFileSync(path.join(__dirname,'package.json'),'utf8').replaceAll('\r\n','\n');
   assert.equal(require('node:crypto').createHash('sha256').update(manifest).digest('hex'),
-    '61a0919987f3e7b9eeb27b022e633f4123dcc9eb08e2c830b7faf59caec63a0b');
+    '02b05abcac112cb3c68e117280f2cb612efa0cf5553c85da0b0e1097a44895a3');
 });
 
 for (const [name,change] of Object.entries({
@@ -135,6 +137,104 @@ for (const connectInComparison of [true,false])
     assert.deepEqual(t.prompts,[]);
     assert.equal(t.perform.mock.callCount(),0);
     assert.equal(t.wire,initial);
+  });
+
+function renderedTurnText(state){
+  const nodes=new Map();
+  const make=()=>({children:[],value:'',style:{},classList:{toggle(){}},
+    append(...children){this.children.push(...children);},
+    replaceChildren(...children){this.children=children;},
+    addEventListener(){},setAttribute(){}});
+  const document={createElement:make,getElementById(id){
+    if(!nodes.has(id))nodes.set(id,make());
+    return nodes.get(id);
+  }};
+  let receive;
+  const window={addEventListener(event,fn){if(event==='message')receive=fn;}};
+  const api={getState(){},setState(){},postMessage(){}};
+  const html=require('./chat-view').html();
+  const script=html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1];
+  require('node:vm').runInNewContext(script,{window,document,TextEncoder,acquireVsCodeApi:()=>api});
+  receive({data:{type:'state',state}});
+  const visible=node=>node.hidden?'':[node.textContent,...node.children.map(visible)].join(' ');
+  return visible(nodes.get('transcript'));
+}
+
+for(const mode of ['normal','comparison'])
+  for(const profile of ['valid','changed','missing'])
+    test('controller verifies profile before launch '+mode+' '+profile,{timeout:3000},async t=>{
+      t.profile({smoke});
+      t.controller.setMode(mode);
+      await t.connect();
+      assert.equal(t.controller.snapshot().status,'ready');
+      if(profile==='changed')t.profile({smoke:{...smoke,args:['-e','process.exit(1)']}});
+      if(profile==='missing')fs.unlinkSync(process.env.XREFKIT_AGENT_PROFILE);
+      const done=t.controller.run({mode,model:provider,prompt:'hello',images:[]});
+      await tick();
+      if(profile==='valid'){
+        assert.equal(t.args.includes('--comparison'),mode==='comparison');
+        const {requestId:id}=JSON.parse(t.wire);
+        t.child.stdout.end(line({...terminal,requestId:id}));
+        t.child.emit('close',0);
+      }
+      await done;
+      const state=t.controller.chatSnapshot(), turn=state.turns.at(-1);
+      assert.equal(turn.status,state.status);
+      const text=renderedTurnText(state);
+      if(profile==='valid'){
+        assert.equal(state.status,'result_available');
+        assert.equal(turn.text,terminal.text);
+        assert.doesNotMatch(text,/再接続/);
+      }else{
+        assert.equal(t.child,undefined);
+        assert.equal(t.wire,'');
+        assert.equal(state.result,'');
+        assert.equal(state.status,'held_adapter_error');
+        assert.equal(turn.reason,'runtime_agent_config_invalid');
+        assert.match(text,/APIには未送信/);
+        assert.match(text,/再接続/);
+      }
+    });
+
+
+for(const name of ['git_workspace','read_workspace_file'])
+  test('connected workspace refusal explains '+name,{timeout:3000},async t=>{
+    t.realSession=true;
+    await t.connect();
+    assert.equal(t.controller.snapshot().status,'ready');
+    const done=t.controller.run({mode:'normal',model:provider,prompt:'inspect project',images:[]});
+    await tick();
+    const initial=t.wire;
+    const {requestId:id}=JSON.parse(initial);
+    const git=name==='git_workspace', missing='MISSING_CANARY.txt';
+    assert.equal(fs.existsSync(path.join(t.folder.uri.fsPath,missing)),false);
+    const args=git?{operation:'log',path:missing}:{path:missing,start_line:1,end_line:1};
+    t.prompts.length=0;
+    t.child.stdout.write(line({...call,requestId:id,name,arguments:args}));
+    await tick();
+    t.child.emit('close',1);
+    await done;
+    const state=t.controller.chatSnapshot();
+    const turn=state.turns.find(entry=>entry.requestId===id);
+    assert.equal(turn.status,'held_adapter_error');
+    assert.equal(state.result,'');
+    assert.deepEqual(turn.localOperations??[],[]);
+    assert.equal(t.wire,initial);
+    assert.ok(!t.prompts.some(items=>items.includes('結果を送信')));
+    assert.equal(turn.reason,git?'runtime_workspace_git_failed':'runtime_workspace_read_failed');
+    const text=renderedTurnText(state);
+    assert.doesNotMatch(text,/runtime_agent_failed|MISSING_CANARY|TOKEN_CANARY/);
+    if(git){
+      assert.match(text,/ローカル[^。]*Git/);
+      assert.match(text,/参照[^。]*(失敗|できません)/);
+      assert.match(text,/パス/);
+      assert.match(text,/履歴/);
+      assert.match(text,/確認/);
+      assert.match(text,/GitHub[^。]*検索[^。]*(別|異な|ではありませ|違い)/);
+    }else{
+      assert.match(text,/ファイル[^。]*(読み|読取)[^。]*失敗/);
+      assert.match(text,/再実行[^。]*前[^。]*状態[^。]*確認/);
+    }
   });
 
 test('changing the connection profile before a run prevents launch',async t=>{
@@ -275,6 +375,106 @@ for (const operation of ['edit','test-pass','test-fail'])
     assert.doesNotMatch(JSON.stringify(turn()),/OLD_CANARY|NEW_CANARY|TOKEN_CANARY/);
   });
 
+// Use real file operations in the temporary fixture and a synthetic registered test.
+for (const failure of ['after-rename','after-exit','abort-started','spawn-failed','deny-edit','deny-test'])
+  test('local evidence boundary '+failure,{timeout:3000},async t=>{
+    const edit=failure==='after-rename'||failure==='deny-edit';
+    const denied=failure.startsWith('deny-');
+    const name=edit?'apply_workspace_edits':'run_workspace_test';
+    const file=path.join(t.folder.uri.fsPath,'note.txt');
+    fs.writeFileSync(file,'old');
+    let renamed=false,started=false,finished=false,launchFailed=false;
+    const rename=fs.renameSync;
+    t.mock.method(fs,'renameSync',(from,to)=>{
+      rename(from,to);
+      assert.equal(path.resolve(to),path.resolve(file));
+      assert.equal(fs.readFileSync(file,'utf8'),'NEW_CANARY');
+      renamed=true;
+      // A second writer replaces the result before the post-rename digest check.
+      fs.writeFileSync(file,'OTHER_CANARY');
+    });
+    cp.execFile.mock.mockImplementation((exe,args,options,callback)=>{
+      assert.deepEqual(args,smoke.args);
+      const child=new EventEmitter();
+      child.stdin=new PassThrough();
+      queueMicrotask(()=>{
+        if(failure==='spawn-failed'){
+          launchFailed=true;
+          callback(Object.assign(Error('spawn failed'),{code:'ENOENT'}),Buffer.alloc(0));
+          return;
+        }
+        started=true;
+        child.emit('spawn');
+        if(failure==='abort-started'){
+          options.signal.addEventListener('abort',()=>{
+            finished=true;
+            callback(Object.assign(Error('aborted'),{killed:true}),Buffer.alloc(0));
+          },{once:true});
+          return;
+        }
+        finished=true;
+        child.emit('exit',0);
+        callback(null,Buffer.alloc(0));
+        // The registered process exited but the continuation no longer has trust.
+        t.ws.isTrusted=false;
+      });
+      return child;
+    });
+    t.realSession=true;
+    t.profile({smoke});
+    await t.connect();
+    const done=t.controller.run({mode:'normal',model:provider,prompt:'hello',images:[]});
+    await tick();
+    const {requestId:id}=JSON.parse(t.wire);
+    const turn=()=>t.controller.chatSnapshot().turns.find(entry=>entry.requestId===id);
+    const invoke=(callId,name,args)=>t.child.stdout.write(line({...call,requestId:id,callId,name,arguments:args}));
+    let args={test_id:'smoke'};
+    if(edit){
+      invoke('read1','read_workspace_file',{path:'note.txt',start_line:1,end_line:1});
+      await tick();
+      const read=JSON.parse(t.wire.trim().split('\n')[1]);
+      assert.equal(read.result.text,'old');
+      args={path:'note.txt',sha256:read.result.sha256,find:'old',replace:'NEW_CANARY'};
+    }
+    const initial=t.wire;
+    t.prompts.length=0;
+    t.deny=denied;
+    invoke('effect1',name,args);
+    await tick();
+    if(failure==='abort-started'){
+      assert.ok(started&&!finished);
+      t.controller.cancel();
+      await tick();
+    }
+    assert.equal(renamed,edit&&!denied);
+    assert.equal(launchFailed,failure==='spawn-failed');
+    assert.equal(started,!edit&&!denied&&!launchFailed);
+    assert.equal(finished,started);
+    assert.equal(fs.readFileSync(file,'utf8'),renamed?'OTHER_CANARY':'old');
+    assert.ok(t.prompts.length>0);
+    assert.ok(!t.prompts.some(items=>items.includes('結果を送信')));
+    t.child.emit('close',1);
+    await done;
+    assert.equal(t.wire,initial);
+    assert.equal(t.controller.snapshot().result,'');
+    const local=turn().localOperations??[];
+    if(denied||launchFailed){
+      assert.deepEqual(local,[]);
+      return;
+    }
+    assert.deepEqual(local,[edit?{name,path:'note.txt',unverified:true}:
+      {name,testId:'smoke',unverified:true}]);
+    assert.doesNotMatch(JSON.stringify(turn()),/NEW_CANARY|OTHER_CANARY|TOKEN_CANARY/);
+    const html=require('./chat-view').html();
+    const start=html.indexOf('function turnSummary('), end=html.indexOf('function renderTurns(',start);
+    assert.ok(start>=0&&end>start);
+    const summarize=require('node:vm').runInNewContext('('+html.slice(start,end).trim()+')');
+    const text=summarize(null,null,[],turn().status,local).join('\n');
+    assert.match(text,edit?/note\.txt/:/smoke/);
+    assert.match(text,edit?/ファイル置換済み・結果未確認/:/テスト起動済み・結果未確認/);
+    assert.doesNotMatch(text,/変更済み|成功|終了コード|適用済み/);
+  });
+
 test('host reviews readonly edit and local command even with claimed approval',async t=>{
   t.profile({smoke}); await t.start();
   t.deny=true; t.prompts.length=0;
@@ -382,3 +582,36 @@ for (const fault of ['malformed','wrong','duplicate','concurrent','error','cance
     assert.equal(t.wire,expected);
     assert.ok(t.perform.mock.callCount()<=(['wrong','malformed'].includes(fault)?0:1));
   });
+
+for(const choice of ['disabled','send','cancel'])test('command gate '+choice,async t=>{
+  t.commands=choice!=='disabled';
+  t.perform=async()=>({status:'ok',stdout:'sample',stderr:'',truncated:false,exitCode:2});
+  await t.connect();
+  const done=t.controller.run({mode:'normal',model:provider,prompt:'trial',images:[]});
+  await tick();
+  const initial=t.wire,request=JSON.parse(initial);
+  assert.equal(request.workspace.commands,t.commands?true:undefined);
+  if(t.commands){
+    assert.equal(await t.options.approve({kind:'command',root:t.folder.uri.fsPath,
+      file:smoke.executable,args:['--version']}),true);
+    const detail=t.prompts.at(-1)[1].detail;
+    assert.match(detail,/フォルダー外/);
+    assert.match(detail,/--version/);
+  }
+  t.deny=choice==='cancel';
+  t.child.stdout.write(line({...call,requestId:request.requestId,name:'run_command',
+    arguments:{executable:'git',args:['--version']}}));
+  await tick();
+  if(choice==='send'){
+    assert.equal(JSON.parse(t.wire.slice(initial.length)).result.exitCode,2);
+    t.child.stdout.end(line({...terminal,requestId:request.requestId}));
+  }else assert.equal(t.wire,initial);
+  t.child.emit('close',0);
+  await done;
+  const state=t.controller.chatSnapshot(),turn=state.turns.at(-1);
+  if(t.commands){
+    assert.equal(turn.localOperations[0].exitCode,2);
+    assert.match(renderedTurnText(state),/コマンド git.*終了コード 2/);
+  }
+  assert.equal(turn.status,choice==='send'?'result_available':choice==='cancel'?'cancelled':'held_adapter_error');
+});

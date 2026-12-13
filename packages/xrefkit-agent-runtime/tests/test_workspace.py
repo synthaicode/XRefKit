@@ -181,3 +181,26 @@ def test_offline_cli(session, profile, query, isolated, monkeypatch, fault):
     if not fault:
         assert rows[-1]["fixture"] is True and rows[-1]["text"].strip()
         assert cli()[-1]["text"] == rows[-1]["text"]
+
+
+def test_command_retry(session, query, reads):
+    query["workspace"]["commands"] = True
+    first = base.call("cmd1", "run_command", executable="git", args=["unknown"])
+    second = base.call("cmd2", "run_command", executable="git", args=["--version"])
+    result = dict(status="ok", exitCode=1, stdout="", stderr="unknown", truncated=False)
+    callback = Mock(side_effect=[result, dict(result, exitCode=0, stderr="", stdout="v1")])
+    bodies = session(first, second, base.MESSAGE, callback=callback, expected=("result",))
+    assert callback.call_count == 2
+    assert json.loads(bodies[1]["input"][-1]["output"]) == result
+    assert json.loads(bodies[2]["input"][-1]["output"])["exitCode"] == 0
+
+
+@pytest.mark.parametrize("executable,args,enabled", [
+    ("git", [], False), ("../git", [], True), ("git", ["x\n"], True),
+    ("git", "clone", True), ("git", ["x"] * 65, True)])
+def test_command_rejected(session, query, reads, executable, args, enabled):
+    if enabled:
+        query["workspace"]["commands"] = True
+    callback = Mock()
+    session(base.call("deny", "run_command", executable=executable, args=args), callback=callback)
+    callback.assert_not_called()
