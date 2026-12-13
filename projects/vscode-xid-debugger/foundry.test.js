@@ -7,7 +7,7 @@ const path = require('node:path');
 const os = require('node:os');
 const Module = require('node:module');
 const cp = require('node:child_process');
-const {EventEmitter} = require('node:events');
+const {EventEmitter, once} = require('node:events');
 const {PassThrough} = require('node:stream');
 const {createHash} = require('node:crypto');
 const {setImmediate: tick} = require('node:timers/promises');
@@ -161,8 +161,9 @@ async function session(t, offline = true) {
   assert.ok(state.selectedContext && !state.workspaceTools && !state.responseRecovery);
   assert.deepEqual(state.models.map(m => m.id), [provider]);
   async function start() {
+    const written = once(child.stdin, 'finish', {signal:AbortSignal.timeout(2000)});
     const done = controller.run({prompt, model:provider, mode:'normal', images:images()});
-    await tick();
+    await Promise.race([written, done]);
     assert.equal(t.launches.length, 1);
     const [{file,args,options}] = t.launches;
     assert.equal(file, t.config.python);
@@ -224,14 +225,19 @@ for (const terminal of ['result','held']) test('streams progress before ' + term
     assert.equal(state.status, 'result_available');
     assert.equal(state.result, result.text);
   } else {
-    child.stdout.write(line({type:'held', requestId, reason:'budget_exceeded',
-      actor:'runtime', timestamp:'2026-12-13T01:02:04Z'}));
+    const hold = {type:'held', requestId, reason:'budget_exceeded',
+      actor:'budget_guard', timestamp:'2026-12-13T01:02:04Z'};
+    child.stdout.write(line(hold));
     const state = await close();
     assert.equal(state.result, '');
     assert.notEqual(state.status, 'result_available');
-    const shown = JSON.stringify(controller.chatSnapshot());
-    assert.match(shown, /budget_exceeded/);
-    assert.match(shown, /runtime/);
+    const shown = controller.chatSnapshot();
+    const turn = shown.turns.find(t => t.requestId === requestId);
+    const run = shown.executions.find(r => r.id === requestId);
+    assert.ok([turn, ...run.nodes, ...run.events].some(item => {
+      const detail = JSON.stringify(item);
+      return detail.includes(hold.reason) && detail.includes(hold.actor);
+    }), 'the same hold must show its reason and actor');
   }
 });
 
