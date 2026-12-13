@@ -1,0 +1,189 @@
+'use strict';
+const {test, beforeEach} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+const Module = require('node:module'), cp = require('node:child_process');
+const {EventEmitter} = require('node:events'), {PassThrough} = require('node:stream');
+const {setImmediate:tick} = require('node:timers/promises');
+const provider = 'azure-openai', requestId = 'req1', line = obj => JSON.stringify(obj)+'\n';
+const smoke = {executable:process.execPath,args:['-e','process.exit(0)']};
+const call = {type:'workspace_call',requestId,callId:'call1',name:'git_workspace',arguments:{operation:'log',path:'.'}};
+const result = {status:'ok',text:'GIT_METADATA_CANARY'};
+const terminal = {type:'result',requestId,text:'done'};
+
+beforeEach(t => {
+  const env = process.env, dir = fs.mkdtempSync(path.join(os.tmpdir(),'workspace-'));
+  const root = dir+'/project', profile = dir+'/profile.json', python = dir+'/python.exe';
+  fs.mkdirSync(root); fs.writeFileSync(python,'');
+  t.profile = (workspaceTests, file=profile) => fs.writeFileSync(file,JSON.stringify({provider,workspaceTests}));
+  t.profile();
+  process.env = {XREFKIT_AGENT_WORKSPACE:'1',XREFKIT_AGENT_PROFILE:profile,XREFKIT_AGENT_PYTHON:python,
+    AZURE_OPENAI_API_KEY:'TOKEN_CANARY',HOME:dir,USERPROFILE:dir,TEMP:dir,TMP:dir,TMPDIR:dir};
+  const unexpected = [], commands = {}, providers = {}, prompts = t.prompts = [];
+  t.after(() => { process.env=env; fs.rmSync(dir,{recursive:true,force:true}); assert.deepEqual(unexpected,[]); });
+  for (const [obj,names] of [[cp,['exec','execSync','execFile','execFileSync','fork','spawnSync']],
+    [require('node:net').Socket.prototype,['connect']],[globalThis,['fetch']]])
+    for (const name of names) t.mock.method(obj,name,()=>{ unexpected.push(name); throw Error(name); });
+  t.wire = '';
+  t.mock.method(cp,'spawn',(file,args,options)=>{
+    if (file!==python || t.child || options.shell) { unexpected.push(file); throw Error(); }
+    t.args = args;
+    const stdin = new PassThrough();
+    stdin.on('data',chunk=>{ t.wire+=chunk; });
+    return t.child = Object.assign(new EventEmitter(),{stdin,stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>true});
+  });
+  const folder = t.folder = {name:'project',index:0,uri:{scheme:'file',fsPath:root}};
+  const prompt = async (message,...items)=>{
+    prompts.push([message,...items]);
+    if (t.preview) await t.preview();
+    if (t.deny) return;
+    return items.find(i=>typeof i==='string'||i.title);
+  };
+  const workspace = t.ws = {isTrusted:true,textDocuments:[],workspaceFolders:[folder],
+    getWorkspaceFolder:()=>workspace.workspaceFolders[0],getConfiguration:()=>({inspect:()=>({}),get:()=>undefined}),
+    registerTextDocumentContentProvider:(scheme,p)=>{ providers[scheme]=p; return {dispose(){}}; }};
+  const vscode = {UIKind:{Desktop:1,Web:2},ExtensionMode:{Test:3,Development:2},ViewColumn:{One:1},
+    env:t.host={uiKind:1},workspace,Uri:{file:fsPath=>({scheme:'file',fsPath}),
+      parse:s=>({scheme:s.split(':')[0],path:s.slice(s.indexOf(':')+1),toString:()=>s}),from:parts=>parts},
+    commands:{registerCommand:(id,fn)=>{ commands[id]=fn; },async executeCommand(id,a,b){
+      if (id==='vscode.diff') t.diff=await Promise.all([a,b].map(uri=>providers[uri.scheme].provideTextDocumentContent(uri)));
+    }},
+    window:{showWorkspaceFolderPick:async()=>{ t.picked=true; return t.cancelPick?undefined:folder; },
+      showWarningMessage:prompt,showInformationMessage:prompt,showErrorMessage(){},createOutputChannel:()=>({appendLine(){}}),
+      createWebviewPanel:()=>({onDidDispose(){},dispose(){},reveal(){},webview:{onDidReceiveMessage(){},postMessage(){}}})}};
+  for (const id of ['./extension','./foundry-adapter','./workspace-session']) delete require.cache[require.resolve(id)];
+  const load = Module._load;
+  t.mock.method(Module,'_load',function(id,...rest){
+    if (id==='vscode') return vscode;
+    if (id==='./runtime-adapter') return {userConfig(){ t.legacy=true; return {}; },create:()=>({})};
+    const mod = load.call(this,id,...rest);
+    if (id==='./foundry-adapter') return {create(...args){ t.config=args; return t.adapter=mod.create(...args); }};
+    if (id==='./workspace-session') return {create(options){
+      const session=mod.create(options);
+      t.options=options;
+      return {...session,perform:(...args)=>t.perform(...args)};
+    }};
+    return mod;
+  });
+  const controller = require('./extension').activate({extensionMode:3,subscriptions:[]}).development.controller;
+  t.mock.method(controller,'linkRun',async()=>{});
+  t.after(()=>controller.dispose());
+  t.connect=commands['xrefkitDebugger.connectRuntime'];
+  t.perform=t.mock.fn(async()=>result);
+  t.abort=new AbortController();
+  t.traces=[];
+  t.start=async()=>{
+    await t.connect();
+    t.done=t.adapter.run({requestId,model:provider,mode:'normal',input:[{kind:'request',text:'hello'}],images:[]},
+      {signal:t.abort.signal,emit(){},trace:e=>t.traces.push(e)});
+    t.done.catch(()=>{});
+    await tick();
+    assert.ok(t.child);
+  };
+  t.close=()=>{ t.child.stdout.end(line(terminal)); t.child.emit('close',0); return t.done; };
+});
+
+for (const flag of [undefined,'0']) test('default connection '+flag,async t=>{
+  if (flag===undefined) delete process.env.XREFKIT_AGENT_WORKSPACE;
+  else process.env.XREFKIT_AGENT_WORKSPACE=flag;
+  await t.start();
+  assert.equal(t.config.length,1);
+  assert.ok(!t.picked && !t.prompts.length && !t.args.includes('--workspace'));
+  assert.ok(t.child.stdin.writableEnded);
+  assert.match(t.wire,/^[^\n]+\n$/);
+  assert.deepEqual(JSON.parse(t.wire),{requestId,model:provider,prompt:'hello',images:[]});
+  assert.deepEqual(await t.close(),{requestId,mode:'normal',text:'done'});
+  const manifest=fs.readFileSync(path.join(__dirname,'package.json'),'utf8').replaceAll('\r\n','\n');
+  assert.equal(require('node:crypto').createHash('sha256').update(manifest).digest('hex'),
+    '61a0919987f3e7b9eeb27b022e633f4123dcc9eb08e2c830b7faf59caec63a0b');
+});
+
+for (const [name,change] of Object.entries({
+  remote:t=>t.host.remoteName='ssh',web:t=>t.host.uiKind=2,untrusted:t=>t.ws.isTrusted=false,
+  profile:()=>delete process.env.XREFKIT_AGENT_PROFILE,python:()=>delete process.env.XREFKIT_AGENT_PYTHON,
+  picker:t=>t.cancelPick=true,consent:t=>t.deny=true,
+  internal:t=>t.profile({smoke},process.env.XREFKIT_AGENT_PROFILE=t.folder.uri.fsPath+'/profile.json'),
+  relative:t=>t.profile({smoke:{...smoke,executable:'node'}}),invalid:t=>t.profile({smoke:{...smoke,args:[42]}})
+})) test('no connection or fallback on '+name,async t=>{
+  change(t); await t.connect();
+  assert.ok(!t.adapter && !t.child && !t.legacy);
+});
+
+test('workspace request streams progress and awaits each Azure preview',async t=>{
+  t.profile({smoke}); await t.start();
+  assert.ok(t.picked && t.args.includes('--workspace') && !t.child.stdin.writableEnded);
+  assert.match(JSON.stringify(t.prompts),/azure/i);
+  const initial=t.wire;
+  assert.match(initial,/^[^\n]+\n$/);
+  assert.deepEqual(JSON.parse(initial),{requestId,model:provider,prompt:'hello',images:[],workspace:{testIds:['smoke']}});
+  const progress=line({type:'progress',requestId,actor:'runtime',stage:'working',timestamp:'2026-12-13T01:02:03Z'});
+  t.child.stdout.write(progress.slice(0,9));
+  t.prompts.length=0;
+  let allow;
+  t.preview=()=>new Promise(resolve=>{ allow=resolve; });
+  t.child.stdout.write(progress.slice(9)+line(call)); await tick();
+  assert.match(JSON.stringify(t.traces),/working/);
+  assert.deepEqual(t.perform.mock.calls[0].arguments,[call.name,call.arguments,t.abort.signal]);
+  assert.match(JSON.stringify(t.prompts),/GIT_METADATA_CANARY/);
+  assert.equal(t.wire,initial);
+  t.preview=null; allow(); await tick();
+  const sent=t.wire;
+  assert.ok(sent.endsWith('\n'));
+  assert.deepEqual(JSON.parse(sent.slice(initial.length)),{type:'workspace_result',requestId,callId:'call1',result});
+  t.prompts.length=0; t.deny=true;
+  t.child.stdout.write(line({...call,callId:'call2'})); await tick();
+  assert.match(JSON.stringify(t.prompts),/GIT_METADATA_CANARY/);
+  await assert.rejects(t.close()); assert.equal(t.wire,sent);
+});
+
+test('host reviews readonly edit and local command even with claimed approval',async t=>{
+  t.profile({smoke}); await t.start();
+  t.deny=true; t.prompts.length=0;
+  const edit={kind:'edit',path:'a.txt',before:'old text',after:'new text',approved:true};
+  assert.equal(await t.options.approve(edit),false);
+  assert.deepEqual(t.diff,[edit.before,edit.after]);
+  assert.ok(t.prompts.some(items=>items.some(i=>i?.modal)));
+  t.prompts.length=0;
+  assert.equal(await t.options.approve({kind:'test',test_id:'smoke',...smoke,approved:true}),false);
+  const details=t.prompts.flat().map(i=>i?.detail||i).join(' ');
+  for (const value of [smoke.executable,...smoke.args]) assert.ok(details.includes(value));
+  assert.match(details,/permission|privilege|権限/i);
+  t.abort.abort(); await assert.rejects(t.done);
+});
+
+test('offline list needs no sharing prompt',async t=>{
+  process.env.XREFKIT_AGENT_OFFLINE='1';
+  t.perform=async()=>({status:'ok',entries:['demo.txt']});
+  await t.start();
+  assert.deepEqual(JSON.parse(t.wire).workspace,{testIds:[]});
+  t.child.stdout.write(line({...call,name:'list_workspace_files',arguments:{path:'.'}})); await tick();
+  assert.match(t.wire,/demo\.txt/); assert.deepEqual(t.prompts,[]);
+  t.child.stdout.end(line({...terminal,fixture:true})); t.child.emit('close',0); await t.done;
+});
+
+for (const fault of ['malformed','wrong','duplicate','concurrent','error','cancel','close','trust','folder'])
+  test('fail closed on '+fault,async t=>{
+    let release;
+    const pending=new Promise(resolve=>{ release=resolve; });
+    t.perform=t.mock.fn(async()=>{ if (fault==='error') throw Error(); return pending; });
+    await t.start();
+    let previewed=false;
+    t.preview=()=>{
+      previewed=true;
+      if (fault==='trust') t.ws.isTrusted=false;
+      if (fault==='folder') t.ws.workspaceFolders=[];
+    };
+    const initial=t.wire;
+    t.child.stdout.write(fault==='malformed'?'{\n':line(fault==='wrong'?{...call,requestId:'other'}:call));
+    if (fault==='concurrent') t.child.stdout.write(line({...call,callId:'call2'}));
+    if (fault==='cancel') t.abort.abort();
+    if (fault==='close') t.child.emit('close',0);
+    release(result); await tick();
+    if (['trust','folder'].includes(fault)) assert.ok(previewed);
+    const expected=fault==='duplicate'?t.wire:initial;
+    if (fault==='duplicate') { assert.match(expected,/workspace_result/); t.child.stdout.write(line(call)); await tick(); }
+    if (fault==='close') { t.child.stdout.write(line({...call,callId:'late'})); await tick(); }
+    await assert.rejects(fault==='close'?t.done:t.close());
+    assert.equal(t.wire,expected);
+    assert.ok(t.perform.mock.callCount()<=(['wrong','malformed'].includes(fault)?0:1));
+  });
