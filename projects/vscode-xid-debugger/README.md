@@ -2,9 +2,15 @@
 
 チャット入力、adapter提供モデルの選択、AGENTS.mdの明示読込、実行/停止、Skill名とXIDを組にしたDebug Logを持つローカルWindows用の試行実装です。Coreの権限・Run・品質判定を代替しません。
 
+## Project #8 v0.7 の独立した Azure OpenAI 経路
+
+[共通 Runtime の設定と試行方法](../../packages/xrefkit-agent-runtime/README.md) に従ってください。本人の環境変数 XREFKIT_AGENT_PROFILE があるときは、通常モードの「Runtimeに接続」でこの経路を選びます。画像は1件につき PNG・JPEG 合計3枚、変換後の合計48 KiB、各辺1024ピクセルまでです。依頼ごとに新たな実行を始めます。この経路には選択した AGENTS.md や過去の会話を追加しません。
+
+## プロファイル指定がない場合
+
 既定はモデルRuntime未接続です。明示したユーザー設定と「Runtimeに接続」コマンドで、公開Runtime0.0.2を用いる限定テキスト経路へ接続できます。公開Runtime 0.0.2のCodex入口をVS Codeから偽装して呼びません。固定公開startup XIDのmodel提案→MCP読取→同call_id継続と、Core関連付け済みの限定表示辞書作業に対応します。AIによる汎用起動解釈・任意ツールbridgeは未実装です。AGENTSはUTF-8文字列をそのままadapterへ渡し、自然文の固定解析はしません。ファイル選択はこの一回の指定であり、恒久的な探索/階層規則ではありません。trusted local Desktop hostだけを対象にします。
 
-## 起動と確認
+## 従来経路の起動と確認
 
 `code --extensionDevelopmentPath=C:/dev/itsm/XRefKit-vscode-flow-plan/projects/vscode-xid-debugger` で既存VS Codeの開発ホストを開き、コマンド `XRefKit: チャットを開く` を実行します。必要なら隔離した `--user-data-dir` と `--extensions-dir` を指定します。追加インストールは不要です。
 

@@ -1,0 +1,52 @@
+# VS Code から独立した XRefKit Agent の試行
+
+Project #8 v0.7 の読取試験。VS Code の独自拡張と CLI は同じ Python の入口を使います。利用者が依頼と画像を渡すと、Azure OpenAI が公開 Skill を選び、その定義が参照する資料を XID で要求します。質問を追加する場合は必要な前提を再度含めてください。依頼ごとに履歴を分離します。
+
+この経路では Codex を起動しません。XRefKit の起動情報とツール定義はモデルに送ります。サービス内部で適用される指示は観測できません。Skill の定義を読む段階までを扱い、Skill Run の承認、作業ファイルの変更、コマンド実行は行いません。
+
+## 最初の試行
+
+Windows のローカル環境で Python 3.12、xrefkit 0.7.18、xrefkit-skills-project-management 0.1.12 を使います。作業フォルダ外の本人管理の場所に、次の JSON を UTF-8 で保存します。パスを手元の絶対パスに合わせ、root には信頼できる XRefKit リポジトリを指定してください。
+
+~~~json
+{
+  "provider": "azure-openai",
+  "endpoint": "https://example-test.services.ai.azure.com/openai/v1",
+  "deployment": "your-deployment",
+  "skills": ["work_progress_coordination"],
+  "root": "C:/src/XRefKit",
+  "ledger": "C:/private/project8.sqlite",
+  "priorMicrousd": 0,
+  "reserveMicrousd": 1250000,
+  "maxRounds": 3,
+  "enableLive": false
+}
+~~~
+
+上のゼロは模擬試験専用です。リポジトリ直下の PowerShell で次を実行します。
+
+~~~powershell
+$env:XREFKIT_AGENT_PROFILE = 'C:/private/profile.json'
+$env:XREFKIT_AGENT_PYTHON = 'C:/private/venv/Scripts/python.exe'
+$env:XREFKIT_AGENT_OFFLINE = '1'
+$env:PYTHONUTF8 = '1'
+'{"requestId":"try-1","model":"azure-openai","prompt":"How should I hand off progress?","images":[]}' |
+  & $env:XREFKIT_AGENT_PYTHON packages/xrefkit-agent-runtime/agent.py --config $env:XREFKIT_AGENT_PROFILE --offline
+~~~
+
+拡張を使う場合は上の環境変数を設定した同じ PowerShell から別の VS Code インスタンスを起動します。
+
+~~~powershell
+code.cmd --new-window --user-data-dir "$env:LOCALAPPDATA/XRefKit/P8Trial" --disable-extensions --extensionDevelopmentPath "$PWD/projects/vscode-xid-debugger"
+~~~
+
+コマンドパレットで「XRefKit: Runtimeに接続」を選び、通常モードで azure-openai を選択します。入力欄に画像を貼り、送信対象を確認してから依頼します。進捗は拡張内の実行表示で追えます。模擬結果は画像の認識精度や実接続の証明に使えません。Core 計画画面の照合には対応する PM 実行記録が必要です。
+
+## 有料試験に移る条件
+
+- P13 で既使用額と未確定予約を照合します。priorMicrousd には台帳外の累計額を百万分の一米ドル単位で入れます。同じプロジェクトの試験は同じ台帳と繰越額を共有します。台帳を切り替えて枠をリセットしないでください。
+- 料金、モデル、入力上限、試験範囲が確認できた場合のみ、本人管理のプロファイルに実際の endpoint と deployment を設定し enableLive を true にします。キーは環境変数 AZURE_OPENAI_API_KEY だけに設定します。CLI は --offline を外し、拡張は XREFKIT_AGENT_OFFLINE を解除して再起動します。
+- 依頼、画像、起動情報、取得した公開資料が指定先に送られます。秘密や非公開資料を含めないでください。停止操作はローカル処理を止めます。送信済みの処理や課金が取り消されたとは判断できません。
+- 模擬と実接続は別の記録に残します。保留時には実行 ID、最後の工程と理由を確認してから次の操作を決めます。自動で別モデルへの切替や再送はしません。
+
+[Azure OpenAI Responses API](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses)
