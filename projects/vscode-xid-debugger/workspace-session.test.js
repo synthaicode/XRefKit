@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const cp = require('node:child_process');
 const {promisify} = require('node:util');
-const temp = require('node:os').tmpdir();
+const os = require('node:os');
+const temp = fs.realpathSync.native(os.tmpdir());
 const {createHash} = require('node:crypto');
 const sha = data => createHash('sha256').update(data).digest('hex');
 const read = 'read_workspace_file', edit = 'apply_workspace_edits', run = 'run_workspace_test';
@@ -35,7 +36,7 @@ beforeEach(t => {
   launches.length = 0;
   const env = process.env;
   process.env = {PATH:env.PATH, SystemRoot:env.SystemRoot, TEMP:temp, TMP:temp, GITHUB_TOKEN:'TOKEN_CANARY',
-    GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:require('node:os').devNull};
+    GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:'/dev/null'};
   t.after(() => { process.env = env; });
   t.mock.method(require('node:net').Socket.prototype, 'connect', () => assert.fail('offline'));
 });

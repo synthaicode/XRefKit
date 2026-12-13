@@ -12,7 +12,7 @@ const result = {status:'ok',text:'GIT_METADATA_CANARY'};
 const terminal = {type:'result',requestId,text:'done'};
 
 beforeEach(t => {
-  const env = process.env, dir = fs.mkdtempSync(path.join(os.tmpdir(),'workspace-'));
+  const env = process.env, dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()),'workspace-'));
   const root = dir+'/project', profile = dir+'/profile.json', python = dir+'/python.exe';
   fs.mkdirSync(root); fs.writeFileSync(python,'');
   t.profile = (workspaceTests, file=profile) => fs.writeFileSync(file,JSON.stringify({provider,workspaceTests}));
@@ -72,10 +72,12 @@ beforeEach(t => {
   t.perform=t.mock.fn(async()=>result);
   t.abort=new AbortController();
   t.traces=[];
+  t.run=adapter=>adapter.run({requestId,model:provider,mode:'normal',input:[{kind:'request',text:'hello'}],images:[]},
+      {signal:t.abort.signal,emit(){},trace:e=>t.traces.push(e)});
+  t.connected=()=>controller.adapter;
   t.start=async()=>{
     await t.connect();
-    t.done=t.adapter.run({requestId,model:provider,mode:'normal',input:[{kind:'request',text:'hello'}],images:[]},
-      {signal:t.abort.signal,emit(){},trace:e=>t.traces.push(e)});
+    t.done=t.run(t.adapter);
     t.done.catch(()=>{});
     await tick();
     assert.ok(t.child);
@@ -109,6 +111,19 @@ for (const [name,change] of Object.entries({
   assert.ok(!t.adapter && !t.child && !t.legacy);
 });
 
+test('changing the connection profile before a run prevents launch',async t=>{
+  t.profile({smoke});
+  await t.connect();
+  const adapter=t.connected();
+  assert.equal(typeof adapter.run,'function');
+  t.profile({smoke:{...smoke,args:['-e','process.exit(1)']}});
+  const run=Promise.resolve().then(()=>t.run(adapter));
+  run.catch(()=>{});
+  await tick();
+  assert.ok(!t.child);
+  await assert.rejects(run);
+});
+
 test('workspace request streams progress and awaits each Azure preview',async t=>{
   t.profile({smoke}); await t.start();
   assert.ok(t.picked && t.args.includes('--workspace') && !t.child.stdin.writableEnded);
@@ -123,7 +138,9 @@ test('workspace request streams progress and awaits each Azure preview',async t=
   t.preview=()=>new Promise(resolve=>{ allow=resolve; });
   t.child.stdout.write(progress.slice(9)+line(call)); await tick();
   assert.match(JSON.stringify(t.traces),/working/);
-  assert.deepEqual(t.perform.mock.calls[0].arguments,[call.name,call.arguments,t.abort.signal]);
+  const [name,args,signal]=t.perform.mock.calls[0].arguments;
+  assert.deepEqual([name,args],[call.name,call.arguments]);
+  assert.ok(signal instanceof AbortSignal && !signal.aborted);
   assert.match(JSON.stringify(t.prompts),/GIT_METADATA_CANARY/);
   assert.equal(t.wire,initial);
   t.preview=null; allow(); await tick();
@@ -161,6 +178,34 @@ test('offline list needs no sharing prompt',async t=>{
   t.child.stdout.end(line({...terminal,fixture:true})); t.child.emit('close',0); await t.done;
 });
 
+test('child exit aborts a host operation before pending approval can take effect',async t=>{
+  t.profile({smoke});
+  let signal,allow,effects=0;
+  t.perform=async(name,args,operationSignal)=>{
+    signal=operationSignal;
+    const approved=await t.options.approve({kind:'test',test_id:args.test_id,...smoke});
+    if (approved && !signal.aborted) effects++;
+    return {status:'ok',passed:true,exitCode:0};
+  };
+  await t.start();
+  const initial=t.wire;
+  t.preview=()=>new Promise(resolve=>{ allow=resolve; });
+  t.child.stdout.write(line({...call,name:'run_workspace_test',arguments:{test_id:'smoke'}}));
+  await tick();
+  assert.equal(typeof allow,'function');
+  assert.ok(signal instanceof AbortSignal && !signal.aborted);
+  t.child.emit('exit',0);
+  const abortedBeforeApproval=signal.aborted;
+  t.preview=null;
+  allow();
+  await tick();
+  assert.equal(effects,0);
+  assert.equal(t.wire,initial);
+  t.child.emit('close',0);
+  await assert.rejects(t.done);
+  assert.equal(abortedBeforeApproval,true);
+});
+
 for (const fault of ['malformed','wrong','duplicate','concurrent','error','cancel','close','trust','folder'])
   test('fail closed on '+fault,async t=>{
     let release;
@@ -176,7 +221,13 @@ for (const fault of ['malformed','wrong','duplicate','concurrent','error','cance
     const initial=t.wire;
     t.child.stdout.write(fault==='malformed'?'{\n':line(fault==='wrong'?{...call,requestId:'other'}:call));
     if (fault==='concurrent') t.child.stdout.write(line({...call,callId:'call2'}));
-    if (fault==='cancel') t.abort.abort();
+    if (fault==='cancel') {
+      await tick();
+      const signal=t.perform.mock.calls[0].arguments[2];
+      assert.ok(signal instanceof AbortSignal && !signal.aborted);
+      t.abort.abort();
+      assert.equal(signal.aborted,true);
+    }
     if (fault==='close') t.child.emit('close',0);
     release(result); await tick();
     if (['trust','folder'].includes(fault)) assert.ok(previewed);
