@@ -98,7 +98,8 @@ function create({python,profile,profileSha256,provider,offline},workspace){
     models:()=>[{id:model,label:offline?'Azure OpenAI / fixture':'Azure OpenAI'}],
     async run(request,{emit,signal,trace,recordLocal}){
       const {requestId,mode,input}=request;
-      if(mode!=='normal')throw Error('comparison_effect_denied');
+      const comparison=mode==='comparison'&&!offline;
+      if(mode!=='normal'&&!comparison)throw Error('comparison_effect_denied');
       if(request.model!==model||input?.length!==1||input[0]?.kind!=='request'||
          typeof input[0].text!=='string'||!input[0].text.trim())throw Error('runtime_invalid_request');
       const {images}=readImages(request.images,imageInput,mode,model);
@@ -111,13 +112,19 @@ function create({python,profile,profileSha256,provider,offline},workspace){
           catch{throw Error('runtime_agent_config_invalid');}
           if(digest!==profileSha256.toLowerCase())throw Error('runtime_agent_config_invalid');
         }
-        payload.workspace={testIds};
+        if(!comparison)payload.workspace={testIds};
       }
       // This digest acknowledges the Controller request, before any provider activity.
       const sha256=createHash('sha256').update(JSON.stringify(request)).digest('hex');
       if(signal.aborted)throw Error('runtime_agent_refused');
       if(emit({type:'sent',requestId,sha256})===false||signal.aborted)
         throw Error('runtime_agent_refused');
+      if(comparison){
+        const direct=args.filter(arg=>arg!=='--workspace');
+        direct.push('--comparison');
+        const result=await exchange(python,direct,false,payload,signal,trace);
+        return {...result,mode};
+      }
       return exchange(python,args,offline,payload,signal,trace,workspace,recordLocal);
     }
   };
@@ -229,7 +236,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
         if(workspace)child.stdin.end();
         return;
       }
-      if(workspace&&(!calls.size||testFailed))throw Error();
+      if(workspace&&((offline&&!calls.size)||testFailed))throw Error();
       if(event.type!=='result'||typeof event.text!=='string'||!event.text.trim()||
          event.text.length>100000||sensitive(event.text)||
          (offline?event.fixture!==true:event.fixture!==undefined&&event.fixture!==false))throw Error();

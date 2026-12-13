@@ -79,12 +79,13 @@ function activate(context){
           controller.changed();
         }
         if(!allowed())throw Error('trusted_local_host_required');
-        if(controller.snapshot().mode==='comparison')throw Error('comparison_effect_denied');
         const profile=process.env.XREFKIT_AGENT_PROFILE;
+        if(controller.snapshot().mode==='comparison'&&(profile===undefined||process.env.XREFKIT_AGENT_OFFLINE==='1'))
+          throw Error('comparison_effect_denied');
         if(optIn){
           workspaceHost??=require('./workspace-host').create(vscode,context,controller.log);
           const {config,workspaceTests}=agentConfig(profile,workspaceHost);
-          const current=()=>attempt===connection&&allowed()&&controller.state.mode!=='comparison'&&
+          const current=()=>attempt===connection&&allowed()&&(controller.state.mode!=='comparison'||!config.offline)&&
             process.env.XREFKIT_AGENT_WORKSPACE==='1'&&!controller.disposed;
           const {workspace,check}=await workspaceHost.connect(config,workspaceTests,current,isDirty);
           check();

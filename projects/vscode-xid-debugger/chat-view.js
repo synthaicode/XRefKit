@@ -40,6 +40,7 @@ function chatClient(){
     disconnected:'Runtimeに接続してください。',agents_required:'AGENTS.mdを選択してください。',
     runtime_recovery_unavailable:'通常モードでRuntimeに接続してから取得してください。'};
   const providerReasons={
+    runtime_agent_config_invalid:'接続設定が変わったか読み込めません。APIには未送信です。Runtimeに再接続してから再送してください。',
     runtime_provider_rate_limited:'APIのレート制限に達しました。',
     runtime_provider_slow_down:'APIから送信頻度を下げるよう通知されました。',
     runtime_provider_quota:'APIの利用枠または残高を確認してください。',
@@ -92,7 +93,7 @@ function chatClient(){
   };
   function imagePolicy(){
     const policy=state?.imageInput;
-    if(mode.value!=='normal'||!policy||model.value!==policy.model||
+    if((mode.value!=='normal'&&!(mode.value==='comparison'&&model.value==='azure-openai'))||!policy||model.value!==policy.model||
        !state.models.some(entry=>entry.id===policy.model)||
        !Number.isSafeInteger(policy.maxCount)||policy.maxCount<1||policy.maxCount>3||
        !Number.isSafeInteger(policy.maxBytes)||policy.maxBytes<1||
@@ -469,6 +470,9 @@ function chatClient(){
     el('agents').hidden=!connected||state.selectedContext;
     el('agents').textContent=state.agents?'AGENTS.md を変更':'AGENTS.md を選択';
     el('retention').hidden=!connected;
+    if(model.value==='azure-openai')el('retention').textContent=mode.value==='comparison'
+      ?'比較では入力と添付画像だけをAzure OpenAIに送信します。作業フォルダーは操作しません。'
+      :'入力と添付画像をAzure OpenAIに送信します。作業フォルダーの操作結果は送信前に確認します。';
     renderTurns(accepted);
     renderDiagnostics();
     execution.render(state.executions??[],{showStop:state.busy&&state.status!=='recovering',

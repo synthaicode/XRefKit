@@ -47,7 +47,7 @@ function dimensions(bytes,mediaType){
 function readImages(value,limits,mode,model){
   if(value===undefined||Array.isArray(value)&&!value.length)return {images:[],metadata:[]};
   if(!Array.isArray(value))throw Error('runtime_image_invalid');
-  if(!limits||mode!=='normal'||model!==limits.model)throw Error('runtime_image_unavailable');
+  if(!limits||(mode!=='normal'&&!(mode==='comparison'&&model==='azure-openai'))||model!==limits.model)throw Error('runtime_image_unavailable');
   if(value.length>limits.maxCount)throw Error('runtime_image_limit');
   const images=[],metadata=[];
   let used=0;

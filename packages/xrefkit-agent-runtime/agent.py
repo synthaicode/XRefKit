@@ -249,7 +249,7 @@ def fixture(profile, body):
                 usage=dict(input_tokens=0, output_tokens=0, total_tokens=0))
 
 
-def run(profile, request, *, transport, emit, workspace=None):
+def run(profile, request, *, transport, emit, workspace=None, comparison=False):
     offline = transport is fixture
     rid = identifier(request.get("requestId")) if isinstance(request, dict) else None
     base = dict(requestId=rid, actor="runtime", provider=PROVIDER, fixture=offline)
@@ -290,16 +290,22 @@ def run(profile, request, *, transport, emit, workspace=None):
         images = request["images"]
         selected = callable(workspace) and "workspace" in request
         tools = workspace_protocol.tools(request["workspace"]) if selected else TOOLS
-        progress("catalog_load", role="user", promptSha256=digest(request["prompt"]),
+        progress("request" if comparison else "catalog_load", role="user", promptSha256=digest(request["prompt"]),
                  imageSha256=image_hashes(images))
         reason = "catalog_unavailable"
-        catalog, startup = context(root, progress)
-        messages = [dict(role="user", text=startup, images=[]),
-                    dict(role="user", text=request["prompt"], images=images)]
+        messages = [dict(role="user", text=request["prompt"], images=images)]
+        if comparison:
+            require(not offline and not selected and "workspace" not in request, "invalid_request")
+            tools = []
+        else:
+            catalog, startup = context(root, progress)
+            messages.insert(0, dict(role="user", text=startup, images=[]))
         seen = set()
         for step in range(1, rounds + 1):
             reason = "invalid_provider_request"
-            _, body = providers.build_request(profile, messages, tools)
+            # Advertise only the next permitted lookup. Past calls stay in history.
+            available = tools if selected or comparison else tools[len(seen):len(seen)+1]
+            _, body = providers.build_request(profile, messages, available)
             if not offline:
                 reason = "reservation_unavailable"
                 bound = reserve(profile, body, rid, step)
@@ -314,9 +320,10 @@ def run(profile, request, *, transport, emit, workspace=None):
             progress("response", step=step, role="assistant", **response_fields(raw))
             parsed = providers.parse_response(PROVIDER, raw, workspace=selected)
             calls, text = parsed["calls"], parsed["text"]
+            require(not (comparison and calls), "unauthorized_call")
             if not calls:
-                complete = bool(seen) if selected else len(seen) == len(READS)
-                require(complete and text.strip(), "incomplete_reads")
+                # A reply is not evidence of a lookup or a workspace operation.
+                require(text.strip(), "incomplete_reads")
                 terminal = dict(base, type="result", status="completed", timestamp=timestamp())
                 record(dict(terminal, sha256=digest(text)))
                 return dict(terminal, text=text)
@@ -366,6 +373,7 @@ def run(profile, request, *, transport, emit, workspace=None):
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--comparison", action="store_true")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--workspace", action="store_true")
     parser.add_argument("--profile-sha256")
@@ -381,7 +389,7 @@ def main():
     try:
         request = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
         require(args.config.is_absolute(), "invalid_config")
-        if args.workspace and args.profile_sha256 is not None:
+        if (args.workspace or args.comparison) and args.profile_sha256 is not None:
             profile_bytes = args.config.read_bytes()
             require(hashlib.sha256(profile_bytes).hexdigest() == args.profile_sha256, "invalid_config")
             profile = json.loads(profile_bytes.decode("utf-8"))
@@ -396,7 +404,7 @@ def main():
     if args.workspace and isinstance(request, dict) and "workspace" in request:
         workspace = workspace_protocol.stdio(request.get("requestId"), emit, sys.stdin.buffer)
     emit(run(profile, request, transport=fixture if args.offline else providers.send,
-             emit=emit, workspace=workspace))
+             emit=emit, workspace=workspace, comparison=args.comparison))
 
 
 if __name__ == "__main__":

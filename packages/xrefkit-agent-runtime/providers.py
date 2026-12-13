@@ -105,9 +105,9 @@ def _validate_body(body, deployment):
     names = set()
     _require(isinstance(body["tools"], list))
     allowed = _TOOLS
+    fields.add("parallel_tool_calls")
+    _require(body.get("parallel_tool_calls") is False)
     if any(tool["name"] in workspace_protocol.NAMES for tool in body["tools"]):
-        fields.add("parallel_tool_calls")
-        _require(body.get("parallel_tool_calls") is False)
         allowed = workspace_protocol.NAMES
         ids = next((tool["parameters"]["properties"]["test_id"]["enum"]
                     for tool in body["tools"] if tool["name"] == workspace_protocol.TEST), [])
@@ -141,7 +141,10 @@ def _validate_body(body, deployment):
         elif item["type"] == "function_call":
             _require(set(item) == {"type", "call_id", "name", "arguments"})
             cid = item["call_id"]
-            _require(_nonempty(cid) and cid not in seen and item["name"] in names)
+            history = ("get_skill", "get_document_by_xid")
+            prior = (allowed == _TOOLS and len(seen) < len(history)
+                     and item["name"] == history[len(seen)])
+            _require(_nonempty(cid) and cid not in seen and (item["name"] in names or prior))
             _decode_object(item["arguments"])
             seen.add(cid)
             pending.add(cid)
@@ -165,8 +168,8 @@ def build_request(profile, messages, tools):
                    "description": tool["description"], "parameters": tool["parameters"]}
                   for tool in tools],
     }
-    if any(tool["name"] in workspace_protocol.NAMES for tool in body["tools"]):
-        body["parallel_tool_calls"] = False
+    # Both routes process a single tool call per response.
+    body["parallel_tool_calls"] = False
     _validate_body(body, profile["deployment"])
     return "https://" + host + _PATH, body
 
