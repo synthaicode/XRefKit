@@ -6,6 +6,7 @@ import http.client
 import json
 import math
 import os
+import shutil
 import socket
 import sqlite3
 import ssl
@@ -124,9 +125,17 @@ def isolated(tmp_path, monkeypatch, caplog, capsys):
 
 @pytest.fixture
 def profile(isolated, monkeypatch):
+    public_root = isolated / "public root"
+    for relative in (
+        "docs/core/contracts/079_startup_contract_pack.md",
+        "skills/packs/project-management/progress_rules_setup/references/persistence_handoff.md",
+    ):
+        target = public_root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
     monkeypatch.setenv("AZURE_OPENAI_API_KEY", KEY)
     return dict(provider=PROVIDER, endpoint=ENDPOINT, deployment="trial-26",
-                skills=[SKILL], root=str(ROOT), ledger=str(isolated / "ledger.sqlite"),
+                skills=[SKILL], root=str(public_root), ledger=str(isolated / "ledger.sqlite"),
                 priorMicrousd=0, reserveMicrousd=3_000_000, maxRounds=3, enableLive=True)
 
 
@@ -285,7 +294,7 @@ def bad_responses():
         yield raw(1, dict(SELECT, arguments=malformed)), None
 
 
-@pytest.mark.parametrize("bad,reason", bad_responses())
+@pytest.mark.parametrize("bad,reason", list(bad_responses()))
 def test_false_success(profile, query, bad, reason):
     with pytest.raises(ValueError):
         providers.parse_response(PROVIDER, deepcopy(bad))
@@ -345,7 +354,7 @@ def test_catalog_replay(profile, query, reads, source_hashes, images, monkeypatc
         response["usage"].update(input_tokens=11 + i, total_tokens=14 + i)
     bodies, events = exercise(profile, query, responses, success=True)
     selected = reads.index(("get_skill", SKILL))
-    assert ("build", ROOT) in reads[:selected]
+    assert ("build", Path(profile["root"]).resolve()) in reads[:selected]
     assert ("get_startup_context", None) in reads[:selected]
     assert ("list_skills", None) in reads[:selected]
     assert ("get_document_by_xid", XID) in reads[selected+1:]
