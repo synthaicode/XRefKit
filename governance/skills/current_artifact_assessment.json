@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "skill_id": "current_artifact_assessment",
+  "definition_xid": "6E2A9D4C713B",
+  "definition_content_hash": "ee612629ec93066f7efa0c3493c5fcabff574318325d09b12ef0d70aef3d8c1a",
+  "maturity": "trial",
+  "observation_refs": [
+    "observations/2026-12-13_pm_stakeholder_trial.md"
+  ],
+  "governance_refs": [],
+  "promotion": {
+    "decision": "approved",
+    "target_maturity": "trial",
+    "authority": "human:repository-user",
+    "decided_at": "2026-12-13T06:39:13Z",
+    "basis_refs": [
+      "observations/2026-12-13_pm_stakeholder_trial.md"
+    ]
+  }
+}

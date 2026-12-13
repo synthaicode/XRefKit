@@ -16,6 +16,9 @@
   - `skills/packs/project-management/work_progress_coordination`
   - `skills/packs/project-management/pm_coordination_setup`
   - `skills/packs/project-management/pm_decision_coordination`
+  - `skills/packs/project-management/current_artifact_assessment`
+  - `skills/packs/project-management/stakeholder_agreement_point_design`
+  - `skills/packs/project-management/stakeholder_change_handoff`
   - `skills/packs/project-management/domain_agreement_learning`
 - uses_skills:
   - `skills/packs/business-intake/business_learning_interview`

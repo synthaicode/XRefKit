@@ -8,8 +8,8 @@
     },
     {
       "source": "skills/packs/project-management/requirements_discovery_coordination/SKILL.v1.md",
-      "source_sha256": "520ec98d498644d1039b83e94f027709fd8f6c1f54461670731f5e22677483cb",
-      "packaged_sha256": "8b259b10b7f7a552f26b92ff3223b4923ff7109c58a23121e0af89e109b4021b"
+      "source_sha256": "59ddbc00adbbe02249ab08d6c8cb9a628fb6e08dce205a5a5eb3456815db443c",
+      "packaged_sha256": "d0affb280e748f39076babdf6b40cb9f7f0f4d0d2cb559edc5b09372d5a92719"
     },
     {
       "source": "skills/packs/project-management/work_progress_coordination/SKILL.v1.md",
@@ -18,8 +18,8 @@
     },
     {
       "source": "skills/packs/project-management/pm_coordination_setup/SKILL.v1.md",
-      "source_sha256": "67bdf1ae1e339e3e0616f3d01cd1c440eff007a35f9e99cd7bd66ea10eac2da0",
-      "packaged_sha256": "67bdf1ae1e339e3e0616f3d01cd1c440eff007a35f9e99cd7bd66ea10eac2da0"
+      "source_sha256": "8233a93537597158e973bb48cf901f7e57862901995ede5ee7dc2f34e6baf51e",
+      "packaged_sha256": "8233a93537597158e973bb48cf901f7e57862901995ede5ee7dc2f34e6baf51e"
     },
     {
       "source": "skills/packs/project-management/pm_decision_coordination/SKILL.v1.md",
@@ -30,6 +30,21 @@
       "source": "skills/packs/project-management/domain_agreement_learning/SKILL.v1.md",
       "source_sha256": "f939fc53773ccec593dc2e7a5717e2a8d80c99c06774a50f0d3c7123217dae49",
       "packaged_sha256": "f939fc53773ccec593dc2e7a5717e2a8d80c99c06774a50f0d3c7123217dae49"
+    },
+    {
+      "source": "skills/packs/project-management/current_artifact_assessment/SKILL.v1.md",
+      "source_sha256": "ee612629ec93066f7efa0c3493c5fcabff574318325d09b12ef0d70aef3d8c1a",
+      "packaged_sha256": "ee612629ec93066f7efa0c3493c5fcabff574318325d09b12ef0d70aef3d8c1a"
+    },
+    {
+      "source": "skills/packs/project-management/stakeholder_agreement_point_design/SKILL.v1.md",
+      "source_sha256": "0424726c8245809fb244b94013e56b97e2a0f784bc6890ab8c5e7b93710407db",
+      "packaged_sha256": "0424726c8245809fb244b94013e56b97e2a0f784bc6890ab8c5e7b93710407db"
+    },
+    {
+      "source": "skills/packs/project-management/stakeholder_change_handoff/SKILL.v1.md",
+      "source_sha256": "1cd9cc0e0065caa74b37db4d84c851162f912279851d16fe0d308eb0b6f6bb00",
+      "packaged_sha256": "1cd9cc0e0065caa74b37db4d84c851162f912279851d16fe0d308eb0b6f6bb00"
     },
     {
       "source": "skills/packs/project-management/progress_rules_setup/references/persistence_handoff.md",
@@ -43,8 +58,8 @@
     },
     {
       "source": "docs/packs/project-management/entry.md",
-      "source_sha256": "160a636c1749d54b0f7b6c94f41e432ade8fc96c636837a12ea7a22a44a2893b",
-      "packaged_sha256": "160a636c1749d54b0f7b6c94f41e432ade8fc96c636837a12ea7a22a44a2893b"
+      "source_sha256": "0df467558c268238f835b0a7d041d2a9502cb1ec4ef81cda367aa6f8d5424f20",
+      "packaged_sha256": "0df467558c268238f835b0a7d041d2a9502cb1ec4ef81cda367aa6f8d5424f20"
     },
     {
       "source": "docs/packs/project-management/scheduling.md",
@@ -58,8 +73,8 @@
     },
     {
       "source": "skills/packs/project-management/pack.md",
-      "source_sha256": "b0a9636a8bc0688e88737e5c0836fda26016afecc7327e3bdfd36555d37834a9",
-      "packaged_sha256": "b0a9636a8bc0688e88737e5c0836fda26016afecc7327e3bdfd36555d37834a9"
+      "source_sha256": "0ff0d233008b55960f7217ca4d026d2bcb4411cf87c507b9f071854df9d9d7b9",
+      "packaged_sha256": "0ff0d233008b55960f7217ca4d026d2bcb4411cf87c507b9f071854df9d9d7b9"
     },
     {
       "source": "observations/2026-11-14_project_management_trial_authoring.md",
@@ -75,6 +90,11 @@
       "source": "observations/2026-12-13_pm_operating_results.md",
       "source_sha256": "f57e12755543f4cc95886eae2557997cecff76e4a94b9fa46c1c3621fca8a7b7",
       "packaged_sha256": "f57e12755543f4cc95886eae2557997cecff76e4a94b9fa46c1c3621fca8a7b7"
+    },
+    {
+      "source": "observations/2026-12-13_pm_stakeholder_trial.md",
+      "source_sha256": "f3b562157dcd880cc7041d7dcc888d5fbe2b2b4e927d57b349060a5284ab5fab",
+      "packaged_sha256": "f3b562157dcd880cc7041d7dcc888d5fbe2b2b4e927d57b349060a5284ab5fab"
     }
   ],
   "transform": "repository-external XID links become navigation URLs; packaged governance rebinds exact transformed bytes"

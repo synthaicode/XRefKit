@@ -5,12 +5,15 @@ xid: 3B8E71A5C902
 summary: coordinate repeated clarification and evidence investigation from ambiguous requests while persisting questions, answers and requirement candidates
 applies_when:
 - a partial request needs alternating human clarification and bounded investigation before responsible humans can finalize requirements
+- an initial request or confirmation result requires quality cases for an assigned requirement revision
 exclusions:
 - replacing technical investigation or interview methods, requiring finalized requirements before discovery, and settling stakeholder agreement or final requirements
 inputs:
 - goal or problem and current-state clues, confirmed applicable progress rules, selected project root and sources, and available prior question, answer and investigation records
+- for assigned quality analysis, the adopted quality model and version, prior cases, applicability evidence and decision owners
 outputs:
 - versioned discovery-cycle artifacts or records linking questions and scope to evidence, candidate changes, human answers, unresolved items, next investigation, and requirement-owner handoff, with completed and remaining delivery steps
+- when assigned, a versioned quality case table with source references, dispositions, unresolved questions and affected holds
 criteria:
 - id: early_investigation
   statement: Bounded discovery can begin with an investigable question and permitted sources without treating finalized requirements as a prerequisite.
@@ -24,6 +27,9 @@ criteria:
 - id: durable_iteration
   statement: Each completed cycle persists questions, findings, human answers, changed scope and next actions in the designated records.
   verification: Inspect saved artifacts or record links and project-required delivery evidence, including unapplied answers and unresolved gaps.
+- id: quality_characteristic_requirements_decomposition
+  statement: Assigned quality analysis accounts for each adopted characteristic and links affected cases to reproducible evidence and responsible decisions.
+  verification: Compare coverage to the adopted model revision, check inherited behavior and exclusions, and trace vague acceptance or missing inputs to scoped questions and holds.
 knowledge_needs:
 - id: project_rules_and_sources
   query: selected project progress rules discovery permissions source layout business context requirement decision owners record mapping
@@ -96,6 +102,40 @@ delegated method in prose or bypass a route that refuses missing prerequisites.
    Repeat the smallest useful investigation until the requirement owner can
    explicitly finalize the bounded requirement set, or until a named issue
    needs human resolution. No automatic iteration count grants approval.
+
+## Decompose assigned quality requirements into cases
+
+When the plan assigns quality analysis, identify the requirement revision,
+trigger, case scope and project-adopted quality model and version. If the
+analysis is unassigned, record that boundary and continue ordinary discovery
+without claiming coverage. If the model or version is unspecified, ask the
+owner which applies. Keep dependent coverage claims open and continue
+independent investigation. Do not choose a model by default.
+
+1. Trace each statement to testimony, a domain rule, observed system or
+   operating behavior, or an applicable social constraint. Record source,
+   version, applicability and conflicts. Map new answers to the exact prior
+   assumptions and cases they address. Preserve prior decisions.
+2. For each characteristic in the adopted model, record its ID, the affected
+   requirement, disposition (change, unchanged, needs decision or excluded),
+   reason and evidence. For unchanged behavior, name the baseline, version,
+   operating conditions, expected observation and comparison method.
+   Justify exclusions by scope. Missing evidence cannot establish an
+   exclusion. Ask the owner to resolve conflicting practice and documentation.
+3. Give each affected case an ID and revision, actor, starting conditions,
+   stimulus and boundary inputs, expected observable result, acceptance
+   method, evidence, explicit or inferred basis, decision owner and downstream
+   use. Explain the impact on the user's work. For vague acceptance terms
+   such as "fast enough", ask which workload, timing method and threshold
+   apply. Leave unresolved values open and preserve implementation choices.
+4. Return the versioned cases, sources and outstanding questions for
+   independent check and quality review. Distinguish inherited and revised
+   cases. Record expected and observed evidence, the affected use, resolver
+   and release condition for each gap. Route a blocking discrepancy through
+   requirements intake. Hold only dependent approval or use. Send applicable
+   case revisions through the assigned plan to
+   [stakeholder_agreement_point_design](../stakeholder_agreement_point_design/SKILL.v1.md#xid-A7C51E9B2D64)
+   when a stakeholder decision is needed. A proposed case grants no approval.
 
 ## Goal finalization and planning handoff
 

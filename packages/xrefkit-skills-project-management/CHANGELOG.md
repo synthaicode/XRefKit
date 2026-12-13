@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.12
+
+- Add three trial methods for artifact assessment, agreement topics and stakeholder handoff.
+- Extend setup with time-bound authority and discovery with observable quality requirements.
+
 ## 0.1.11
 
 - Derive stakeholder criteria from approved plans and verify current target evidence.

@@ -2,11 +2,12 @@
   "schema_version": 1,
   "skill_id": "requirements_discovery_coordination",
   "definition_xid": "3B8E71A5C902",
-  "definition_content_hash": "8b259b10b7f7a552f26b92ff3223b4923ff7109c58a23121e0af89e109b4021b",
+  "definition_content_hash": "d0affb280e748f39076babdf6b40cb9f7f0f4d0d2cb559edc5b09372d5a92719",
   "maturity": "trial",
   "observation_refs": [
     "observations/2026-12-13_pm_operating_results.md",
-    "observations/2026-11-14_project_management_trial_authoring.md"
+    "observations/2026-11-14_project_management_trial_authoring.md",
+    "observations/2026-12-13_pm_stakeholder_trial.md"
   ],
   "governance_refs": [],
   "promotion": {

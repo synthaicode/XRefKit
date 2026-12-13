@@ -1,6 +1,6 @@
 package_id: xrefkit.skills.project_management
 package_type: skill_package
-version: 0.1.11
+version: 0.1.12
 requires:
   xrefkit_core: '>=2.0.0 <3.0.0'
 provides:
@@ -29,8 +29,20 @@ provides:
     xid: 9C85E6DA37F1
     path: skills/packs/project-management/domain_agreement_learning/SKILL.v1.md
     governance_path: governance/skills/domain_agreement_learning.json
+  - id: current_artifact_assessment
+    xid: 6E2A9D4C713B
+    path: skills/packs/project-management/current_artifact_assessment/SKILL.v1.md
+    governance_path: governance/skills/current_artifact_assessment.json
+  - id: stakeholder_agreement_point_design
+    xid: A7C51E9B2D64
+    path: skills/packs/project-management/stakeholder_agreement_point_design/SKILL.v1.md
+    governance_path: governance/skills/stakeholder_agreement_point_design.json
+  - id: stakeholder_change_handoff
+    xid: D3E96B4A817C
+    path: skills/packs/project-management/stakeholder_change_handoff/SKILL.v1.md
+    governance_path: governance/skills/stakeholder_change_handoff.json
 contract: {}
 metadata:
   display_name: Project Management
-  maturity_note: stable domain agreement learning; five trial coordination methods
+  maturity_note: stable domain agreement learning; eight trial coordination methods
   routing_entry: docs/packs/project-management/entry.md

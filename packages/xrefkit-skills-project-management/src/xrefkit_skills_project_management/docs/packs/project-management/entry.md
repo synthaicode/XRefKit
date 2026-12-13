@@ -3,10 +3,10 @@
 
 # Project Management
 
-Project Management groups five work-practice Skills for one coordination job.
+Project Management groups eight work-practice Skills for one coordination job.
 It does not replace technical investigation, quality verification or human
 agreement. The [pack manifest](../../../skills/packs/project-management/pack.md#xid-6A37D1F9B804)
-owns the grouping and records five trial coordination methods. When a project
+owns the grouping and records eight trial coordination methods. When a project
 needs to learn decisions from existing documents, route to the stable
 [domain agreement learning Skill](../../../skills/packs/project-management/domain_agreement_learning/SKILL.v1.md#xid-9C85E6DA37F1).
 It returns versioned, project-scoped Knowledge with evidence for a receiving Skill.
@@ -25,6 +25,11 @@ flowchart TD
     H --> I[Scoped prerequisites, holds and quality-owner results]
     I --> J[Next person and action]
     E -->|PM coordination settings| K[pm_coordination_setup]
+    E -->|Review current evidence| O[current_artifact_assessment]
+    O -->|Scoped report| P[stakeholder_agreement_point_design]
+    P -->|Proposed topics| M
+    E -->|Representative changes| Q[stakeholder_change_handoff]
+    Q -->|Confirm new authority| K
     K --> L[Confirmed authority, roles and trace records]
     L --> M[pm_decision_coordination]
     F -->|Internal confirmation items| M
@@ -33,6 +38,14 @@ flowchart TD
     N -->|Decisions and conditions| F
     N -->|Decisions and conditions| H
 ```
+
+- [current_artifact_assessment](../../../skills/packs/project-management/current_artifact_assessment/SKILL.v1.md#xid-6E2A9D4C713B) can inspect current project artifacts and record observations for a planned stakeholder review.
+- [stakeholder_agreement_point_design](../../../skills/packs/project-management/stakeholder_agreement_point_design/SKILL.v1.md#xid-A7C51E9B2D64) can design topic-scoped agreement points and their decision evidence and downstream links.
+- [stakeholder_change_handoff](../../../skills/packs/project-management/stakeholder_change_handoff/SKILL.v1.md#xid-D3E96B4A817C) can prepare a scoped handoff when stakeholder responsibility or authority changes during a project.
+
+Check delegation scope and expiry in PM setup. In discovery, turn quality concerns
+into observable criteria or record the unresolved question and its owner. A review
+proposal or a transfer of work alone grants no authority to decide or start work.
 
 Semantic routing selects the appropriate stage without requiring the user to
 name a Skill. Selection does not grant project authority. Always bind the
@@ -130,7 +143,7 @@ transitions with current revision checks and delivery readback.
 
 ## Project updates and decisions
 
-The five Skills use the shared
+The eight Skills use the shared
 [persistence handoff](../../../skills/packs/project-management/progress_rules_setup/references/persistence_handoff.md#xid-62A9D4E7B103)
 for record ownership, updates and review handoffs. Keep the existing project
 mapping.
