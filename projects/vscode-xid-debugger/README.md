@@ -2,6 +2,10 @@
 
 チャット入力、adapter提供モデルの選択、AGENTS.mdの明示読込、実行/停止、Skill名とXIDを組にしたDebug Logを持つローカルWindows用の試行実装です。Coreの権限・Run・品質判定を代替しません。
 
+## 作業フォルダを操作する場合
+
+[作業フォルダの設定と操作手順](WORKSPACE.md) を参照してください。XREFKIT_AGENT_WORKSPACE=1 を指定すると、フォルダを選択してファイルの参照・検索、Gitの参照、承認付きの編集と登録テストを利用できます。この設定がない場合、以下の読取試行を使います。
+
 ## Project #8 v0.7 の独立した Azure OpenAI 経路
 
 [共通 Runtime の設定と試行方法](../../packages/xrefkit-agent-runtime/README.md) に従ってください。本人の環境変数 XREFKIT_AGENT_PROFILE があるときは、通常モードの「Runtimeに接続」でこの経路を選びます。画像は1件につき PNG・JPEG 合計3枚、変換後の合計48 KiB、各辺1024ピクセルまでです。依頼ごとに新たな実行を始めます。この経路には選択した AGENTS.md や過去の会話を追加しません。
