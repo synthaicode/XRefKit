@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "skill_id": "stakeholder_change_handoff",
+  "definition_xid": "D3E96B4A817C",
+  "definition_content_hash": "1cd9cc0e0065caa74b37db4d84c851162f912279851d16fe0d308eb0b6f6bb00",
+  "maturity": "trial",
+  "observation_refs": [
+    "observations/2026-12-13_pm_stakeholder_trial.md"
+  ],
+  "governance_refs": [],
+  "promotion": {
+    "decision": "approved",
+    "target_maturity": "trial",
+    "authority": "human:repository-user",
+    "decided_at": "2026-12-13T06:39:13Z",
+    "basis_refs": [
+      "observations/2026-12-13_pm_stakeholder_trial.md"
+    ]
+  }
+}

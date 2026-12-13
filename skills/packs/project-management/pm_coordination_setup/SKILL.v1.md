@@ -5,12 +5,15 @@ xid: F7B3C9A204D6
 summary: configure PM decision and stakeholder coordination records from valid organization rules and confirmed project settings
 applies_when:
 - PM decision authority, stakeholder responsibilities, consultation paths or agreement-to-delivery traceability need initial setup or a bounded revision
+- the project starts or a change in business scope requires an updated stakeholder authority map
 exclusions:
 - replacing progress_rules_setup, inventing organizational authority, assigning stakeholders, and comprehensive procurement or contract management
 inputs:
 - selected project, applicable organization Knowledge and project settings with source authority, existing progress_rules_setup result, and known decision and stakeholder roles
+- affected activities, requirement and case revisions, organizational sources and authorized contacts for the affected scope
 outputs:
 - confirmed decision-coordination settings or a bounded proposal with source applicability, human answers, role and record mapping, unresolved fields and setup handoff
+- versioned stakeholder authority map by topic, case and effective period, including inquiry owners and dependent holds
 criteria:
 - id: existing_rule_applicability
   statement: Valid organization rules are reused separately from project-specific settings, and only missing or conflicting decisions are proposed to humans.
@@ -21,6 +24,9 @@ criteria:
 - id: usable_record_mapping
   statement: Each required coordination record has a designated location, updater, evidence basis, revision handling and links to internal reflection and quality results.
   verification: Inspect the record mapping and unresolved handoff without inferring delivery or operational adoption from a proposal.
+- id: stakeholder_authority_mapping
+  statement: Topic and case assignments distinguish information providers, consultees and authorized decision makers for the effective period.
+  verification: Check organizational confirmation, delegation limits, joint authority and a delayed answer against the applicable revision. Trace unresolved assignments to an inquiry owner and affected holds.
 knowledge_needs:
 - id: organization_decision_rules
   query: selected organization valid decision authority meeting mandates referral conditions required materials communication rules record ownership
@@ -87,6 +93,32 @@ PM decision and stakeholder coordination settings without repeating base setup.
    with its owner and next decision; do not call it an applied configuration.
    This Skill provides artifacts or handoff through existing means, not direct
    Slack, Teams or email sending.
+
+## Map stakeholder authority by topic and case
+
+During setup and when scope expands, compare the project goal, requirement
+revision and affected activities with the current responsibility map. Include
+relevant business units, operations, contractors and shared responsibilities.
+Organization charts, contracts and previous projects identify candidates.
+Verify each assignment against applicable project rules and confirmation
+from the responsible organization. A title alone cannot establish authority.
+
+Record the map ID, revision, observation date, project scope and sources.
+For each topic and case range, record the affected activity, impact,
+stakeholder ID, responsibility and participation as information provider,
+consultee or authorized decision maker. Keep multiple roles distinct.
+Link the authority source, confirmation date and evidence, effective dates
+(start and end or a confirmed open term), delegation chain, limits, joint
+decision requirements and substitution rules. For delayed answers, check
+authority at the actual decision time and retain the separate receipt time.
+
+If authority is missing, expired or disputed, retain competing evidence and
+identify the affected decision and waiting task. Record the exact question,
+inquiry owner, authorized contact and release condition. Hold only dependent
+decisions and work. Allow independently authorized work to continue. Hand
+the versioned map and gaps to [stakeholder_agreement_point_design](../stakeholder_agreement_point_design/SKILL.v1.md#xid-A7C51E9B2D64).
+Route active assignment changes to [stakeholder_change_handoff](../stakeholder_change_handoff/SKILL.v1.md#xid-D3E96B4A817C)
+without rewriting earlier decisions.
 
 ## Completion and reload
 

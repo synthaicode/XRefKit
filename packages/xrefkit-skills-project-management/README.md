@@ -1,11 +1,11 @@
 # XRefKit Project Management
 
-Distribution: **xrefkit-skills-project-management 0.1.11**.
+Distribution: **xrefkit-skills-project-management 0.1.12**.
 Package ID: `xrefkit.skills.project_management`.
 
 Use the installed `xrefkit-pm confirm` command to submit stakeholder text to an approved process plan. See the [confirmation intake and runner contract](src/xrefkit_skills_project_management/docs/packs/project-management/process.md).
 
-Five native SkillDefinitions form one Project Management job:
+Eight native SkillDefinitions form one Project Management job:
 
 - `progress_rules_setup`: confirm project rules, record destinations, formats,
   sharing/attachment methods and completion conditions with the human owner.
@@ -18,6 +18,9 @@ Five native SkillDefinitions form one Project Management job:
 - `pm_decision_coordination`: support PM handling and stakeholder agreement,
   trace internal reflection and quality results, and prepare bounded work-start
   choices from existing readiness results throughout the project.
+- `current_artifact_assessment`: inspect current project artifacts and record observations for a planned stakeholder review.
+- `stakeholder_agreement_point_design`: design topic-scoped agreement points and their decision evidence and downstream links.
+- `stakeholder_change_handoff`: prepare a scoped handoff when stakeholder responsibility or authority changes during a project.
 
 Technical investigation, quality verification and final agreement judgments retain
 their existing owners. Project Knowledge supplies actual settings. No project
@@ -98,7 +101,7 @@ Use the project's confirmed destination and settings. The complete JSON/API,
 calendar semantics, failure-recovery limits and authority boundary are bundled at
 `package_root()/docs/packs/project-management/scheduling.md` and documented in the
 [repository scheduling interface](https://github.com/synthaicode/XRefKit/blob/main/docs/packs/project-management/scheduling.md).
-This explicit tool does not execute or promote the five Skills.
+This explicit tool does not execute or promote the eight Skills.
 
 For a new schema 2 project using Brownfield design or test, specify the
 public Brownfield release in the task's `skill_version` before proposing the
@@ -108,8 +111,8 @@ Skill Run to the host. Planning and startup both require access to PyPI.
 
 ## Readiness and installation
 
-The five coordination definitions are **trial**, following explicit user approval and a
-bundled authoring/readiness bootstrap observation. Actual project operation is
+The eight coordination definitions are **trial**, following explicit user approval and a
+set of bundled observations. Actual project operation is
 not established by that observation. The stable domain agreement learning definition has a separate accepted trial and Brownfield handoff observation. Packaged governance is explicitly bound in the manifest and
 checked against each definition's exact hash. This package requires Core
 `>=0.7.18,<0.8.0` for native package-governance support. Publication and public
@@ -118,11 +121,11 @@ availability are verified separately from source and candidate-build validation.
 Install after compatible Core and this package are published:
 
 ```console
-python -m pip install xrefkit-skills-project-management==0.1.11
+python -m pip install xrefkit-skills-project-management==0.1.12
 ```
 
 MCP discovery uses the normal `xrefkit.skill_packages` entry point and the enabled
-package ID above. It exposes the five trial coordination methods and the stable domain agreement learning method.
+package ID above. It exposes the eight trial coordination methods and the stable domain agreement learning method.
 Semantic selection needs no user-supplied Skill name. Trial runs still require
 instruction-derived runtime inputs and applicable project prerequisites. Supply
 the packaged `governance/skills/<skill_id>.json` to any direct CLI
@@ -150,7 +153,7 @@ PR checks use the local candidate Core. Release install checks require compatibl
 Core from PyPI and fail if it is absent; publish cannot precede those checks.
 
 Publication requires a separate authorized release and the tag matching
-`xrefkit-skills-project-management-v0.1.11`. No tag or upload is created by
+`xrefkit-skills-project-management-v0.1.12`. No tag or upload is created by
 preparation. Configure PyPI pending Trusted Publisher with owner `synthaicode`,
 repository `XRefKit`, workflow `python-skill-project-management-package.yml`,
 environment `pypi`; existing OIDC publishing needs no API-token secret.

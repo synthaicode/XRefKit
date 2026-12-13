@@ -43,7 +43,9 @@ pack's owned Skills above. See [Business Pack model](../docs/core/models/071_bus
 - For internal confirmation items needing PM handling or stakeholder agreement,
   agreement-to-delivery traceability, or PM selection of a bounded start scope:
   - route to `pm_decision_coordination`; internal readiness and quality remain with their owners
-- These five work-practice entries are public draft sources. Naming a Skill is
+- For artifact review, decision topics or a change of representative, select
+  `current_artifact_assessment`, `stakeholder_agreement_point_design`, `stakeholder_change_handoff` respectively.
+- These eight work-practice entries are trial methods. Naming a Skill is
   not required for semantic selection, but selection does not authorize execution.
   Always supply its matching `governance/skills/<skill_id>.json` for readiness
   checks and any attempted run; draft refusal is required. Do not omit that
@@ -415,6 +417,24 @@ Current family paths:
   - meta: `skills/packs/project-management/pm_decision_coordination/SKILL.v1.md`
   - skill_doc: `skills/packs/project-management/pm_decision_coordination/SKILL.v1.md`
   - governance: `governance/skills/pm_decision_coordination.json` (trial; authoring/readiness observation)
+
+- `current_artifact_assessment`:
+  - summary: inspect current project artifacts and record observations for a planned stakeholder review
+  - meta: `skills/packs/project-management/current_artifact_assessment/SKILL.v1.md`
+  - skill_doc: `skills/packs/project-management/current_artifact_assessment/SKILL.v1.md`
+  - governance: `governance/skills/current_artifact_assessment.json` (trial)
+
+- `stakeholder_agreement_point_design`:
+  - summary: design topic-scoped agreement points and their decision evidence and downstream links
+  - meta: `skills/packs/project-management/stakeholder_agreement_point_design/SKILL.v1.md`
+  - skill_doc: `skills/packs/project-management/stakeholder_agreement_point_design/SKILL.v1.md`
+  - governance: `governance/skills/stakeholder_agreement_point_design.json` (trial)
+
+- `stakeholder_change_handoff`:
+  - summary: prepare a scoped handoff when stakeholder responsibility or authority changes during a project
+  - meta: `skills/packs/project-management/stakeholder_change_handoff/SKILL.v1.md`
+  - skill_doc: `skills/packs/project-management/stakeholder_change_handoff/SKILL.v1.md`
+  - governance: `governance/skills/stakeholder_change_handoff.json` (trial)
 
 - `domain_agreement_learning`:
   - summary: learn the decisions stakeholders agreed on from domain records and hand exact Knowledge versions and evidence to a receiving Skill

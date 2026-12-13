@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "skill_id": "stakeholder_agreement_point_design",
+  "definition_xid": "A7C51E9B2D64",
+  "definition_content_hash": "0424726c8245809fb244b94013e56b97e2a0f784bc6890ab8c5e7b93710407db",
+  "maturity": "trial",
+  "observation_refs": [
+    "observations/2026-12-13_pm_stakeholder_trial.md"
+  ],
+  "governance_refs": [],
+  "promotion": {
+    "decision": "approved",
+    "target_maturity": "trial",
+    "authority": "human:repository-user",
+    "decided_at": "2026-12-13T06:39:13Z",
+    "basis_refs": [
+      "observations/2026-12-13_pm_stakeholder_trial.md"
+    ]
+  }
+}
