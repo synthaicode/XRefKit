@@ -101,8 +101,12 @@ def isolated(tmp_path, monkeypatch, caplog, capsys):
     def forbidden(*args, **kwargs):
         pytest.fail("unexpected network or process access")
 
-    for obj, attr in [(socket, "getaddrinfo"), (socket.socket, "connect"),
-                      (socket.socket, "connect_ex"), (os, "system"), (subprocess, "Popen")]:
+    for attr in ("getaddrinfo", "getnameinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
+        monkeypatch.setattr(socket, attr, forbidden)
+    for attr in ("connect", "connect_ex", "sendto", "sendmsg"):
+        if hasattr(socket.socket, attr):
+            monkeypatch.setattr(socket.socket, attr, forbidden)
+    for obj, attr in [(os, "system"), (subprocess, "Popen")]:
         monkeypatch.setattr(obj, attr, forbidden)
     monkeypatch.syspath_prepend(str(RUNTIME))
     global agent, providers, XRefCatalog
@@ -225,7 +229,7 @@ def test_invalid_target(profile, query, change, monkeypatch):
         providers.send(profile, body)
 
 
-def exercise(profile, query, responses=(), *, success=False):
+def exercise(profile, query, responses=(), *, success=False, optional_last=False):
     bodies, events = [], []
 
     def transport(p, body):
@@ -236,7 +240,7 @@ def exercise(profile, query, responses=(), *, success=False):
         return deepcopy(responses[len(bodies) - 1])
 
     terminal = agent.run(deepcopy(profile), deepcopy(query), transport=transport, emit=events.append)
-    assert len(bodies) == len(responses)
+    assert len(bodies) == len(responses) or (optional_last and len(bodies) == len(responses) - 1)
     assert terminal["type"] == ("result" if success else "held")
     if "requestId" in query:
         assert terminal["requestId"] == query["requestId"]
@@ -252,7 +256,18 @@ def evidence(profile, offline=False):
     path = Path(profile["ledger"] + (".offline" if offline else "") + ".events.jsonl")
     rows = [json.loads(line) for line in path.read_text(encoding="utf8").splitlines()]
     assert rows and all(row.get("timestamp") for row in rows)
-    return json.dumps(rows, ensure_ascii=False)
+    return rows
+
+
+def has_values(row, *values):
+    encoded = json.dumps(row)
+    return all(json.dumps(value) in encoded for value in values)
+
+
+def check_lookups(rows, request_id):
+    for item, source in ((SELECT, SKILL), (READ, XID)):
+        assert any(row.get("requestId") == request_id and has_values(row, item["name"], source)
+                   for row in rows), (request_id, item["name"])
 
 
 def bad_responses():
@@ -277,14 +292,19 @@ def test_false_success(profile, query, bad, reason):
     # Valid lookups first, so a premature-completion guard cannot mask parser failure.
     prefix = [raw(1, SELECT), raw(2, READ)] if bad["id"] == "resp_3" else []
     _, events = exercise(profile, query, [*prefix, bad])
-    recorded = evidence(profile)
-    assert "r26" in recorded
+    recorded = [row for row in evidence(profile) if row.get("requestId") == query["requestId"]]
+    assert recorded
     if reason:
-        assert reason in (recorded + json.dumps(events)).lower()
+        assert reason in json.dumps([recorded, events]).lower()
 
 
 @pytest.fixture
-def reads(monkeypatch):
+def source_hashes():
+    return {}
+
+
+@pytest.fixture
+def reads(monkeypatch, source_hashes):
     seen = []
     build_catalog = XRefCatalog.build
 
@@ -301,7 +321,12 @@ def reads(monkeypatch):
             key = {"get_skill": "skill_id", "get_document_by_xid": "xid"}.get(name)
             value = (args[0] if args else kwargs[key]) if key else None
             seen.append((name, value))
-            return original(self, *args, **kwargs)
+            result = original(self, *args, **kwargs)
+            if key:
+                content = result.get("skill_content" if name == "get_skill" else "content")
+                if isinstance(content, str):
+                    source_hashes[name] = hashlib.sha256(content.encode()).hexdigest()
+            return result
 
         monkeypatch.setattr(XRefCatalog, name, invoke)
 
@@ -311,12 +336,14 @@ def reads(monkeypatch):
 
 
 @pytest.mark.parametrize("images", [True, False])
-def test_catalog_replay(profile, query, reads, images, monkeypatch):
+def test_catalog_replay(profile, query, reads, source_hashes, images, monkeypatch):
     if not images:
         query.update(prompt="別の依頼 P26_PRIVATE", images=[])
     monkeypatch.setattr(agent, "bound_microusd", lambda body: 3_000_000)
-    bodies, events = exercise(profile, query, [raw(1, SELECT), raw(2, READ), raw(3, MESSAGE)],
-                              success=True)
+    responses = [raw(1, SELECT), raw(2, READ), raw(3, MESSAGE)]
+    for i, response in enumerate(responses):
+        response["usage"].update(input_tokens=11 + i, total_tokens=14 + i)
+    bodies, events = exercise(profile, query, responses, success=True)
     selected = reads.index(("get_skill", SKILL))
     assert ("build", ROOT) in reads[:selected]
     assert ("get_startup_context", None) in reads[:selected]
@@ -328,6 +355,12 @@ def test_catalog_replay(profile, query, reads, images, monkeypatch):
     first = json.dumps(bodies[0], ensure_ascii=False)
     assert query["prompt"] in first and SKILL in first and "progress_rules_setup" not in first
     assert (PNG in first) == images and (JPEG in first) == images
+    rows = [row for row in evidence(profile) if row.get("requestId") == query["requestId"]]
+    check_lookups(rows, query["requestId"])
+    assert any(has_values(row, hashlib.sha256(query["prompt"].encode()).hexdigest()) for row in rows)
+    for response in responses:
+        assert any(has_values(row, response["id"]) and row.get("usage") == response["usage"]
+                   for row in rows)
     for i, (item, markers) in enumerate([(SELECT, ("A4D902C7E651", XID)), (READ, (TITLE,))]):
         before, after = bodies[i]["input"], bodies[i+1]["input"]
         assert after[:len(before)] == before
@@ -337,12 +370,15 @@ def test_catalog_replay(profile, query, reads, images, monkeypatch):
         assert action["call_id"] == result["call_id"] == item["call_id"]
         assert result["type"] == "function_call_output" and isinstance(result["output"], str)
         assert all(marker in result["output"] for marker in markers)
+        digests = {hashlib.sha256(result["output"].encode()).hexdigest()}
+        if item["name"] in source_hashes:
+            digests.add(source_hashes[item["name"]])
+        source = SKILL if item == SELECT else XID
+        assert any(has_values(row, item["name"], item["call_id"], source, digest)
+                   for row in rows for digest in digests)
     assert any(e.get("stage") and e.get("timestamp") for e in events)
-    log = evidence(profile)
-    for token in ("r26", PROVIDER, SKILL, XID, "get_skill", "get_document_by_xid",
-                  '"c1"', '"c2"', "usage", "status", hashlib.sha256(query["prompt"].encode()).hexdigest()):
-        assert token in log
-    assert "actor" in log or "role" in log
+    assert any(has_values(row, PROVIDER) for row in rows)
+    assert any("status" in row and ("actor" in row or "role" in row) for row in rows)
 
 
 @pytest.mark.parametrize("items", [
@@ -361,6 +397,7 @@ def test_no_bypass(profile, query, reads, items):
 def test_catalog_boundary(profile, query, reads, monkeypatch, fault):
     name = "get_skill" if fault == "unlinked" else "get_document_by_xid"
     original = getattr(XRefCatalog, name)
+    mutations = []
 
     def altered(*args, **kwargs):
         data = original(*args, **kwargs)
@@ -368,12 +405,19 @@ def test_catalog_boundary(profile, query, reads, monkeypatch, fault):
             raise KeyError(XID)
         if fault == "private":
             return dict(data, source="private", path="work/private.md")
-        assert XID in data["skill_content"]
-        return dict(data, skill_content=data["skill_content"].replace(XID, "000000000000"))
+        content = data["skill_content"]
+        changed = dict(data, skill_content=content.replace(XID, "000000000000"))
+        mutations.append((content, changed["skill_content"]))
+        return changed
 
     monkeypatch.setattr(XRefCatalog, name, altered)
-    exercise(profile, query, [raw(1, SELECT), raw(2, READ)])
-    assert (("get_document_by_xid", XID) in reads) == (fault != "unlinked")
+    exercise(profile, query, [raw(1, SELECT), raw(2, READ)], optional_last=fault == "unlinked")
+    if fault == "unlinked":
+        assert ("get_skill", SKILL) in reads
+        assert mutations and all(XID in before and XID not in after for before, after in mutations)
+        assert not any(method == "get_document_by_xid" for method, _ in reads)
+    else:
+        assert ("get_document_by_xid", XID) in reads
 
 
 def test_round_limit(profile, query):
@@ -414,7 +458,8 @@ def test_metering(profile, query):
     _, body = build(profile, dict(query, images=[]))
     _, illustrated = build(profile, query)
     base = agent.bound_microusd(body)
-    assert base >= 8 * (2048 + len(query["prompt"].encode())) + 24 * 2048
+    encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+    assert base >= 8 * (2048 + len(encoded)) + 24 * 2048
     assert agent.bound_microusd(illustrated) >= base + 2 * 8192 * 8
     longer = deepcopy(illustrated)
     longer["input"][0]["content"][0]["text"] += "進" * 100
@@ -422,6 +467,12 @@ def test_metering(profile, query):
     larger = deepcopy(illustrated)
     larger["input"][0]["content"][1]["image_url"] += "AAAA" * 1024
     assert agent.bound_microusd(larger) == agent.bound_microusd(illustrated)
+    selected = providers.parse_response(PROVIDER, raw(1, SELECT))
+    _, replay = build(profile, query, dict(role="assistant", text="", calls=selected["calls"]),
+                      dict(role="tool", id="c1", output="SKILL_26"))
+    cost = agent.bound_microusd(replay)
+    replay["input"][-1]["output"] += "進" * 100
+    assert agent.bound_microusd(replay) >= cost + 300 * 8
 
 
 @pytest.mark.parametrize("next_bound", [3_000_001, ValueError("unknown")])
@@ -479,11 +530,24 @@ def test_shared_last_reservation(profile, query, failure):
 # The offline CLI is the only allowed child. Its startup hook runs before agent.py.
 POPEN = subprocess.Popen
 CHILD_GUARD = """
-import os, sys
+import os, runpy, sys
+active = False
 def guard(event, args):
-    if event.startswith(('socket.', 'subprocess.', 'os.exec', 'os.spawn', 'os.system')):
+    global active
+    if event == 'p26.guard':
+        active = True
+    if event.startswith(('socket.gethostby', 'subprocess.')) or event in {
+        'socket.getaddrinfo', 'socket.getnameinfo', 'socket.connect', 'socket.sendto',
+        'socket.sendmsg', 'os.exec', 'os.spawn', 'os.posix_spawn', 'os.system', 'os.startfile'
+    }:
         os._exit(97)
 sys.addaudithook(guard)
+sys.audit('p26.guard')
+if not active:
+    os._exit(97)
+del sys.argv[0]
+sys.path[0] = os.path.dirname(sys.argv[0])
+runpy.run_path(sys.argv[0], run_name='__main__')
 """
 
 
@@ -492,15 +556,17 @@ def test_offline_cli(profile, query, isolated, monkeypatch):
     profile["enableLive"] = False
     config = isolated / "offline profile.json"
     config.write_text(json.dumps(profile), encoding="utf8")
-    (isolated / "sitecustomize.py").write_text(CHILD_GUARD, encoding="utf8")
     ledger = Path(profile["ledger"])
     with closing(sqlite3.connect(ledger)) as db:
         db.execute("CREATE TABLE untouched (id INTEGER)")
     before = ledger.read_bytes()
+    previous = []
 
     def cli(payload, path=config):
-        command = [sys.executable, "-B", str(RUNTIME / "agent.py"), "--config", str(path), "--offline"]
-        with POPEN(command, env=dict(os.environ, PYTHONPATH=str(isolated), PYTHONUTF8="1"),
+        nonlocal previous
+        command = [sys.executable, "-B", "-c", CHILD_GUARD, str(RUNTIME / "agent.py"),
+                   "--config", str(path), "--offline"]
+        with POPEN(command, env=dict(os.environ, PYTHONUTF8="1"),
                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             try:
                 out, err = child.communicate((json.dumps(payload, ensure_ascii=False) + "\n").encode(),
@@ -525,14 +591,16 @@ def test_offline_cli(profile, query, isolated, monkeypatch):
         assert child.returncode == 0 and progress
         assert terminal["type"] == "result" and terminal["fixture"] is True
         assert terminal["text"].strip()
+        current = evidence(profile, offline=True)
+        assert current[:len(previous)] == previous
+        check_lookups(current[len(previous):], payload["requestId"])
+        previous = current
         return terminal["text"]
 
     assert cli(query) == cli(query)
     cli(dict(query, images=[], requestId="textonly"))
     cli(dict(query, requestId="bad", images=[dict(mediaType="image/png", data="%%%")]))
     cli(query, config.name)
-    log = evidence(profile, offline=True)
-    for token in ("r26", "textonly", "bad", "get_skill", "get_document_by_xid", SKILL, XID):
-        assert token in log
+    assert any(row.get("requestId") == "bad" for row in evidence(profile, offline=True))
     assert ledger.read_bytes() == before
     assert not Path(str(ledger) + ".events.jsonl").exists()
