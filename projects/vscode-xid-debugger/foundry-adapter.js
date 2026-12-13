@@ -29,6 +29,8 @@ const relative=value=>typeof value==='string'&&value.length<=4096&&
 
 function validCall(name,a,testIds){
   switch(name){
+    case 'run_command':
+      return fields(a,'executable','args')&&require('../../packages/xrefkit-agent-runtime/command-runner.cjs').valid(a);
     case 'list_workspace_files':
       return fields(a,'path')&&(a.path==='.'||relative(a.path));
     case 'read_workspace_file':
@@ -53,6 +55,9 @@ function validCall(name,a,testIds){
 function validResult(name,r){
   if(r?.status!=='ok')return false;
   switch(name){
+    case 'run_command':
+      return fields(r,'status','exitCode','stdout','stderr','truncated')&&(r.exitCode===null||Number.isSafeInteger(r.exitCode))
+        &&typeof r.truncated==='boolean'&&[r.stdout,r.stderr].every(s=>typeof s==='string'&&s.length<=32768);
     case 'list_workspace_files':
       return fields(r,'status','entries')&&Array.isArray(r.entries)&&r.entries.every(relative);
     case 'read_workspace_file':
@@ -112,7 +117,7 @@ function create({python,profile,profileSha256,provider,offline},workspace){
           catch{throw Error('runtime_agent_config_invalid');}
           if(digest!==profileSha256.toLowerCase())throw Error('runtime_agent_config_invalid');
         }
-        if(!comparison)payload.workspace={testIds};
+        if(!comparison)payload.workspace=!offline&&workspace.commands===true?{testIds,commands:true}:{testIds};
       }
       // This digest acknowledges the Controller request, before any provider activity.
       const sha256=createHash('sha256').update(JSON.stringify(request)).digest('hex');
@@ -162,6 +167,11 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
         }catch{ /* A rejected trace must not prevent cancellation. */ }
       }
       if(dismissed)return reject(Error('workspace_decision_cancelled'));
+      if(pending&&!signal.aborted&&error?.message==='workspace_operation_refused'){
+        const reason={run_command:'command',git_workspace:'git',read_workspace_file:'read',list_workspace_files:'list',
+          search_workspace:'search',apply_workspace_edits:'edit',run_workspace_test:'test'}[pending];
+        return reject(Error('runtime_workspace_'+reason+'_failed'));
+      }
       reject(Error(terminal?.type==='held'?'runtime_agent_held':'runtime_agent_failed'));
     }
 
@@ -190,6 +200,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
       if(!workspace||closed||exited||signal.aborted||testFailed||
          !fields(event,'type','requestId','callId','name','arguments')||
          !identifier(callId)||calls.has(callId)||!validCall(name,a,payload.workspace.testIds)||
+         (name==='run_command'&&payload.workspace.commands!==true)||
          (offline&&(calls.size||name!=='list_workspace_files'||a.path!=='.')))throw Error();
       // A replay may have a fresh call ID or reordered argument keys.
       if(name==='apply_workspace_edits'||name==='run_workspace_test'){
@@ -198,7 +209,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
         effects.add(effect);
       }
       calls.add(callId);
-      pending=true;
+      pending=name;
       observe({type:'progress',actor:'workspace',stage:name,timestamp:new Date().toISOString()});
       // Check the rest of this batch before starting any local work.
       Promise.resolve().then(async()=>{
@@ -209,7 +220,15 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
           if(reason)event.reason=reason;
           if(trace(event)===false)throw Error();
         },local=>{
+          if(name==='run_command'&&local?.status==='unverified')
+            return recordLocal?.({name,executable:a.executable,unverified:true});
+          if(local?.status==='unverified'){
+            if(name==='apply_workspace_edits')recordLocal?.({name,path:a.path,unverified:true});
+            if(name==='run_workspace_test')recordLocal?.({name,testId:a.test_id,unverified:true});
+            return;
+          }
           if(!validResult(name,local))throw Error();
+          if(name==='run_command')recordLocal?.({name,executable:a.executable,exitCode:local.exitCode});
           if(name==='apply_workspace_edits')recordLocal?.({name,path:a.path,sha256:local.sha256});
           if(name==='run_workspace_test')recordLocal?.({name,testId:a.test_id,exitCode:local.exitCode});
         });

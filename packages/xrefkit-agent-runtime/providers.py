@@ -111,7 +111,10 @@ def _validate_body(body, deployment):
         allowed = workspace_protocol.NAMES
         ids = next((tool["parameters"]["properties"]["test_id"]["enum"]
                     for tool in body["tools"] if tool["name"] == workspace_protocol.TEST), [])
-        expected = workspace_protocol.tools({"testIds": ids})
+        options = {"testIds": ids}
+        if any(t["name"] == workspace_protocol.COMMAND for t in body["tools"]):
+            options["commands"] = True
+        expected = workspace_protocol.tools(options)
         _require(body["tools"] == [dict(tool, type="function") for tool in expected])
     _require(set(body) == fields)
     for tool in body["tools"]:

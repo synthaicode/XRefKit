@@ -72,6 +72,7 @@ function create(vscode,context,log=()=>{}){
       requireAccess(allowed()&&!signal?.aborted);
       verify();
     }
+    let enableCommands=false;
     const pending=new WeakMap();
     async function ask(signal,reason,show){
       const task=pending.get(signal);
@@ -87,10 +88,16 @@ function create(vscode,context,log=()=>{}){
       check(signal);
       if(window.state?.focused===false)return false;
       const reason=action==='結果を送信'?'利用者の結果送信承認待ち':
+        action==='コマンドを実行'?'利用者のコマンド実行承認待ち':
         action==='編集を適用'?'利用者の編集承認待ち':'利用者のテスト実行承認待ち';
-      const choice=await ask(signal,reason,()=>window.showWarningMessage(message,{modal:true,detail},action));
+      const extra=action==='接続'?['コマンド付きで接続']:[];
+      const choice=await ask(signal,reason,()=>window.showWarningMessage(message,{modal:true,detail},action,...extra));
       if(!allowed()||signal?.aborted||window.state?.focused===false)return false;
       verify();
+      if(action==='接続'&&choice==='コマンド付きで接続'){
+        enableCommands=true;
+        return true;
+      }
       return choice===action;
     }
     async function review(signal,message){
@@ -106,6 +113,18 @@ function create(vscode,context,log=()=>{}){
       async function approve(item){
         if(!allowed()||signal?.aborted||offline)return false;
         verify();
+        if(item.kind==='command'){
+          requireAccess(enableCommands&&path.relative(item.root,root)==='');
+          const text=JSON.stringify({folder:root,executable:item.file,args:item.args},null,2);
+          const warning='通常の利用者権限で実行します。フォルダー外の読み書き、削除、外部通信も可能です。'+
+            '編集差分は自動表示されません。内容を確認できない場合は取り消してください。';
+          const askRun=detail=>confirm(signal,'このコマンドを1回実行しますか？',warning+'\n'+detail,'コマンドを実行');
+          if(text.length<=900)return askRun(text);
+          return preview([text],async uri=>{
+            await window.showTextDocument(await ws.openTextDocument(uri),{preview:true});
+            return await review(signal,'実行ファイルとすべての引数を確認してください。')&&askRun(uri.path);
+          });
+        }
         if(item.kind==='test'){
           const {test_id,executable,args}=item;
           const test=Object.hasOwn(tests,test_id)&&tests[test_id];
@@ -127,7 +146,7 @@ function create(vscode,context,log=()=>{}){
           return confirm(signal,item.path+' を編集しますか？',root+'\n'+detail,'編集を適用');
         });
       }
-      return require('./workspace-session').create({root,tests,isDirty,approve,
+      return require('./workspace-session').create({root,tests,isDirty,approve,enableCommands,
         allowed:()=>allowed()&&!signal?.aborted});
     }
 
@@ -142,7 +161,7 @@ function create(vscode,context,log=()=>{}){
       requireAccess(await confirm(null,'このフォルダーを Azure OpenAI に接続しますか？',
         root+'\n送信先　'+hostname+'\nデプロイ名　'+(deployment??'未設定')+
         '\nプロンプト、画像、次のテスト ID を送信します。\n'+(testIds.join('、')||'なし')+
-        '\n各操作の結果は送信前に個別に確認します。','接続'));
+        '\n各操作の結果は送信前に個別に確認します。\n「コマンド付きで接続」ではこのフォルダーを開始場所に毎回承認して実行します。フォルダー外の変更や外部通信も可能です。','接続'));
     }
     check();
     const sessions=new WeakMap();
@@ -155,8 +174,14 @@ function create(vscode,context,log=()=>{}){
         pending.set(signal,task);
         if(offline)requireAccess(name==='list_workspace_files'&&args.path==='.');
         if(!sessions.has(signal))sessions.set(signal,session(signal));
-        const result=await sessions.get(signal).perform(name,args,signal);
+        const result=await sessions.get(signal).perform(name,args,signal,()=>{
+          recordLocal({status:'unverified'});
+        });
         // Sharing the result is a separate decision from the local effect.
+        if(name==='run_command'){
+          recordLocal(result);
+          status=result.exitCode===null?'実行ファイルが見つからず未起動です。':'コマンドの終了コード '+result.exitCode+'。';
+        }
         if(name==='apply_workspace_edits'||name==='run_workspace_test')recordLocal(result);
         if(name==='apply_workspace_edits')status='編集はローカルに適用済みです。';
         if(name==='run_workspace_test')status='テストはローカルで実行済みです（'+(result.passed?'成功':'失敗')+'）。';
@@ -181,7 +206,7 @@ function create(vscode,context,log=()=>{}){
         throw Error('workspace_operation_refused');
       }finally{pending.delete(signal);}
     }
-    return {workspace:{testIds,perform},check};
+    return {workspace:{testIds,perform,commands:enableCommands},check};
   }
   return {connect,checkProfile};
 }

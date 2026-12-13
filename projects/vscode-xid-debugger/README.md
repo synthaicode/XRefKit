@@ -8,7 +8,7 @@
 
 ## Project #8 v0.7 の独立した Azure OpenAI 経路
 
-[共通 Runtime の設定と試行方法](../../packages/xrefkit-agent-runtime/README.md) に従ってください。本人の環境変数 XREFKIT_AGENT_PROFILE があるときは、通常モードの「Runtimeに接続」でこの経路を選びます。画像は1件につき PNG・JPEG 合計3枚、変換後の合計48 KiB、各辺1024ピクセルまでです。依頼ごとに新たな実行を始めます。この経路には選択した AGENTS.md や過去の会話を追加しません。
+[共通 Runtime の設定と試行方法](../../packages/xrefkit-agent-runtime/README.md) に従ってください。本人の環境変数 XREFKIT_AGENT_PROFILE があるときは、「Runtimeに接続」でこの経路を選びます。通常・比較ともに送信ボタンで依頼と画像をAPIへ渡します。比較ではツールを使いません。GitHubから取得する場合は、作業フォルダを選び「コマンド付きで接続」を押します。実行のたびにアクセス範囲と引数を確認してください。画像は1件につき PNG・JPEG 合計3枚、変換後の合計48 KiB、各辺1024ピクセルまでです。依頼ごとに新たな実行を始めます。この経路には選択した AGENTS.md や過去の会話を追加しません。
 
 ## プロファイル指定がない場合
 

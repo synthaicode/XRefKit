@@ -13,7 +13,7 @@ const unknownReason = new Set([
 ]);
 const toolNames={
   read_workspace_file:'ファイル参照', apply_workspace_edits:'差分適用',
-  run_workspace_test:'テスト', read_public_startup:'起動情報の参照'
+  run_command:'コマンド実行', run_workspace_test:'テスト', read_public_startup:'起動情報の参照'
 };
 const lookupNames={retrieve:'保存済み応答の再取得',cancel:'取消要求の再試行',create:'未送信確認後の再送信'};
 const validRound = round => Number.isInteger(round) && round >= 0 && round < 100;

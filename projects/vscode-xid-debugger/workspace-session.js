@@ -193,7 +193,7 @@ function scan(root, relative, query, guard) {
   return results;
 }
 
-function replaceFile(file, after, mode, recheck) {
+function replaceFile(file, after, mode, recheck, markEffect) {
   const staged = path.join(path.dirname(file), '.' + randomUUID() + '.tmp');
   const fd = fs.openSync(staged, 'wx', mode);
   let renamed = false;
@@ -203,13 +203,14 @@ function replaceFile(file, after, mode, recheck) {
     recheck();
     fs.renameSync(staged, file);
     renamed = true;
+    markEffect();
     check(snapshot(file).sha256 === digest(after));
   } finally {
     if (!renamed) fs.unlinkSync(staged);
   }
 }
 
-function execute(executable, args, cwd, signal, env = {}) {
+function execute(executable, args, cwd, signal, env = {}, markStarted) {
   if (windows) env.SystemRoot = process.env.SystemRoot || 'C:\\Windows';
   if (executable === process.execPath) env.ELECTRON_RUN_AS_NODE = '1';
   return new Promise((resolve, reject) => {
@@ -220,6 +221,7 @@ function execute(executable, args, cwd, signal, env = {}) {
       if (error && (error.killed || !Number.isInteger(error.code) || error.code < 1)) reject(failure());
       else resolve({ exitCode: error ? error.code : 0, stdout });
     });
+    if (markStarted) child.once('spawn', markStarted);
     child.stdin?.end();
   });
 }
@@ -354,14 +356,14 @@ function register(root, tests) {
   return commands;
 }
 
-function session({ root, tests = {}, allowed, isDirty, approve }) {
+function session({ root, tests = {}, enableCommands = false, allowed, isDirty, approve }) {
   check(absolute(root));
   root = workspaceRoot(root);
   const origin = ancestry(root);
   const commands = register(root, tests);
   const reads = new Map();
 
-  async function dispatch(name, args, signal) {
+  async function dispatch(name, args, signal, markEffect) {
     function guard() {
       check(!signal?.aborted && allowed() === true && ancestry(root) === origin);
     }
@@ -407,9 +409,17 @@ function session({ root, tests = {}, allowed, isDirty, approve }) {
             snapshot(resolveEntry(root, relative).file).revision === current.revision);
         }
         recheck();
-        replaceFile(file, after, current.mode, recheck);
+        replaceFile(file, after, current.mode, recheck, markEffect);
         reads.delete(relative);
         return { sha256: digest(after) };
+      }
+      case 'run_command': {
+        check(enableCommands === true);
+        fields(args, ['executable', 'args']);
+        const result = await require('../../packages/xrefkit-agent-runtime/command-runner.cjs')
+          .run({root, request:args, approve, guard, signal, markEffect});
+        guard();
+        return result;
       }
       case 'git_workspace':
         fields(args, ['operation', 'path']);
@@ -423,7 +433,7 @@ function session({ root, tests = {}, allowed, isDirty, approve }) {
         guard();
         const current = testExecutable(root, command.executable);
         check(current.file === command.file && current.identity === command.identity);
-        const { exitCode } = await execute(command.file, command.args, root, signal);
+        const { exitCode } = await execute(command.file, command.args, root, signal, {}, markEffect);
         guard();
         return { passed: exitCode === 0, exitCode };
       }
@@ -432,10 +442,12 @@ function session({ root, tests = {}, allowed, isDirty, approve }) {
     }
   }
 
-  async function perform(name, args, signal) {
+  async function perform(name, args, signal, onUnverified) {
+    let effect = false;
     try {
-      return { status: 'ok', ...await dispatch(name, args, signal) };
+      return { status: 'ok', ...await dispatch(name, args, signal, () => { effect = true; }) };
     } catch {
+      if (effect) onUnverified?.();
       throw failure();
     }
   }

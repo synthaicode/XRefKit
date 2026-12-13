@@ -40,6 +40,14 @@ function chatClient(){
     disconnected:'Runtimeに接続してください。',agents_required:'AGENTS.mdを選択してください。',
     runtime_recovery_unavailable:'通常モードでRuntimeに接続してから取得してください。'};
   const providerReasons={
+    runtime_workspace_command_failed:'コマンドの結果を確認できません。再実行前に実行中の処理と作業フォルダーを確認してください。',
+    runtime_workspace_git_failed:'ローカルGit参照に失敗しました。選択フォルダーの対象パスと履歴を確認してください。GitHubの検索とは別の操作です。',
+    runtime_workspace_read_failed:'ファイル読取に失敗しました。再実行前に対象パスとファイルの状態を確認してください。',
+    runtime_workspace_list_failed:'一覧を取得できませんでした。選択したフォルダーと対象パスを確認してください。',
+    runtime_workspace_search_failed:'検索を完了できませんでした。検索語と対象フォルダーを確認してください。',
+    runtime_workspace_edit_failed:'編集の処理が中断しました。再実行前にファイルの内容と差分を確認してください。',
+    runtime_workspace_test_failed:'登録テストの処理が中断しました。再実行前にテストの状態と出力を確認してください。',
+    runtime_agent_failed:'Runtimeとの処理が中断しました。実行ツリーで最後の処理を確認し、再実行前に操作結果を確認してください。',
     runtime_agent_config_invalid:'接続設定が変わったか読み込めません。APIには未送信です。Runtimeに再接続してから再送してください。',
     runtime_provider_rate_limited:'APIのレート制限に達しました。',
     runtime_provider_slow_down:'APIから送信頻度を下げるよう通知されました。',
@@ -268,7 +276,13 @@ function chatClient(){
     return [
       ['Skill',skill??(status==='running'?'選択を確認中':'選択記録なし')],
       ['API受理済みのXID',xids?xids.join('、')||'なし':'受理記録なし'],
-      ...(local.length?local.map(op=>op.name==='apply_workspace_edits'
+      ...(local.length?local.map(op=>op.name==='run_command'
+        ?['コマンド '+op.executable,op.unverified?'停止・結果未確認。再実行前に状態を確認してください。':op.exitCode===null?'未起動。実行ファイルとPATHを確認してください。':'終了コード '+op.exitCode]
+        :op.unverified
+        ?(op.name==='apply_workspace_edits'
+          ?['ファイル置換済み・結果未確認',op.path+'（再編集前に内容を確認してください）']
+          :['テスト起動済み・結果未確認',op.testId+'（再実行前に状態を確認してください）'])
+        :op.name==='apply_workspace_edits'
         ?['ローカルで変更済み',op.path+'（版 '+op.sha256.slice(0,12)+'）']
         :['登録テスト '+op.testId,(op.exitCode===0?'成功':'失敗')+'（終了コード '+op.exitCode+'、対象版は未確認）'])
         :[['変更ファイル',[...edits.keys()].join('、')||'変更記録なし']]),
