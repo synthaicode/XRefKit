@@ -107,8 +107,14 @@ def isolated(tmp_path, monkeypatch, caplog, capsys):
     for attr in ("connect", "connect_ex", "sendto", "sendmsg"):
         if hasattr(socket.socket, attr):
             monkeypatch.setattr(socket.socket, attr, forbidden)
-    for obj, attr in [(os, "system"), (subprocess, "Popen")]:
-        monkeypatch.setattr(obj, attr, forbidden)
+    def guarded_popen(args=None, *extra, **kwargs):
+        if args in (["git", "rev-parse", "--is-shallow-repository"],
+                    ["git", "rev-list", "--max-parents=0", "HEAD"]):
+            raise FileNotFoundError("git")
+        forbidden()
+
+    monkeypatch.setattr(os, "system", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", guarded_popen)
     monkeypatch.syspath_prepend(str(RUNTIME))
     global agent, providers, XRefCatalog
     import agent
@@ -539,7 +545,7 @@ def test_shared_last_reservation(profile, query, failure):
 # The offline CLI is the only allowed child. Its startup hook runs before agent.py.
 POPEN = subprocess.Popen
 CHILD_GUARD = """
-import os, runpy, sys
+import os, runpy, subprocess, sys
 active = False
 def guard(event, args):
     global active
@@ -554,6 +560,12 @@ sys.addaudithook(guard)
 sys.audit('p26.guard')
 if not active:
     os._exit(97)
+def guarded_popen(args=None, *extra, **kwargs):
+    if args in (["git", "rev-parse", "--is-shallow-repository"],
+                ["git", "rev-list", "--max-parents=0", "HEAD"]):
+        raise FileNotFoundError("git")
+    os._exit(97)
+subprocess.Popen = guarded_popen
 del sys.argv[0]
 sys.path[0] = os.path.dirname(sys.argv[0])
 runpy.run_path(sys.argv[0], run_name='__main__')
