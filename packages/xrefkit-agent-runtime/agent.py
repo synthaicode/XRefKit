@@ -1,4 +1,4 @@
-"""P26 read-only Responses runtime. Catalog reads never execute a Skill."""
+"""Responses runtime with read-only catalog access and optional host workspace calls."""
 
 import argparse
 import base64
@@ -20,6 +20,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import providers
+import workspace_protocol
 from xrefkit.mcp.catalog import XRefCatalog
 
 
@@ -208,19 +209,25 @@ def response_fields(raw):
 
 def fixture(profile, body):
     step = sum(item.get("type") == "function_call_output" for item in body["input"])
-    if step < len(READS):
-        name, key, value = READS[step]
+    workspace = any(tool["name"] == workspace_protocol.LIST for tool in body["tools"])
+    reads = ((workspace_protocol.LIST, "path", "."),) if workspace else READS
+    if step < len(reads):
+        name, key, value = reads[step]
         item = dict(type="function_call", id=f"fc_{step}", call_id=f"call_{step}",
                     name=name, arguments=encode({key: value}), status="completed")
     else:
+        if workspace:
+            count = len(json.loads(body["input"][-1]["output"])["entries"])
+            text = f"[fixture] Workspace entries: {count}."
+        else:
+            text = f"[fixture] Simulated reads of {SKILL} and {XID}."
         item = dict(type="message", id="msg_fixture", role="assistant", status="completed",
-                    content=[dict(type="output_text", annotations=[],
-                                  text=f"[fixture] Simulated reads of {SKILL} and {XID}.")])
+                    content=[dict(type="output_text", annotations=[], text=text)])
     return dict(id=f"resp_fixture_{step}", status="completed", error=None, output=[item],
                 usage=dict(input_tokens=0, output_tokens=0, total_tokens=0))
 
 
-def run(profile, request, *, transport, emit):
+def run(profile, request, *, transport, emit, workspace=None):
     offline = transport is fixture
     rid = identifier(request.get("requestId")) if isinstance(request, dict) else None
     base = dict(requestId=rid, actor="runtime", provider=PROVIDER, fixture=offline)
@@ -258,6 +265,8 @@ def run(profile, request, *, transport, emit):
         require(rid and request["model"] == PROVIDER and isinstance(request["prompt"], str)
                 and request["prompt"].strip(), reason)
         images = request["images"]
+        selected = callable(workspace) and "workspace" in request
+        tools = workspace_protocol.tools(request["workspace"]) if selected else TOOLS
         progress("catalog_load", role="user", promptSha256=digest(request["prompt"]),
                  imageSha256=image_hashes(images))
         reason = "catalog_unavailable"
@@ -267,7 +276,7 @@ def run(profile, request, *, transport, emit):
         seen = set()
         for step in range(1, rounds + 1):
             reason = "invalid_provider_request"
-            _, body = providers.build_request(profile, messages, TOOLS)
+            _, body = providers.build_request(profile, messages, tools)
             if not offline:
                 reason = "reservation_unavailable"
                 bound = reserve(profile, body, rid, step)
@@ -278,25 +287,38 @@ def run(profile, request, *, transport, emit):
             raw = transport(profile, body)
             reason = "invalid_provider_response"
             progress("response", step=step, role="assistant", **response_fields(raw))
-            parsed = providers.parse_response(PROVIDER, raw)
+            parsed = providers.parse_response(PROVIDER, raw, workspace=selected)
             calls, text = parsed["calls"], parsed["text"]
             if not calls:
-                require(len(seen) == len(READS) and text.strip(), "incomplete_reads")
+                complete = bool(seen) if selected else len(seen) == len(READS)
+                require(complete and text.strip(), "incomplete_reads")
                 terminal = dict(base, type="result", status="completed", timestamp=timestamp())
                 record(dict(terminal, sha256=digest(text)))
                 return dict(terminal, text=text)
 
-            require(len(calls) == 1 and len(seen) < len(READS), "unexpected_calls")
-            name, key, value = READS[len(seen)]
+            # Reject entire batches before any host operation can take effect.
+            require(len(calls) == 1 and (selected or len(seen) < len(READS)), "unexpected_calls")
             call = calls[0]
             cid = identifier(call["id"])
-            require(cid and cid not in seen and call["name"] == name
-                    and call["arguments"] == {key: value}, "unauthorized_call")
+            require(cid and cid not in seen, "unauthorized_call")
+            name, args = call["name"], call["arguments"]
+            if selected:
+                reason = "unauthorized_call"
+                workspace_protocol.validate_arguments(name, args, tools)
+                progress(name, role="tool", step=step)
+                try:
+                    result = workspace(name, args.copy(), cid)
+                    output = workspace_protocol.output(name, result)
+                except Exception:
+                    raise Hold("workspace_failed") from None
+            else:
+                expected, key, value = READS[len(seen)]
+                require(name == expected and args == {key: value}, "unauthorized_call")
+                reason = "lookup_failed"
+                output, content = lookup(catalog, name)
+                progress(name, role="tool", callId=cid, source=value, sha256=digest(content),
+                         outputSha256=digest(output), definitionXid=DEFINITION)
             seen.add(cid)
-            reason = "lookup_failed"
-            output, content = lookup(catalog, name)
-            progress(name, role="tool", callId=cid, source=value, sha256=digest(content),
-                     outputSha256=digest(output), definitionXid=DEFINITION)
             messages.extend([dict(role="assistant", text=text, calls=calls),
                              dict(role="tool", id=cid, output=output)])
         reason = "round_limit"
@@ -320,6 +342,7 @@ def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--workspace", action="store_true")
     args = parser.parse_args()
     if args.offline:
         os.environ.pop("AZURE_OPENAI_API_KEY", None)
@@ -338,7 +361,11 @@ def main():
                   requestId=identifier(request.get("requestId")) if isinstance(request, dict) else None,
                   fixture=args.offline))
         return
-    emit(run(profile, request, transport=fixture if args.offline else providers.send, emit=emit))
+    workspace = None
+    if args.workspace and isinstance(request, dict) and "workspace" in request:
+        workspace = workspace_protocol.stdio(request.get("requestId"), emit, sys.stdin.buffer)
+    emit(run(profile, request, transport=fixture if args.offline else providers.send,
+             emit=emit, workspace=workspace))
 
 
 if __name__ == "__main__":

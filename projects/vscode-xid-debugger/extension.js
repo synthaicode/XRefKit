@@ -3,15 +3,16 @@ const vscode=require('vscode');
 const path=require('node:path');
 const {html}=require('./chat-view');
 const {Controller}=require('./controller');
-function agentConfig(profile){
+function agentConfig(profile,host){
   const python=process.env.XREFKIT_AGENT_PYTHON;
   const offline=process.env.XREFKIT_AGENT_OFFLINE==='1';
   try{
     if(![profile,python].every(file=>typeof file==='string'&&path.isAbsolute(file)&&
        (process.platform!=='win32'||/^[a-z]:[\\/]/i.test(file))))throw Error();
-    const {provider}=JSON.parse(require('node:fs').readFileSync(profile,'utf8'));
+    host?.checkProfile(profile);
+    const {provider,workspaceTests={}}=JSON.parse(require('node:fs').readFileSync(profile,'utf8'));
     if(provider!=='azure-openai')throw Error();
-    return {python,profile,provider,offline};
+    return {config:{python,profile,provider,offline},workspaceTests};
   }catch{throw Error('runtime_agent_config_invalid');}
 }
 
@@ -57,15 +58,41 @@ function activate(context){
       }catch(e){if(panel)panel.webview.postMessage({type:'error',code:e.message});}
     });
   }
+  let workspaceHost,workspaceActive=false,connection=0;
   const commands={
     'xrefkitDebugger.open':open,
     'xrefkitDebugger.connectRuntime':async()=>{
+      const attempt=++connection;
+      const optIn=process.env.XREFKIT_AGENT_WORKSPACE==='1';
       try{
+        if(optIn||workspaceActive){
+          workspaceActive=optIn;
+          // Revoke the old route before any cancellable UI or configuration check.
+          controller.interrupt();
+          controller.connectionGeneration++;
+          controller.adapter?.dispose?.();
+          controller.adapter=null;
+          Object.assign(controller.state,{models:[],status:'disconnected',responseRecovery:false,workspaceTools:false});
+          controller.changed();
+        }
         if(!allowed())throw Error('trusted_local_host_required');
         if(controller.snapshot().mode==='comparison')throw Error('comparison_effect_denied');
         const profile=process.env.XREFKIT_AGENT_PROFILE;
-        if(profile!==undefined){
-          const config=agentConfig(profile);
+        if(optIn){
+          workspaceHost??=require('./workspace-host').create(vscode,context);
+          const {config,workspaceTests}=agentConfig(profile,workspaceHost);
+          const current=()=>attempt===connection&&allowed()&&controller.state.mode!=='comparison'&&
+            process.env.XREFKIT_AGENT_WORKSPACE==='1'&&!controller.disposed;
+          const {workspace,check}=await workspaceHost.connect(config,workspaceTests,current,isDirty);
+          check();
+          const adapter=require('./foundry-adapter').create(config,workspace);
+          await controller.connect({...adapter,run(...args){
+            check();
+            try{workspaceHost.checkProfile(profile);}catch{throw Error('runtime_agent_config_invalid');}
+            return adapter.run(...args);
+          }});
+        }else if(profile!==undefined){
+          const {config}=agentConfig(profile);
           await controller.connect(require('./foundry-adapter').create(config));
         }else{
           const bridge=require('./runtime-adapter');

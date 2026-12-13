@@ -1,4 +1,4 @@
-"""Stateless Azure OpenAI Responses adapter for the read-only catalog agent."""
+"""Stateless Azure OpenAI Responses adapter for catalog and workspace requests."""
 
 import base64
 import http.client
@@ -7,6 +7,8 @@ import os
 import re
 from contextlib import closing
 from functools import wraps
+
+import workspace_protocol
 
 
 _ENDPOINT = re.compile(
@@ -102,9 +104,16 @@ def _validate_body(body, deployment):
     _require(body["max_output_tokens"] == 2048)
     names = set()
     _require(isinstance(body["tools"], list))
+    allowed = _TOOLS
+    if any(tool["name"] in workspace_protocol.NAMES for tool in body["tools"]):
+        allowed = workspace_protocol.NAMES
+        ids = next((tool["parameters"]["properties"]["test_id"]["enum"]
+                    for tool in body["tools"] if tool["name"] == workspace_protocol.TEST), [])
+        expected = workspace_protocol.tools({"testIds": ids})
+        _require(body["tools"] == [dict(tool, type="function") for tool in expected])
     for tool in body["tools"]:
         _require(set(tool) == {"type", "name", "description", "parameters"})
-        _require(tool["type"] == "function" and tool["name"] in _TOOLS - names)
+        _require(tool["type"] == "function" and tool["name"] in allowed - names)
         _require(_nonempty(tool["description"]) and tool["parameters"]["type"] == "object")
         names.add(tool["name"])
 
@@ -171,8 +180,9 @@ def _completed(obj):
 
 
 @_scrub
-def parse_response(provider, raw):
+def parse_response(provider, raw, *, workspace=False):
     _require(provider == "azure-openai")
+    allowed = workspace_protocol.NAMES if workspace else _TOOLS
     _completed(raw)
     _require(isinstance(raw["output"], list))
     texts, calls, seen = [], [], set()
@@ -194,7 +204,7 @@ def parse_response(provider, raw):
                 texts.append(part["text"])
         elif kind == "function_call":
             cid = item["call_id"]
-            _require(_nonempty(cid) and cid not in seen and item["name"] in _TOOLS)
+            _require(_nonempty(cid) and cid not in seen and item["name"] in allowed)
             seen.add(cid)
             calls.append({"id": cid, "name": item["name"],
                           "arguments": _decode_object(item["arguments"])})

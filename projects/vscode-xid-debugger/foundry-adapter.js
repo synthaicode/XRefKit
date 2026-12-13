@@ -19,12 +19,73 @@ function environment(offline){
   return env;
 }
 
-function create({python,profile,provider,offline}){
+const identifier=value=>typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+const fields=(obj,...keys)=>obj!==null&&typeof obj==='object'&&!Array.isArray(obj)&&
+  Object.keys(obj).length===keys.length&&keys.every(key=>Object.hasOwn(obj,key));
+const hash=value=>typeof value==='string'&&/^[a-f0-9]{64}$/i.test(value);
+const relative=value=>typeof value==='string'&&value.length<=4096&&
+  value.split('/').every(part=>part&&part.trim()===part&&!/^[.]|[.]$|[\\:\x00-\x1f]/.test(part));
+
+function validCall(name,a,testIds){
+  switch(name){
+    case 'list_workspace_files':
+      return fields(a,'path')&&(a.path==='.'||relative(a.path));
+    case 'read_workspace_file':
+      return fields(a,'path','start_line','end_line')&&relative(a.path)&&
+        Number.isSafeInteger(a.start_line)&&Number.isSafeInteger(a.end_line)&&
+        a.start_line>=1&&a.end_line>=a.start_line;
+    case 'search_workspace':
+      return fields(a,'query')&&typeof a.query==='string'&&a.query.length>0&&!a.query.includes('\0');
+    case 'git_workspace':
+      return fields(a,'operation','path')&&['status','diff','log'].includes(a.operation)&&
+        (relative(a.path)||(a.operation!=='diff'&&a.path==='.'));
+    case 'apply_workspace_edits':
+      return fields(a,'path','sha256','find','replace')&&relative(a.path)&&hash(a.sha256)&&
+        typeof a.find==='string'&&a.find.length>0&&typeof a.replace==='string'&&
+        !a.find.includes('\0')&&!a.replace.includes('\0');
+    case 'run_workspace_test':
+      return fields(a,'test_id')&&testIds.includes(a.test_id);
+    default:return false;
+  }
+}
+
+function validResult(name,r){
+  if(r?.status!=='ok')return false;
+  switch(name){
+    case 'list_workspace_files':
+      return fields(r,'status','entries')&&Array.isArray(r.entries)&&r.entries.every(relative);
+    case 'read_workspace_file':
+      return fields(r,'status','text','sha256')&&typeof r.text==='string'&&hash(r.sha256);
+    case 'search_workspace':
+      return fields(r,'status','matches')&&Array.isArray(r.matches)&&r.matches.every(m=>
+        fields(m,'path','line','text')&&relative(m.path)&&Number.isSafeInteger(m.line)&&
+        m.line>0&&typeof m.text==='string');
+    case 'git_workspace':
+      return fields(r,'status','text')&&typeof r.text==='string';
+    case 'apply_workspace_edits':
+      return fields(r,'status','sha256')&&hash(r.sha256);
+    case 'run_workspace_test':
+      return fields(r,'status','passed','exitCode')&&Number.isSafeInteger(r.exitCode)&&
+        r.passed===(r.exitCode===0);
+    default:return false;
+  }
+}
+
+function create({python,profile,provider,offline},workspace){
   if(provider!==model||typeof offline!=='boolean'||
      ![python,profile].every(file=>typeof file==='string'&&path.isAbsolute(file)))
     throw Error('runtime_agent_config_invalid');
   const args=['-I','-B','-u','-X','utf8',agent,'--config',profile];
   if(offline)args.push('--offline');
+  let testIds;
+  if(workspace!==undefined){
+    if(typeof workspace?.perform!=='function'||!Array.isArray(workspace.testIds))
+      throw Error('runtime_agent_config_invalid');
+    testIds=[...workspace.testIds];
+    if(!testIds.every(identifier)||new Set(testIds).size!==testIds.length)
+      throw Error('runtime_agent_config_invalid');
+    args.push('--workspace');
+  }
   return {
     hello:()=>({version:1,imageInput,capabilities:[
       'raw-input','cancel','capture','selected-context','host-gated-public-read'
@@ -37,17 +98,21 @@ function create({python,profile,provider,offline}){
          typeof input[0].text!=='string'||!input[0].text.trim())throw Error('runtime_invalid_request');
       const {images}=readImages(request.images,imageInput,mode,model);
       const payload={requestId,model,prompt:input[0].text,images};
+      if(workspace){
+        if(!identifier(requestId))throw Error('runtime_invalid_request');
+        payload.workspace={testIds};
+      }
       // This digest acknowledges the Controller request, before any provider activity.
       const sha256=createHash('sha256').update(JSON.stringify(request)).digest('hex');
       if(signal.aborted)throw Error('runtime_agent_refused');
       if(emit({type:'sent',requestId,sha256})===false||signal.aborted)
         throw Error('runtime_agent_refused');
-      return exchange(python,args,offline,payload,signal,trace);
+      return exchange(python,args,offline,payload,signal,trace,workspace);
     }
   };
 }
 
-function exchange(python,args,offline,payload,signal,trace){
+function exchange(python,args,offline,payload,signal,trace,workspace){
   const {requestId,images}=payload;
   const env=environment(offline);
   const key=process.env.AZURE_OPENAI_API_KEY;
@@ -58,6 +123,8 @@ function exchange(python,args,offline,payload,signal,trace){
   return new Promise((resolve,reject)=>{
     let child,terminal,span;
     let closed=false,settled=false,buffer='',sequence=0;
+    const calls=new Set(),effects=new Set();
+    let pending=false,testFailed=false,exited=false;
 
     function fail(){
       if(settled)return;
@@ -65,6 +132,12 @@ function exchange(python,args,offline,payload,signal,trace){
       signal.removeEventListener('abort',fail);
       if(child&&!closed){
         try{child.kill();}catch{ /* Local termination could not be confirmed. */ }
+      }
+      if(workspace&&terminal?.type!=='held'){
+        try{
+          observe({type:'held',actor:'workspace',reason:signal.aborted?'cancelled':
+            testFailed?'test_failed':pending?'operation_failed':'exchange_failed'});
+        }catch{ /* A rejected trace must not prevent cancellation. */ }
       }
       reject(Error(terminal?.type==='held'?'runtime_agent_held':'runtime_agent_failed'));
     }
@@ -89,30 +162,69 @@ function exchange(python,args,offline,payload,signal,trace){
       if(trace(span)===false)throw Error();
     }
 
+    function dispatch(event){
+      const {callId,name,arguments:a}=event;
+      if(!workspace||closed||exited||signal.aborted||testFailed||
+         !fields(event,'type','requestId','callId','name','arguments')||
+         !identifier(callId)||calls.has(callId)||!validCall(name,a,payload.workspace.testIds)||
+         (offline&&(calls.size||name!=='list_workspace_files'||a.path!=='.')))throw Error();
+      // A replay may have a fresh call ID or reordered argument keys.
+      if(name==='apply_workspace_edits'||name==='run_workspace_test'){
+        const effect=JSON.stringify([name,a.path,a.sha256?.toLowerCase(),a.find,a.replace,a.test_id]);
+        if(effects.has(effect))throw Error();
+        effects.add(effect);
+      }
+      calls.add(callId);
+      pending=true;
+      observe({type:'progress',actor:'workspace',stage:name,timestamp:new Date().toISOString()});
+      // Check the rest of this batch before starting any local work.
+      Promise.resolve().then(async()=>{
+        if(settled||closed||signal.aborted)return;
+        const result=await workspace.perform(name,a,signal);
+        if(settled||closed||signal.aborted)return;
+        if(!validResult(name,result))throw Error();
+        const reply=JSON.stringify({type:'workspace_result',requestId,callId,result})+'\n';
+        if(Buffer.byteLength(reply)>1024*1024||sensitive(reply))throw Error();
+        testFailed=name==='run_workspace_test'&&!result.passed;
+        pending=false;
+        child.stdin.write(reply,'utf8');
+      }).catch(fail);
+    }
+
     function accept(line){
+      if(workspace&&(pending||Buffer.byteLength(line)>1024*1024))throw Error();
       const event=JSON.parse(line);
       if(terminal||event.requestId!==requestId)throw Error();
+      if(event.type==='workspace_call')return dispatch(event);
       if(event.type==='progress')return observe(event);
       if(event.type==='held'){
-        observe(event);
+        observe(workspace?{type:'held',actor:'workspace',reason:testFailed?'test_failed':'runtime_held'}:event);
         terminal={type:'held'};
+        if(workspace)child.stdin.end();
         return;
       }
+      if(workspace&&(!calls.size||testFailed))throw Error();
       if(event.type!=='result'||typeof event.text!=='string'||!event.text.trim()||
          event.text.length>100000||sensitive(event.text)||
          (offline?event.fixture!==true:event.fixture!==undefined&&event.fixture!==false))throw Error();
       const text=offline&&!/^\[fixture\]/i.test(event.text)?'[fixture] '+event.text:event.text;
       terminal={type:'result',text};
+      if(workspace)child.stdin.end();
     }
 
     try{
       child=spawn(python,args,{cwd:path.dirname(agent),env,shell:false,windowsHide:true,stdio:'pipe'});
       child.on('error',fail);
+      if(workspace)child.once('exit',()=>{
+        exited=true;
+        if(pending)fail();
+      });
       for(const stream of [child.stdin,child.stdout,child.stderr])stream.on('error',fail);
       child.stderr.resume();
       signal.addEventListener('abort',fail,{once:true});
       child.stdout.on('data',chunk=>{
         if(settled)return;
+        if(pending)return fail();
         try{
           buffer+=decoder.decode(chunk,{stream:true});
           let end;
@@ -120,7 +232,7 @@ function exchange(python,args,offline,payload,signal,trace){
             accept(buffer.slice(0,end));
             buffer=buffer.slice(end+1);
           }
-          if(buffer.length>1024*1024)fail();
+          if((pending&&buffer)||buffer.length>1024*1024)fail();
         }catch{fail();}
       });
       // Wait for stdio closure to rule out duplicate terminals and nonzero exits.
@@ -137,7 +249,9 @@ function exchange(python,args,offline,payload,signal,trace){
           resolve({requestId,mode:'normal',text:terminal.text});
         }catch{fail();}
       });
-      child.stdin.end(JSON.stringify(payload)+'\n','utf8');
+      const initial=JSON.stringify(payload)+'\n';
+      if(workspace)child.stdin.write(initial,'utf8');
+      else child.stdin.end(initial,'utf8');
     }catch{fail();}
   });
 }
