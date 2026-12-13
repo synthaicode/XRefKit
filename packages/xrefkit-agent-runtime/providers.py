@@ -99,18 +99,21 @@ def _items(messages):
 
 
 def _validate_body(body, deployment):
-    _require(set(body) == {"model", "store", "max_output_tokens", "tools", "input"})
+    fields = {"model", "store", "max_output_tokens", "tools", "input"}
     _require(body["model"] == deployment and body["store"] is False)
     _require(body["max_output_tokens"] == 2048)
     names = set()
     _require(isinstance(body["tools"], list))
     allowed = _TOOLS
     if any(tool["name"] in workspace_protocol.NAMES for tool in body["tools"]):
+        fields.add("parallel_tool_calls")
+        _require(body.get("parallel_tool_calls") is False)
         allowed = workspace_protocol.NAMES
         ids = next((tool["parameters"]["properties"]["test_id"]["enum"]
                     for tool in body["tools"] if tool["name"] == workspace_protocol.TEST), [])
         expected = workspace_protocol.tools({"testIds": ids})
         _require(body["tools"] == [dict(tool, type="function") for tool in expected])
+    _require(set(body) == fields)
     for tool in body["tools"]:
         _require(set(tool) == {"type", "name", "description", "parameters"})
         _require(tool["type"] == "function" and tool["name"] in allowed - names)
@@ -162,6 +165,8 @@ def build_request(profile, messages, tools):
                    "description": tool["description"], "parameters": tool["parameters"]}
                   for tool in tools],
     }
+    if any(tool["name"] in workspace_protocol.NAMES for tool in body["tools"]):
+        body["parallel_tool_calls"] = False
     _validate_body(body, profile["deployment"])
     return "https://" + host + _PATH, body
 
