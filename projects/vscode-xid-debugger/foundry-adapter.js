@@ -1,6 +1,7 @@
 'use strict';
 
 const path=require('node:path');
+const {readFileSync}=require('node:fs');
 const {spawn}=require('node:child_process');
 const {createHash}=require('node:crypto');
 const {readImages}=require('./clipboard-images');
@@ -71,7 +72,7 @@ function validResult(name,r){
   }
 }
 
-function create({python,profile,provider,offline},workspace){
+function create({python,profile,profileSha256,provider,offline},workspace){
   if(provider!==model||typeof offline!=='boolean'||
      ![python,profile].every(file=>typeof file==='string'&&path.isAbsolute(file)))
     throw Error('runtime_agent_config_invalid');
@@ -85,6 +86,10 @@ function create({python,profile,provider,offline},workspace){
     if(!testIds.every(identifier)||new Set(testIds).size!==testIds.length)
       throw Error('runtime_agent_config_invalid');
     args.push('--workspace');
+    if(profileSha256!==undefined){
+      if(!hash(profileSha256))throw Error('runtime_agent_config_invalid');
+      args.push('--profile-sha256',profileSha256.toLowerCase());
+    }
   }
   return {
     hello:()=>({version:1,imageInput,capabilities:[
@@ -100,6 +105,12 @@ function create({python,profile,provider,offline},workspace){
       const payload={requestId,model,prompt:input[0].text,images};
       if(workspace){
         if(!identifier(requestId))throw Error('runtime_invalid_request');
+        if(profileSha256!==undefined){
+          let digest;
+          try{digest=createHash('sha256').update(readFileSync(profile)).digest('hex');}
+          catch{throw Error('runtime_agent_config_invalid');}
+          if(digest!==profileSha256.toLowerCase())throw Error('runtime_agent_config_invalid');
+        }
         payload.workspace={testIds};
       }
       // This digest acknowledges the Controller request, before any provider activity.
@@ -121,6 +132,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace){
   const token=value=>typeof value==='string'&&/^[a-zA-Z][a-zA-Z0-9_.-]{0,95}$/.test(value)&&!sensitive(value);
   const decoder=new TextDecoder('utf-8',{fatal:true});
   return new Promise((resolve,reject)=>{
+    const lifecycle=new AbortController();
     let child,terminal,span;
     let closed=false,settled=false,buffer='',sequence=0;
     const calls=new Set(),effects=new Set();
@@ -130,6 +142,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace){
       if(settled)return;
       settled=true;
       signal.removeEventListener('abort',fail);
+      lifecycle.abort();
       if(child&&!closed){
         try{child.kill();}catch{ /* Local termination could not be confirmed. */ }
       }
@@ -180,12 +193,13 @@ function exchange(python,args,offline,payload,signal,trace,workspace){
       // Check the rest of this batch before starting any local work.
       Promise.resolve().then(async()=>{
         if(settled||closed||signal.aborted)return;
-        const result=await workspace.perform(name,a,signal);
+        const result=await workspace.perform(name,a,lifecycle.signal);
         if(settled||closed||signal.aborted)return;
         if(!validResult(name,result))throw Error();
         const reply=JSON.stringify({type:'workspace_result',requestId,callId,result})+'\n';
         if(Buffer.byteLength(reply)>1024*1024||sensitive(reply))throw Error();
         testFailed=name==='run_workspace_test'&&!result.passed;
+        if(settled)return;
         pending=false;
         child.stdin.write(reply,'utf8');
       }).catch(fail);
@@ -215,10 +229,15 @@ function exchange(python,args,offline,payload,signal,trace,workspace){
     try{
       child=spawn(python,args,{cwd:path.dirname(agent),env,shell:false,windowsHide:true,stdio:'pipe'});
       child.on('error',fail);
-      if(workspace)child.once('exit',()=>{
-        exited=true;
-        if(pending)fail();
-      });
+      if(workspace){
+        const stopCalls=()=>{
+          exited=true;
+          if(pending)fail();
+        };
+        child.once('exit',stopCalls);
+        child.stdout.once('end',stopCalls);
+        child.stdout.once('close',stopCalls);
+      }
       for(const stream of [child.stdin,child.stdout,child.stderr])stream.on('error',fail);
       child.stderr.resume();
       signal.addEventListener('abort',fail,{once:true});
@@ -239,6 +258,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace){
       child.once('close',(code,exitSignal)=>{
         closed=true;
         if(settled)return;
+        if(pending)return fail();
         try{
           buffer+=decoder.decode();
           if(buffer)accept(buffer);
@@ -249,6 +269,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace){
           resolve({requestId,mode:'normal',text:terminal.text});
         }catch{fail();}
       });
+      if(signal.aborted||settled)return fail();
       const initial=JSON.stringify(payload)+'\n';
       if(workspace)child.stdin.write(initial,'utf8');
       else child.stdin.end(initial,'utf8');

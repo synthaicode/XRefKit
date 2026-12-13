@@ -343,6 +343,7 @@ def main():
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--workspace", action="store_true")
+    parser.add_argument("--profile-sha256")
     args = parser.parse_args()
     if args.offline:
         os.environ.pop("AZURE_OPENAI_API_KEY", None)
@@ -355,7 +356,12 @@ def main():
     try:
         request = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
         require(args.config.is_absolute(), "invalid_config")
-        profile = json.loads(args.config.read_text(encoding="utf-8"))
+        if args.workspace and args.profile_sha256 is not None:
+            profile_bytes = args.config.read_bytes()
+            require(hashlib.sha256(profile_bytes).hexdigest() == args.profile_sha256, "invalid_config")
+            profile = json.loads(profile_bytes.decode("utf-8"))
+        else:
+            profile = json.loads(args.config.read_text(encoding="utf-8"))
     except Exception:
         emit(dict(type="held", actor="runtime", reason="invalid_input", timestamp=timestamp(),
                   requestId=identifier(request.get("requestId")) if isinstance(request, dict) else None,

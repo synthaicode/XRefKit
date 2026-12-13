@@ -10,9 +10,12 @@ function agentConfig(profile,host){
     if(![profile,python].every(file=>typeof file==='string'&&path.isAbsolute(file)&&
        (process.platform!=='win32'||/^[a-z]:[\\/]/i.test(file))))throw Error();
     host?.checkProfile(profile);
-    const {provider,workspaceTests={}}=JSON.parse(require('node:fs').readFileSync(profile,'utf8'));
+    const bytes=require('node:fs').readFileSync(profile);
+    const {provider,workspaceTests={}}=JSON.parse(bytes.toString('utf8'));
     if(provider!=='azure-openai')throw Error();
-    return {config:{python,profile,provider,offline},workspaceTests};
+    const config={python,profile,provider,offline};
+    if(host)config.profileSha256=require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+    return {config,workspaceTests};
   }catch{throw Error('runtime_agent_config_invalid');}
 }
 
@@ -79,18 +82,19 @@ function activate(context){
         if(controller.snapshot().mode==='comparison')throw Error('comparison_effect_denied');
         const profile=process.env.XREFKIT_AGENT_PROFILE;
         if(optIn){
-          workspaceHost??=require('./workspace-host').create(vscode,context);
+          workspaceHost??=require('./workspace-host').create(vscode,context,controller.log);
           const {config,workspaceTests}=agentConfig(profile,workspaceHost);
           const current=()=>attempt===connection&&allowed()&&controller.state.mode!=='comparison'&&
             process.env.XREFKIT_AGENT_WORKSPACE==='1'&&!controller.disposed;
           const {workspace,check}=await workspaceHost.connect(config,workspaceTests,current,isDirty);
           check();
           const adapter=require('./foundry-adapter').create(config,workspace);
-          await controller.connect({...adapter,run(...args){
-            check();
-            try{workspaceHost.checkProfile(profile);}catch{throw Error('runtime_agent_config_invalid');}
-            return adapter.run(...args);
-          }});
+          const run=adapter.run.bind(adapter);
+          adapter.run=async(request,options)=>{
+            check(options.signal);
+            return run(request,options);
+          };
+          await controller.connect(adapter);
         }else if(profile!==undefined){
           const {config}=agentConfig(profile);
           await controller.connect(require('./foundry-adapter').create(config));

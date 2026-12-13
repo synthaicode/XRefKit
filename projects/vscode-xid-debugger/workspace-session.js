@@ -31,6 +31,26 @@ function decode(bytes) {
   return text;
 }
 
+function workspaceRoot(root) {
+  root = path.resolve(root);
+  if (!windows) return root;
+  // TEMP can contain 8.3 names. Check each original prefix before resolving it.
+  let current = path.parse(root).root;
+  for (const part of root.slice(current.length).split(path.sep).filter(Boolean)) {
+    const original = path.join(current, part);
+    const stat = fs.lstatSync(original, { bigint: true });
+    check(stat.isDirectory() && !stat.isSymbolicLink());
+    const resolved = fs.realpathSync.native(original);
+    if (canonical(original) !== canonical(resolved)) {
+      check(/~\d+(\.[^.]{1,3})?$/.test(part) && canonical(path.dirname(resolved)) === canonical(current));
+      const actual = fs.lstatSync(resolved, { bigint: true });
+      check(stat.ino === actual.ino && stat.dev === actual.dev);
+    }
+    current = resolved;
+  }
+  return current;
+}
+
 function ancestry(file, directory = true) {
   const ids = [];
   for (let current = file; ; current = path.dirname(current)) {
@@ -81,7 +101,18 @@ function optionalText(file) {
 // Conservative exclusion: an exception never grants access to a previously denied path.
 function ignoreRules(directory, root) {
   let source = optionalText(path.join(directory, '.gitignore'));
-  if (directory === root) source += '\n' + optionalText(path.join(root, '.git/info/exclude'));
+  if (directory === root) {
+    const git = path.join(root, '.git');
+    const stat = fs.lstatSync(git, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) {
+      ancestry(git);
+      const info = path.join(git, 'info');
+      if (fs.lstatSync(info, { throwIfNoEntry: false })) {
+        ancestry(info);
+        source += '\n' + optionalText(path.join(info, 'exclude'));
+      }
+    }
+  }
   check(source.length <= maxOutput);
   return source.replace(/^\uFEFF/, '').split(/\r?\n/).filter(line => line && !/^[#!]/.test(line)).map(line => {
     const pattern = line.trimEnd().replace(/\/$/, '');
@@ -208,7 +239,7 @@ function gitExecutable(root) {
       .map(dir => path.join(dir, 'git.exe'))
   ] : ['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git'];
   for (const candidate of candidates) {
-    if (!absolute(candidate) || !fs.existsSync(candidate)) continue;
+    if (!absolute(candidate) || !outside(root, candidate) || !fs.existsSync(candidate)) continue;
     const file = fs.realpathSync.native(candidate);
     if (outside(root, file) && fs.statSync(file).isFile()) return file;
   }
@@ -235,7 +266,8 @@ function statusText(root, bytes, relative) {
   check(rows.pop() === '' && rows.length <= 512);
   return rows.filter(row => {
     const name = row.slice(3);
-    if (relative !== '.' && name !== relative && !name.startsWith(relative + '/')) return false;
+    if (relative !== '.' && canonical(name) !== canonical(relative) &&
+        !canonical(name).startsWith(canonical(relative) + '/')) return false;
     try {
       const entry = resolveEntry(root, name, cache);
       snapshot(entry.file);
@@ -250,6 +282,7 @@ async function gitWorkspace(root, operation, relative, signal, guard) {
   if (!target.directory) snapshot(target.file);
   check(operation !== 'diff' || !target.directory);
   const git = path.join(root, '.git');
+  ancestry(git);
   const objects = path.join(git, 'objects');
   const index = path.join(git, 'index');
   ancestry(objects);
@@ -260,14 +293,16 @@ async function gitWorkspace(root, operation, relative, signal, guard) {
   const head = headRevision(git);
   // Use a private Git directory so repository config, includes, filters, hooks,
   // remotes and diff drivers cannot supply commands to the Git process.
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-git-'));
+  const temp = fs.realpathSync.native(os.tmpdir());
+  check(outside(root, temp));
+  const scratch = fs.mkdtempSync(path.join(temp, 'workspace-git-'));
   try {
     fs.mkdirSync(path.join(scratch, 'refs'));
     fs.mkdirSync(path.join(scratch, 'objects'));
     fs.writeFileSync(path.join(scratch, 'HEAD'), head + '\n', { flag: 'wx' });
     const env = {
       GIT_DIR: scratch, GIT_WORK_TREE: root, GIT_OBJECT_DIRECTORY: objects, GIT_INDEX_FILE: index,
-      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull, GIT_ATTR_NOSYSTEM: '1',
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1',
       GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1',
       GIT_ALLOW_PROTOCOL: '', GIT_LITERAL_PATHSPECS: '1'
     };
@@ -278,7 +313,8 @@ async function gitWorkspace(root, operation, relative, signal, guard) {
     };
     guard();
     const { exitCode, stdout } = await execute(executable, [
-      '--no-pager', '-C', root, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + os.devNull,
+      '--no-pager', '-C', root, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+      '-c', 'core.ignoreCase=' + windows,
       ...commands[operation], '--', relative
     ], scratch, signal, env);
     guard();
@@ -298,7 +334,7 @@ function register(tests) {
     check(/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}$/.test(id));
     fields(spec, ['executable', 'args']);
     const { executable, args } = spec;
-    check(absolute(executable) && Array.isArray(args) &&
+    check(executable === process.execPath && absolute(executable) && Array.isArray(args) &&
       args.every(arg => typeof arg === 'string' && !arg.includes('\0')));
     commands.set(id, { executable, args: [...args] });
   }
@@ -307,7 +343,7 @@ function register(tests) {
 
 function session({ root, tests = {}, allowed, isDirty, approve }) {
   check(absolute(root));
-  root = path.resolve(root);
+  root = workspaceRoot(root);
   const origin = ancestry(root);
   const commands = register(tests);
   const reads = new Map();
@@ -372,6 +408,7 @@ function session({ root, tests = {}, allowed, isDirty, approve }) {
         const command = commands.get(test_id);
         check(await approve({ kind: 'test', test_id, executable: command.executable, args: [...command.args] }) === true);
         guard();
+        check(outside(root, fs.realpathSync.native(command.executable)));
         const { exitCode } = await execute(command.executable, command.args, root, signal);
         guard();
         return { passed: exitCode === 0, exitCode };

@@ -2,13 +2,14 @@
 
 const fs=require('node:fs');
 const path=require('node:path');
-const {randomUUID}=require('node:crypto');
+const {randomUUID,createHash}=require('node:crypto');
+const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 
 function requireAccess(ok){
   if(!ok)throw Error('workspace_access_denied');
 }
 
-function create(vscode,context){
+function create(vscode,context,log=()=>{}){
   const {workspace:ws,window}=vscode;
   const scheme='xrefkit-workspace-preview';
   const documents=new Map();
@@ -39,10 +40,26 @@ function create(vscode,context){
     finally{for(const uri of uris)documents.delete(uri.toString());}
   }
 
-  async function connect({offline,profile},tests,current,isDirty){
+  async function connect({offline,profile,profileSha256},tests,current,isDirty){
     requireAccess(current());
+    if(profileSha256===undefined){
+      checkProfile(profile);
+      profileSha256=digest(fs.readFileSync(profile));
+    }
+    let denied=false;
+    function verify(){
+      if(denied)throw Error('runtime_agent_config_invalid');
+      try{
+        checkProfile(profile);
+        const bytes=fs.readFileSync(profile);
+        if(digest(bytes)===profileSha256)return bytes;
+      }catch{ /* An unreadable profile also revokes consent. */ }
+      denied=true;
+      log('workspace_profile_changed_denied');
+      throw Error('runtime_agent_config_invalid');
+    }
     const picked=await window.showWorkspaceFolderPick({
-      placeHolder:offline?'Allow offline listing of this folder (no Azure sends)':'Choose a folder for XRefKit'
+      placeHolder:offline?'一覧表示を許可するフォルダーを選択してください（Azure への送信なし）':'XRefKit で使うフォルダーを選択してください'
     });
     requireAccess(picked?.uri.scheme==='file'&&!picked.uri.authority);
     const root=picked.uri.fsPath;
@@ -53,37 +70,48 @@ function create(vscode,context){
       ws.workspaceFolders?.includes(folder));
     function check(signal){
       requireAccess(allowed()&&!signal?.aborted);
+      verify();
     }
     async function confirm(signal,message,detail,action){
       check(signal);
+      if(window.state?.focused===false)return false;
       const choice=await window.showWarningMessage(message,{modal:true,detail},action);
-      return choice===action&&allowed()&&!signal?.aborted;
+      if(!allowed()||signal?.aborted||window.state?.focused===false)return false;
+      verify();
+      return choice===action;
     }
     async function review(signal,message){
       check(signal);
-      return await window.showInformationMessage(message,'Continue')==='Continue';
+      const choice=await window.showInformationMessage(message,'確認しました');
+      check(signal);
+      return choice==='確認しました';
     }
 
-    check();
+    requireAccess(allowed());
+    const profileBytes=verify();
     function session(signal){
       async function approve(item){
         if(!allowed()||signal?.aborted||offline)return false;
+        verify();
         if(item.kind==='test'){
           const {test_id,executable,args}=item;
           const test=Object.hasOwn(tests,test_id)&&tests[test_id];
           if(!test||test.executable!==executable||JSON.stringify(test.args)!==JSON.stringify(args))return false;
-          return confirm(signal,'Run trusted test '+test_id+'?',
-            'Only run trusted tests. Code runs locally without a sandbox with your user permissions.\n'+
-            'Folder: '+root+'\nExecutable: '+executable+'\nArguments: '+JSON.stringify(args),'Run test');
+          return confirm(signal,'テスト「'+test_id+'」の実行範囲を確認しましたか？',
+            '通常のユーザー権限で実行します。OS のサンドボックスによる制限はありません。\n'+
+            'このコマンドの読み書きが選択フォルダー内に限られ、外部アクセスやネットワーク通信を行わず、'+
+            '子プロセスやその子孫を起動しないことを確認してください。未確認のコマンドはキャンセルして実行を拒否してください。\n'+
+            'フォルダー　'+root+'\n実行ファイル　'+executable+'\n引数　'+JSON.stringify(args),
+            '実行範囲を確認しました。今回だけ実行');
         }
         if(item.kind!=='edit')return false;
         const {before,after}=item;
         return preview([before,after],async(left,right)=>{
-          await vscode.commands.executeCommand('vscode.diff',left,right,'Proposed edit — '+item.path);
+          await vscode.commands.executeCommand('vscode.diff',left,right,'編集案 — '+item.path);
           const short=before.length+after.length<=800;
-          if(!short&&!await review(signal,'Review the full read-only diff for '+item.path+'.'))return false;
-          const detail=short?'Before\n'+before+'\nAfter\n'+after:'Apply the reviewed changes?';
-          return confirm(signal,'Apply edit to '+item.path+'?',root+'\n'+detail,'Apply edit');
+          if(!short&&!await review(signal,item.path+' の読み取り専用の差分をすべて確認してください。'))return false;
+          const detail=short?'変更前\n'+before+'\n変更後\n'+after:'確認した差分を適用します。';
+          return confirm(signal,item.path+' を編集しますか？',root+'\n'+detail,'編集を適用');
         });
       }
       return require('./workspace-session').create({root,tests,isDirty,approve,
@@ -91,33 +119,49 @@ function create(vscode,context){
     }
 
     const {testIds}=session();
-    if(!offline)requireAccess(await confirm(null,'Connect this folder to Azure OpenAI?',
-      root+'\nPrompts and images go to Azure. Each workspace result requires separate approval.','Connect'));
+    if(!offline){
+      const {endpoint,deployment}=JSON.parse(profileBytes.toString('utf8'));
+      let hostname='未設定';
+      if(endpoint!==undefined){
+        try{hostname=new URL(endpoint).hostname;}catch{throw Error('runtime_agent_config_invalid');}
+        requireAccess(/^[a-z0-9.-]+$/i.test(hostname));
+      }
+      requireAccess(await confirm(null,'このフォルダーを Azure OpenAI に接続しますか？',
+        root+'\n送信先　'+hostname+'\nデプロイ名　'+(deployment??'未設定')+
+        '\nプロンプト、画像、次のテスト ID を送信します。\n'+(testIds.join('、')||'なし')+
+        '\n各操作の結果は送信前に個別に確認します。','接続'));
+    }
     check();
-    checkProfile(profile);
     const sessions=new WeakMap();
     async function perform(name,args,signal){
+      let status='';
       try{
         check(signal);
         requireAccess(signal&&typeof signal==='object');
         if(offline)requireAccess(name==='list_workspace_files'&&args.path==='.');
         if(!sessions.has(signal))sessions.set(signal,session(signal));
         const result=await sessions.get(signal).perform(name,args,signal);
+        if(name==='apply_workspace_edits')status='編集はローカルに適用済みです。';
+        if(name==='run_workspace_test')status='テストはローカルで実行済みです（'+(result.passed?'成功':'失敗')+'）。';
         check(signal);
         if(!offline){
           const text=JSON.stringify(result,null,2);
-          const share=detail=>confirm(signal,'Send '+name+' result to Azure OpenAI?',detail,'Send result');
+          const share=detail=>confirm(signal,name+' の結果を Azure OpenAI に送信しますか？',
+            (status?status+'送信を拒否しても操作は取り消されません。\n':'')+detail,'結果を送信');
           if(text.length<=1000)requireAccess(await share(text));
           else await preview([text],async uri=>{
             const doc=await ws.openTextDocument(uri);
             await window.showTextDocument(doc,{preview:true});
-            requireAccess(await review(signal,'Review the full '+name+' result before sharing.'));
-            requireAccess(await share('Send the entire reviewed document '+uri.path+'?'));
+            requireAccess(await review(signal,name+' の結果を送信前にすべて確認してください。'));
+            requireAccess(await share('確認した '+uri.path+' の全文を送信します。'));
           });
         }
         check(signal);
         return result;
-      }catch{throw Error('workspace_operation_refused');}
+      }catch{
+        if(status)void window.showInformationMessage(status+'結果は送信していません。操作は取り消されません。');
+        throw Error('workspace_operation_refused');
+      }
     }
     return {workspace:{testIds,perform},check};
   }
