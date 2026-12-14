@@ -51,7 +51,70 @@ function reportNote(n,at) {
   if (Date.parse(at) - Date.parse(n.last_report_at) < 15000) return "";
   return "直近15秒に新しい作業報告なし";
 }
+const editorStates = {
+  Pending:"開始待ち", Running:"実行中", Waiting:"待機中", AwaitingDecision:"ユーザーの判断待ち",
+  Paused:"一時停止", Completed:"完了", Failed:"失敗", Cancelled:"キャンセル済み", Unknown:"不明"
+};
+function editorState(run) {
+  if (run.stopRequestedAt != null) {
+    if (run.state === "Unknown") return "停止要求済み・停止未確認";
+    if (run.endedAt == null) return "停止要求中";
+  }
+  return editorStates[run.state];
+}
+const waitReasons = {
+  share:"結果送信の承認", command:"コマンド実行の承認", edit:"編集の承認",
+  test:"テスト実行の承認", preview:"プレビューの確認", decision:"判断"
+};
+function editorObservation(heading,n) {
+  const box = el("section",null,"obs"), runs = n.editor_runs || [];
+  heading.append(box);
+  box.append(el("b","VS Code の進捗（ローカル観測）"),
+    el("p","拡張機能での完了は、PMの進捗や受領判定に影響しません。","muted"));
+  facts(box,[["PM実行ID",n.run_id || "未確認"]]);
+  if (!runs.length) box.append(el("p","VS Code 未連携（観測記録なし）"));
+  if (!n.editor_code) return;
+  const tools = el("div",null,"tools"), input = el("input"), copy = el("button","連携コードをコピー");
+  const result = el("small");
+  result.setAttribute("role","status");
+  input.readOnly = true;
+  input.value = n.editor_code;
+  input.setAttribute("aria-label","VS Code 連携コード");
+  input.onclick = () => input.select();
+  copy.type = "button";
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(n.editor_code);
+      result.textContent = "コピーしました。";
+    } catch {
+      input.focus();
+      input.select();
+      result.textContent = "選択したコードを手動でコピーしてください。";
+    }
+  };
+  tools.append(input,copy,result);
+  box.append(el("p","連携する場合は、VS Code の「Core計画と連携」にコードを貼り付けます。次の通常リクエスト1件が対象です。","muted"),tools);
+  const time = ms => dateText(new Date(ms));
+  function showRun(parent,run) {
+    parent.append(el("h4","VS Code　"+editorState(run)));
+    facts(parent,[
+      ["拡張機能のリクエストID",run.requestId],
+      ["開始",time(run.startedAt)],["最終更新",time(run.updatedAt)],
+      ["待機履歴",run.waits.map(w=>time(w.at)+"　"+waitReasons[w.reason]+"（判断者はユーザー）").join("\n") || "なし"],
+      ["停止要求",run.stopRequestedAt == null ? "なし" : time(run.stopRequestedAt)],
+      [run.state === "Unknown" ? "観測終了" : "終了",run.endedAt == null ? "未記録" : time(run.endedAt)]
+    ]);
+  }
+  if (runs.length) showRun(box,runs[0]);
+  if (runs.length > 1) {
+    const previous = el("details");
+    previous.append(el("summary","過去の観測記録（"+(runs.length-1)+"件）"));
+    for (const run of runs.slice(1)) showRun(previous,run);
+    box.append(previous);
+  }
+}
 function taskObservation(section,heading,n,data,project) {
+  editorObservation(heading,n);
   const current = n.current_items || [];
   const running = n.state === "running";
   const interval = at => running && at ? "（取得時点で " + elapsedText(at,data.fetched_at) + " 経過）" : "";
@@ -246,6 +309,7 @@ class ProgressBoard extends HTMLElement {
         const b = el("button",null,"node" + (n.task ? "" : " gate"));
         b.dataset.node = keyOf(n); b.dataset.state = n.state;
         b.append(el("b",n.title),el("span",n.label,"badge"));
+        if (n.editor_runs?.length) b.append(el("small","VS Code　"+editorState(n.editor_runs[0]),"muted"));
         const note = reportNote(n,data.fetched_at);
         if (note) b.append(el("small",note,"muted"));
         b.onclick = () => { this.select(n); this.details(); };

@@ -212,6 +212,8 @@ function chatClient(){
     stop.disabled=!state?.busy;
     for(const control of [model,mode,el('agents'),el('connect')])control.disabled=busy;
     el('connectPm').disabled=busy||mode.value==='comparison';
+    el('linkCore').hidden=!state?.canLinkCore||busy||mode.value!=='normal';
+    el('linkCore').textContent=state?.coreArmed?'Core計画との連携を取り消す':'Core計画と連携';
     const recover=el('recover');
     recover.hidden=!state?.recoveryCandidate||mode.value==='comparison';
     recover.disabled=busy||recover.hidden;
@@ -251,7 +253,7 @@ function chatClient(){
   });
   mode.addEventListener('change',()=>api.postMessage({type:'setMode',mode:mode.value}));
   model.addEventListener('change',controls);
-  for(const [id,type] of [['agents','selectAgents'],['debug','showDebug'],['connect','connectRuntime'],['connectPm','connectPmRuntime'],['cancel','cancel']])
+  for(const [id,type] of [['agents','selectAgents'],['debug','showDebug'],['connect','connectRuntime'],['connectPm','connectPmRuntime'],['linkCore','linkCore'],['cancel','cancel']])
     el(id).addEventListener('click',()=>api.postMessage({type}));
   el('recover').addEventListener('click',()=>{
     if(!el('recover').disabled)api.postMessage({type:'recoverRuntime'});
@@ -653,6 +655,7 @@ small{display:block;margin-top:5px}
  <div class="row">
   <button id="connect" type="button">Runtimeに接続</button>
   <button id="connectPm" type="button" title="通常モードで進捗調整の公開スキルと引継ぎ資料を利用">XRefKit MCPに接続</button>
+  <button id="linkCore" type="button" hidden>Core計画と連携</button>
   <button id="recover" type="button" hidden>保存した応答を取得</button>
   <button id="agents" type="button" hidden>AGENTS.md を選択</button>
   <details><summary>診断</summary><pre id="diagnostic" class="metadata"></pre><button id="debug" type="button">Debug Log を表示</button></details>

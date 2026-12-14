@@ -24,7 +24,7 @@ from xrefkit.quality_issues import (
     decide_quality_issue, quality_decision_claims,
 )
 from xrefkit.plan_observation import artifact_path, load_plans, plan_panel
-from xrefkit.dashboard_pm import pm_project_roots, progress_view
+from xrefkit.dashboard_pm import attach_editor, pm_project_roots, progress_view
 from xrefkit.work_management import confined_directory, load_workspaces
 from xrefkit.skillrun import (
     ACCEPTED_CLOSE_STATUSES,
@@ -2581,7 +2581,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             from xrefkit_skills_project_management.progress_screen import project_snapshot, read_run_log
 
             if route == "/api/pm-progress":
-                _json_response(self, project_snapshot(root))
+                snapshot = project_snapshot(root)
+                if (self.server.server_address[0] in {"127.0.0.1", "::1"}
+                        and self.client_address[0] in {"127.0.0.1", "::1"}
+                        and self._local_host()):
+                    snapshot = attach_editor(root, snapshot)
+                _json_response(self, snapshot)
                 return
             plans, dispatches = query.get("plan_hash", []), query.get("dispatch_id", [])
             run_ids = query.get("run_id", [])
