@@ -436,8 +436,9 @@ def assert_neutral_tools(tools):
 
 
 @pytest.mark.parametrize("names", [PROGRAMS[:1], PROGRAMS])
-def test_inspection_schema_and_delivery(session, query, reads, names):
-    query["workspace"]["commands"] = True
+@pytest.mark.parametrize("permission", ["commands", "inspect"])
+def test_inspection_schema_and_delivery(session, query, reads, names, permission):
+    query["workspace"][permission] = True
     selected = base.agent.workspace_protocol.tools(query["workspace"])
     result = dict(status="ok", platform="linux", arch="x64",
                   programs=[dict(name=name, available=i == 0) for i, name in enumerate(names)])
@@ -453,9 +454,14 @@ def test_inspection_schema_and_delivery(session, query, reads, names):
         field = schema["properties"]["names"]
         assert field["type"] == "array" and (field["minItems"], field["maxItems"]) == (1, 12)
         assert field["uniqueItems"] is True
-        command, = [t["parameters"] for t in tools if t["name"] == "run_command"]
+        commands = [t["parameters"] for t in tools if t["name"] == "run_command"]
         assert field["items"]["type"] == "string"
-        assert field["items"]["pattern"] == command["properties"]["executable"]["pattern"]
+        if permission == "commands":
+            command, = commands
+            assert field["items"]["pattern"] == command["properties"]["executable"]["pattern"]
+        else:
+            assert not commands
+            assert field["items"]["pattern"] == base.agent.workspace_protocol._EXECUTABLE
     output = second["input"][-1]
     assert output["type"] == "function_call_output" and output["call_id"] == "env1"
     delivered = json.loads(output["output"])
@@ -510,8 +516,9 @@ def test_inspection_unavailable(profile, query, reads, monkeypatch, mode):
 
 
 @pytest.mark.parametrize("mode", ["offline", "comparison", "only"])
-def test_forged_commands_flag(profile, query, monkeypatch, mode):
-    query["workspace"] = {"testIds": [], "commands": True}
+@pytest.mark.parametrize("permission", ["commands", "inspect"])
+def test_forged_commands_flag(profile, query, monkeypatch, mode, permission):
+    query["workspace"] = {"testIds": [], permission: True}
     if mode == "only":
         query["workspace"]["pm"] = "only"
     transport, callback = Mock(), Mock()
@@ -534,3 +541,13 @@ def test_invalid_inspection_result_is_withheld(session, query, reads, bad):
     first, = session(base.call("env1", INSPECT, names=["probe"]), callback=callback)
     callback.assert_called_once()
     assert "P26_PRIVATE/bin" not in json.dumps(first)
+
+
+def test_inspection_without_command_execution():
+    tools = base.agent.workspace_protocol.tools
+    request = {"testIds": [], "inspect": True}
+    names = {item["name"] for item in tools(request)}
+    assert "inspect_environment" in names and "run_command" not in names
+    for bad in ({"pm": "only"}, {"inspect": 1}, {"commands": True}):
+        with pytest.raises(ValueError):
+            tools({**request, **bad})

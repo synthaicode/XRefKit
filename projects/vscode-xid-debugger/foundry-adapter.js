@@ -130,7 +130,11 @@ function create({python,profile,profileSha256,provider,offline},workspace){
           catch{throw Error('runtime_agent_config_invalid');}
           if(digest!==profileSha256.toLowerCase())throw Error('runtime_agent_config_invalid');
         }
-        if(!comparison)payload.workspace=!offline&&workspace.commands===true?{testIds,commands:true}:{testIds};
+        if(!comparison){
+          payload.workspace={testIds};
+          if(!offline&&workspace.commands===true)payload.workspace.commands=true;
+          else if(!offline&&workspace.inspect===true)payload.workspace.inspect=true;
+        }
         if(!comparison&&!offline&&workspace.pm)payload.workspace.pm=workspace.pm;
       }
       // This digest acknowledges the Controller request, before any provider activity.
@@ -216,7 +220,8 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
          !fields(event,'type','requestId','callId','name','arguments')||
          !identifier(callId)||calls.has(callId)||!validCall(name,a,payload.workspace.testIds)||
          (name.startsWith('pm_')?!payload.workspace.pm:payload.workspace.pm==='only')||
-         ((name==='run_command'||name==='inspect_environment')&&payload.workspace.commands!==true)||
+         (name==='run_command'&&payload.workspace.commands!==true)||
+         (name==='inspect_environment'&&!payload.workspace.commands&&!payload.workspace.inspect)||
          (offline&&(calls.size||name!=='list_workspace_files'||a.path!=='.')))throw Error();
       // A replay may have a fresh call ID or reordered argument keys.
       if(name==='apply_workspace_edits'||name==='run_workspace_test'){

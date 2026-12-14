@@ -134,7 +134,10 @@ function activate(context){
           Object.assign(controller.state,{models:[],status:'disconnected',responseRecovery:false,workspaceTools:false});
           controller.changed();
         }
-        if(!allowed())throw Error('trusted_local_host_required');
+        if(vscode.env.remoteName||vscode.env.uiKind!==vscode.UIKind.Desktop)
+          throw Error('デスクトップ版の VS Code でローカルフォルダーを開いてから再接続してください。');
+        if(!vscode.workspace.isTrusted)
+          throw Error('フォルダーが信頼されていません。コマンドパレットで「Manage Workspace Trust」を開き、安全を確認できる場合だけ信頼してから再接続してください。');
         const profile=process.env.XREFKIT_AGENT_PROFILE;
         if(pm&&(!profile||process.env.XREFKIT_AGENT_OFFLINE==='1'||controller.snapshot().mode==='comparison'))
           throw Error('通常モードでAzureの実接続プロファイルを指定してください。');

@@ -25,12 +25,13 @@ def _check(condition):
 
 
 def tools(payload):
-    _check(isinstance(payload, dict) and set(payload) - {"pm"} in ({"testIds"}, {"testIds", "commands"})
+    _check(isinstance(payload, dict) and set(payload) - {"pm"} in ({"testIds"}, {"testIds", "commands"}, {"testIds", "inspect"})
+           and ("inspect" not in payload or payload["inspect"] is True)
            and ("commands" not in payload or payload["commands"] is True))
     if "pm" in payload:
         _check(payload["pm"] in ("only", "with_workspace"))
         if payload["pm"] == "only":
-            _check(not payload["testIds"] and "commands" not in payload)
+            _check(not payload["testIds"] and not {"commands", "inspect"}.intersection(payload))
     ids = payload["testIds"]
     _check(isinstance(ids, list) and all(isinstance(i, str) and
            re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", i) for i in ids))
@@ -53,13 +54,14 @@ def tools(payload):
         tool(EDIT, "Request approval to replace one unique match using the last read SHA-256.",
              path=string, sha256=string, find=string, replace=string),
     ]
-    if payload.get("commands"):
+    if payload.get("commands") or payload.get("inspect"):
         executable = dict(type="string", pattern=_EXECUTABLE)
         result.append(tool(INSPECT,
             "Before external work, inspect the environment for candidate programs you choose. "
             "Supply distinct executable basenames. Returns platform, architecture and availability "
-            "in request order without running programs.",
+            "in request order without running programs. Report only observed results.",
             names=dict(type="array", items=executable, minItems=1, maxItems=12, uniqueItems=True)))
+    if payload.get("commands"):
         result.append(tool(COMMAND,
             "Request user approval to run one executable in the selected workspace. "
             "Before external work, call inspect_environment with candidate programs you choose "

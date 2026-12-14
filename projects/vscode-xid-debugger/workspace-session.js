@@ -284,6 +284,12 @@ async function gitWorkspace(root, operation, relative, signal, guard) {
   if (!target.directory) snapshot(target.file);
   check(operation !== 'diff' || !target.directory);
   const git = path.join(root, '.git');
+  // A missing .git is a usable observation. Do not treat inaccessible or
+  // malformed metadata as absence, or search any parent directory.
+  if (!fs.lstatSync(git, {throwIfNoEntry: false})) {
+    guard();
+    return 'Git metadata unavailable in selected folder.';
+  }
   ancestry(git);
   const objects = path.join(git, 'objects');
   const index = path.join(git, 'index');
@@ -356,7 +362,7 @@ function register(root, tests) {
   return commands;
 }
 
-function session({ root, tests = {}, enableCommands = false, allowed, isDirty, approve }) {
+function session({ root, tests = {}, enableCommands = false, enableInspection = false, allowed, isDirty, approve }) {
   check(absolute(root));
   root = workspaceRoot(root);
   const origin = ancestry(root);
@@ -414,7 +420,7 @@ function session({ root, tests = {}, enableCommands = false, allowed, isDirty, a
         return { sha256: digest(after) };
       }
       case 'inspect_environment': {
-        check(enableCommands === true);
+        check(enableCommands === true || enableInspection === true);
         fields(args, ['names']);
         const result = require('../../packages/xrefkit-agent-runtime/command-runner.cjs')
           .inspect(root, args.names);

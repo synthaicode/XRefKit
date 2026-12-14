@@ -112,9 +112,11 @@ def _validate_body(body, deployment):
         ids = next((tool["parameters"]["properties"]["test_id"]["enum"]
                     for tool in body["tools"] if tool["name"] == workspace_protocol.TEST), [])
         options = {"testIds": ids}
-        if any(t["name"] == workspace_protocol.COMMAND for t in body["tools"]):
-            options["commands"] = True
         offered = {tool["name"] for tool in body["tools"]}
+        if workspace_protocol.COMMAND in offered:
+            options["commands"] = True
+        elif workspace_protocol.INSPECT in offered:
+            options["inspect"] = True
         if workspace_protocol.PM in offered:
             options["pm"] = "with_workspace" if workspace_protocol.LIST in offered else "only"
         expected = workspace_protocol.tools(options)

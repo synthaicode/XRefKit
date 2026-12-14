@@ -146,7 +146,7 @@ function create(vscode,context,log=()=>{}){
           return confirm(signal,item.path+' を編集しますか？',root+'\n'+detail,'編集を適用');
         });
       }
-      return require('./workspace-session').create({root,tests,isDirty,approve,enableCommands,
+      return require('./workspace-session').create({root,tests,isDirty,approve,enableCommands,enableInspection:!offline,
         allowed:()=>allowed()&&!signal?.aborted});
     }
 
@@ -161,7 +161,7 @@ function create(vscode,context,log=()=>{}){
       requireAccess(await confirm(null,'このフォルダーを Azure OpenAI に接続しますか？',
         root+'\n送信先　'+hostname+'\nデプロイ名　'+(deployment??'未設定')+
         '\nプロンプト、画像、次のテスト ID を送信します。\n'+(testIds.join('、')||'なし')+
-        '\n各操作の結果は送信前に個別に確認します。\n「コマンド付きで接続」ではこのフォルダーを開始場所に毎回承認して実行します。フォルダー外の変更や外部通信も可能です。','接続'));
+        '\n接続すると、プログラムを起動せずに候補の有無を調べられます。OS・CPU種別と確認結果を含め、各操作の結果は送信前に個別に確認します。\n「コマンド付きで接続」ではこのフォルダーを開始場所に毎回承認して実行します。フォルダー外の変更や外部通信も可能です。','接続'));
     }
     check();
     const sessions=new WeakMap();
@@ -206,7 +206,7 @@ function create(vscode,context,log=()=>{}){
         throw Error('workspace_operation_refused');
       }finally{pending.delete(signal);}
     }
-    return {workspace:{testIds,perform,commands:enableCommands},check};
+    return {workspace:{testIds,perform,commands:enableCommands,inspect:!offline},check};
   }
   return {connect,checkProfile};
 }

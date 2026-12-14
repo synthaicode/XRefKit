@@ -70,7 +70,7 @@ beforeEach(t => {
       if (id==='vscode.diff') t.diff=await Promise.all([a,b].map(uri=>providers[uri.scheme].provideTextDocumentContent(uri)));
     }},
     window:{showWorkspaceFolderPick:async()=>{ t.picked=true; return t.cancelPick?undefined:folder; },
-      showWarningMessage:prompt,showInformationMessage:prompt,showErrorMessage(){},createOutputChannel:()=>({appendLine(){}}),
+      showWarningMessage:prompt,showInformationMessage:prompt,showErrorMessage(message){t.connectionError=message;},createOutputChannel:()=>({appendLine(){}}),
       createWebviewPanel:()=>({onDidDispose(){},dispose(){},reveal(){},webview:{onDidReceiveMessage(){},postMessage(){}}})}};
   for (const id of ['./extension','./foundry-adapter','./workspace-session']) delete require.cache[require.resolve(id)];
   const load = Module._load;
@@ -133,6 +133,8 @@ for (const [name,change] of Object.entries({
   relative:t=>t.profile({smoke:{...smoke,executable:'node'}}),invalid:t=>t.profile({smoke:{...smoke,args:[42]}})
 })) test('no connection or fallback on '+name,async t=>{
   change(t); await t.connect();
+  if(name==='untrusted')assert.match(t.connectionError,/Manage Workspace Trust/);
+  if(name==='remote'||name==='web')assert.match(t.connectionError,/デスクトップ版/);
   assert.ok(!t.adapter && !t.child && !t.legacy);
 });
 
@@ -278,7 +280,7 @@ test('workspace request streams progress and awaits each Azure preview',async t=
   assert.match(JSON.stringify(t.prompts),/azure/i);
   const initial=t.wire;
   assert.match(initial,/^[^\n]+\n$/);
-  assert.deepEqual(JSON.parse(initial),{requestId,model:provider,prompt:'hello',images:[],workspace:{testIds:['smoke']}});
+  assert.deepEqual(JSON.parse(initial),{requestId,model:provider,prompt:'hello',images:[],workspace:{testIds:['smoke'],inspect:true}});
   const progress=line({type:'progress',requestId,actor:'runtime',stage:'working',timestamp:'2026-12-13T01:02:03Z'});
   t.child.stdout.write(progress.slice(0,9));
   t.prompts.length=0;
@@ -515,7 +517,7 @@ test('host reviews readonly edit and local command even with claimed approval',a
 test('live-mode workspace accepts a normal text result without a tool call',async t=>{
   await t.start();
   const initial=t.wire;
-  assert.deepEqual(JSON.parse(initial).workspace,{testIds:[]});
+  assert.deepEqual(JSON.parse(initial).workspace,{testIds:[],inspect:true});
   t.prompts.length=0;
   assert.deepEqual(await t.close(),{requestId,mode:'normal',text:terminal.text});
   assert.equal(t.perform.mock.callCount(),0);
@@ -803,7 +805,7 @@ for (const mode of ['normal','comparison']) test('PM selection and isolation '+m
 
 const inspectCall={...call,name:'inspect_environment',arguments:{names:['node']}};
 
-for(const mode of ['workspace','pm-only','offline','comparison'])
+for(const mode of ['legacy','pm-only','offline','comparison'])
   test('forged inspection never reaches host in '+mode,{timeout:3000},async t=>{
     if(mode==='offline')process.env.XREFKIT_AGENT_OFFLINE='1';
     if(mode==='pm-only'){
@@ -813,6 +815,7 @@ for(const mode of ['workspace','pm-only','offline','comparison'])
     }else{
       t.commands=mode==='comparison';
       await t.connect();
+      if(mode==='legacy')delete t.config[1].inspect;
     }
     const perform=t.mock.method(t.config[1],'perform',async()=>{throw Error('unexpected dispatch');});
     const done=t.adapter.run({requestId,model:provider,mode:mode==='comparison'?'comparison':'normal',
@@ -837,15 +840,15 @@ for(const mode of ['workspace','pm-only','offline','comparison'])
     assert.equal(t.wire,initial);
   });
 
-for(const choice of ['deny','cancel','approve'])
-  test('inspection sharing '+choice,{timeout:12000},async t=>{
-    t.commands=t.realSession=true;
+for(const commands of [true,false])for(const choice of ['deny','cancel','approve'])
+  test('inspection sharing '+choice+' commands='+commands,{timeout:12000},async t=>{
+    t.commands=commands; t.realSession=true;
     process.env.PATH=path.dirname(process.execPath);
     delete require.cache[runner];
     t.after(()=>{delete require.cache[runner];});
     await t.start();
     const initial=t.wire;
-    assert.equal(JSON.parse(initial).workspace.commands,true);
+    assert.deepEqual(JSON.parse(initial).workspace,{testIds:[],[commands?'commands':'inspect']:true});
     t.decisions=[];
     t.child.stdout.write(line(inspectCall));
     await until(()=>t.decisions.length>0,'inspection review');
@@ -866,17 +869,20 @@ for(const choice of ['deny','cancel','approve'])
       expected=t.wire;
       t.child.stdout.write(line({...call,callId:'cmd2',name:'run_command',
         arguments:{executable:'node',args:['--version']}}));
-      await until(()=>t.decisions.length>1,'fresh execution approval');
-      assert.deepEqual(t.decisions.map(d=>d.action),[share,execute]);
-      const execution=t.decisions[1];
-      const command=JSON.parse(execution.detail.slice(execution.detail.indexOf('{')));
-      assert.equal(command.executable,fs.realpathSync.native(process.execPath));
-      assert.deepEqual(command.args,['--version']);
-      assert.equal(t.wire,expected);
-      execution.resolve(undefined);
-      await tick();
+      if(commands){
+        await until(()=>t.decisions.length>1,'fresh execution approval');
+        assert.deepEqual(t.decisions.map(d=>d.action),[share,execute]);
+        const execution=t.decisions[1];
+        const command=JSON.parse(execution.detail.slice(execution.detail.indexOf('{')));
+        assert.equal(command.executable,fs.realpathSync.native(process.execPath));
+        assert.deepEqual(command.args,['--version']);
+        assert.equal(t.wire,expected);
+        execution.resolve(undefined);
+        await tick();
+      }
     }
     await assert.rejects(t.done);
+    if(!commands)assert.deepEqual(t.decisions.map(d=>d.action),[share]);
     t.child.emit('close',1);
     assert.equal(t.wire,expected);
     assert.equal(cp.spawn.mock.callCount(),1); // Only the simulated runtime.

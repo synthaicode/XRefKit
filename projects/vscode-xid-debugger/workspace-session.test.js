@@ -186,3 +186,15 @@ for (const exitCode of [0, 7]) test('fixed smoke command requires approval, exit
   assert.deepEqual(approvals, Array(2).fill({kind:'test', ...args, ...smoke}));
   assert.deepEqual(launches, [process.execPath]);
 });
+
+test('missing Git metadata allows another inspection without command execution',async t=>{
+  const {call,put}=fixture(t,{enableInspection:true});
+  const status={operation:'status',path:'.'};
+  assert.deepEqual(await call('git_workspace',status),
+    {status:'ok',text:'Git metadata unavailable in selected folder.'});
+  const result=await call('inspect_environment',{names:['node']});
+  assert.equal(result.programs[0].name,'node');
+  await refused(call('run_command',{executable:'node',args:['--version']}));
+  put('.git','invalid');
+  await refused(call('git_workspace',status));
+});

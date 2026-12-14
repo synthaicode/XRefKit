@@ -291,7 +291,7 @@ def run(profile, request, *, transport, emit, workspace=None, comparison=False):
         images = request["images"]
         selected = callable(workspace) and "workspace" in request
         if selected and offline:
-            require(not {"commands", "pm"}.intersection(request["workspace"]), "invalid_request")
+            require(not {"commands", "inspect", "pm"}.intersection(request["workspace"]), "invalid_request")
         tools = workspace_protocol.tools(request["workspace"]) if selected else TOOLS
         progress("request" if comparison else "catalog_load", role="user", promptSha256=digest(request["prompt"]),
                  imageSha256=image_hashes(images))
