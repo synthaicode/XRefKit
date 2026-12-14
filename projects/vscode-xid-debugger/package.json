@@ -6,6 +6,7 @@
   "publisher": "xrefkit-local",
   "private": true,
   "engines": {
+    "node": ">=22",
     "vscode": "^1.100.0"
   },
   "extensionKind": [
@@ -73,6 +74,7 @@
     }
   },
   "scripts": {
+    "check": "npm test",
     "test": "node --test *.test.js test/*.test.js"
   }
 }

@@ -122,7 +122,7 @@ for (const flag of [undefined,'0']) test('default connection '+flag,async t=>{
   assert.deepEqual(await t.close(),{requestId,mode:'normal',text:'done'});
   const manifest=fs.readFileSync(path.join(__dirname,'package.json'),'utf8').replaceAll('\r\n','\n');
   assert.equal(require('node:crypto').createHash('sha256').update(manifest).digest('hex'),
-    'd8ec5c4321ac59e7ce53f4c95cb94a77a55083ea8f176308af688c89fbcc823d');
+    '4822c53202471266e9b7c1b55c8e1ad69f6bf59d4bdd6d4ccbe8164bcccc8556');
 });
 
 for (const [name,change] of Object.entries({
