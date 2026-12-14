@@ -1,0 +1,58 @@
+{
+  "type": "object",
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "finding_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "before_sha256": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "from_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "to_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 800,
+      "pattern": "^[^\\u0000-\\u001f<>]+$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "proposed",
+        "declined"
+      ]
+    }
+  },
+  "required": [
+    "request_id",
+    "finding_id",
+    "before_sha256",
+    "from_path",
+    "to_path",
+    "reason",
+    "status"
+  ],
+  "additionalProperties": false
+}
