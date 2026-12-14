@@ -166,6 +166,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
     let child,terminal,span;
     let closed=false,settled=false,buffer='',sequence=0;
     const calls=new Set(),effects=new Set();
+    let inspected=0;
     let pending=false,testFailed=false,exited=false;
 
     function fail(error){
@@ -258,6 +259,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
         if(!validResult(name,result,a))throw Error();
         const reply=JSON.stringify({type:'workspace_result',requestId,callId,result})+'\n';
         if(Buffer.byteLength(reply)>1024*1024||sensitive(reply))throw Error();
+        if(name==='inspect_environment')inspected+=result.programs.length;
         testFailed=name==='run_workspace_test'&&!result.passed;
         if(settled)return;
         pending=false;
@@ -283,6 +285,13 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
          (offline?event.fixture!==true:event.fixture!==undefined&&event.fixture!==false))throw Error();
       const text=offline&&!/^\[fixture\]/i.test(event.text)?'[fixture] '+event.text:event.text;
       terminal={type:'result',text};
+      const counts=event.inspectionCounts;
+      if(counts!==undefined){
+        if(!fields(counts,'total','available','unavailable')||
+           !Object.values(counts).every(n=>Number.isSafeInteger(n)&&n>=0)||
+           !counts.total||counts.total>inspected||counts.available+counts.unavailable!==counts.total)throw Error();
+        terminal.inspectionCounts=counts;
+      }
       if(workspace)child.stdin.end();
     }
 
@@ -326,7 +335,9 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
           if(span)trace({...span,state:'Completed'});
           settled=true;
           signal.removeEventListener('abort',fail);
-          resolve({requestId,mode:'normal',text:terminal.text});
+          const result={requestId,mode:'normal',text:terminal.text};
+          if(terminal.inspectionCounts)result.inspectionCounts=terminal.inspectionCounts;
+          resolve(result);
         }catch{fail();}
       });
       if(signal.aborted||settled)return fail();

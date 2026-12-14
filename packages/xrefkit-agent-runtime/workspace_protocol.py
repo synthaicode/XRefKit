@@ -59,7 +59,7 @@ def tools(payload):
         result.append(tool(INSPECT,
             "Before external work, inspect the environment for candidate programs you choose. "
             "Supply distinct executable basenames. Returns platform, architecture and availability "
-            "in request order without running programs. Report only observed results.",
+            "in request order without running programs. The runtime displays counts separately. Report observed names without numeric totals.",
             names=dict(type="array", items=executable, minItems=1, maxItems=12, uniqueItems=True)))
     if payload.get("commands"):
         result.append(tool(COMMAND,
@@ -153,6 +153,28 @@ def validate_arguments(name, args, selected):
         _check(args["start_line"] <= args["end_line"])
     if name == EDIT:
         _check(_sha(args["sha256"]))
+
+
+class InspectionCounts:
+    """One request, one latest observation per executable lookup name."""
+
+    def __init__(self):
+        self._available = {}
+
+    def observe(self, result):
+        # Only consume the validated, approved tool output.
+        for row in result["programs"]:
+            name = row["name"]
+            if result["platform"] == "win32":
+                name = name.lower().removesuffix(".exe")
+            self._available[name] = row["available"]
+
+    def summary(self):
+        total = len(self._available)
+        if not total:
+            return None
+        found = sum(self._available.values())
+        return dict(total=total, available=found, unavailable=total - found)
 
 
 def output(name, result, args=None):

@@ -304,6 +304,7 @@ def run(profile, request, *, transport, emit, workspace=None, comparison=False):
             catalog, startup = context(root, progress)
             messages.insert(0, dict(role="user", text=startup, images=[]))
         seen = set()
+        inspections = workspace_protocol.InspectionCounts()
         command_feedback_count = 0
         pm_sequence = [workspace_protocol.PM, workspace_protocol.DOC]
         for step in range(1, rounds + 1):
@@ -330,6 +331,9 @@ def run(profile, request, *, transport, emit, workspace=None, comparison=False):
                 # A reply is not evidence of a lookup or a workspace operation.
                 require(text.strip(), "incomplete_reads")
                 terminal = dict(base, type="result", status="completed", timestamp=timestamp())
+                counts = inspections.summary()
+                if counts:
+                    terminal["inspectionCounts"] = counts
                 record(dict(terminal, sha256=digest(text)))
                 return dict(terminal, text=text)
 
@@ -354,6 +358,8 @@ def run(profile, request, *, transport, emit, workspace=None, comparison=False):
                     try:
                         result = workspace(name, copy.deepcopy(args), cid)
                         output = workspace_protocol.output(name, result, args)
+                        if name == workspace_protocol.INSPECT:
+                            inspections.observe(json.loads(output))
                         if name in (workspace_protocol.PM, workspace_protocol.DOC):
                             progress("mcp_verified", role="tool", callId=cid, source=name,
                                      sha256=digest(result["text"]), outputSha256=digest(output))

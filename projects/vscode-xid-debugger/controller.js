@@ -213,7 +213,12 @@ class Controller {
       if(!active.held) {
         if(!result||result.requestId!==request.requestId||typeof result.text!=='string'||result.text.length>100000||result.mode!==request.mode) {this.state.status='held_invalid_result';}
         else if(!active.capture.sentSha256) {this.state.status='held_capture_missing';}
-        else {this.state.result=result.text;turn.text=result.text;this.state.status='result_available';}
+        else {
+          this.state.result=result.text;
+          turn.text=result.text;
+          if(result.inspectionCounts)turn.inspectionCounts=result.inspectionCounts;
+          this.state.status='result_available';
+        }
       }
     } catch(error) {
       if(this.active===active){

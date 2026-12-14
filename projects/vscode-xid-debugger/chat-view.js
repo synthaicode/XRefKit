@@ -336,10 +336,12 @@ function chatClient(){
         retry.hidden=true;
         const id=turn.requestId;
         retry.addEventListener('click',()=>retryTurn(id));
-        assistant.append(make('h2','author',turn.model),answer,hostStatus,overview,actions,workStatus,retry,details);
+        const inspection=make('p','inspection-counts');
+        inspection.setAttribute('role','status');
+        assistant.append(inspection,make('h2','author',turn.model),answer,hostStatus,overview,actions,workStatus,retry,details);
         row.append(user,assistant);
         transcript.append(row);
-        card={row,answer,hostStatus,overview,actions,workStatus,metadata,retry,userText,userAttachment,attachmentLabel,userImages};
+        card={row,inspection,answer,hostStatus,overview,actions,workStatus,metadata,retry,userText,userAttachment,attachmentLabel,userImages};
         cards.set(turn.requestId,card);
       }
       const provider=turn.provider;
@@ -357,6 +359,11 @@ function chatClient(){
         !(turn.recoveryStatus&&['runtime_recovery_pending','runtime_observation_interrupted'].includes(provider.reason))
           ?provider.reason:null].filter(Boolean).join('\n');
       const value=turn.text||(turn.status==='result_available'?'空の応答':hostValue);
+      const counts=turn.inspectionCounts;
+      card.inspection.hidden=!counts;
+      card.inspection.textContent=counts?
+        'Runtime集計　調査した候補 '+counts.total+'件　検出 '+counts.available+'件　未検出 '+counts.unavailable+'件'+
+        '（重複を除き、最後の確認結果を使用）':'';
       if(card.answer.textContent!==value)card.answer.textContent=value;
       card.answer.classList.toggle('pending',!turn.text&&turn.status!=='result_available');
       card.hostStatus.hidden=!turn.text||(turn.status==='result_available'&&!providerPhase);
@@ -643,6 +650,7 @@ textarea{width:100%;display:block;min-height:56px;max-height:35vh;padding:8px;re
 .sent-images{margin:4px 0 0;color:var(--vscode-descriptionForeground)}
 select,button{padding:4px 8px}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
 :focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:2px}
+.inspection-counts{border-left:3px solid var(--vscode-focusBorder);padding:6px 10px;margin:0 0 8px;font-weight:600}
 #run{color:var(--vscode-button-foreground);background:var(--vscode-button-background)}
 #run:hover:not(:disabled){background:var(--vscode-button-hoverBackground)}
 .composer-controls{justify-content:space-between;margin-top:7px}

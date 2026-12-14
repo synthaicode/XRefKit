@@ -34,7 +34,7 @@ def session(profile, query, monkeypatch):
     query["workspace"] = {"testIds": ["smoke"]}
     monkeypatch.setattr(base.providers, "send", lambda *a: pytest.fail("provider send"))
 
-    def run(*rounds, callback=None, expected=("held",), events=None, held_reason=None):
+    def run(*rounds, callback=None, expected=("held",), events=None, held_reason=None, counts=None):
         bodies = []
         if events is None:
             events = []
@@ -52,6 +52,10 @@ def session(profile, query, monkeypatch):
                                   transport=transport, emit=events.append)
         assert terminal["requestId"] == query["requestId"]
         assert terminal["type"] in expected
+        if counts is not None:
+            assert terminal["inspectionCounts"] == counts
+        elif terminal["type"] == "held":
+            assert "inspectionCounts" not in terminal
         if held_reason is not None:
             assert terminal["reason"] == held_reason
         if terminal["type"] == "result":
@@ -551,3 +555,28 @@ def test_inspection_without_command_execution():
     for bad in ({"pm": "only"}, {"inspect": 1}, {"commands": True}):
         with pytest.raises(ValueError):
             tools({**request, **bad})
+
+
+@pytest.mark.parametrize("platform,total,detected", [("win32", 3, 2), ("linux", 5, 3)])
+def test_inspection_counts_across_rounds(session, query, platform, total, detected):
+    query["workspace"]["inspect"] = True
+    first = {"Probe": True, "tool": False, "x": False}
+    second = {"probe.exe": False, "Tool": True, "x": True}
+    # x changes to available. On Windows Tool and tool also share a key.
+    def observation(rows):
+        return dict(status="ok", platform=platform, arch="x64",
+                    programs=[dict(name=k, available=v) for k, v in rows.items()])
+
+    callback = Mock(side_effect=[observation(first), observation(second)])
+    session(base.call("a", INSPECT, names=list(first)),
+            base.call("b", INSPECT, names=list(second)), base.MESSAGE,
+            callback=callback, expected=("result",),
+            counts=dict(total=total, available=detected, unavailable=total-detected))
+
+
+def test_inspection_counts_empty_and_all_missing():
+    counts = base.agent.workspace_protocol.InspectionCounts()
+    assert counts.summary() is None
+    counts.observe(dict(platform="linux", programs=[dict(name="tool", available=False)]))
+    assert counts.summary() == dict(total=1, available=0, unavailable=1)
+    assert base.agent.workspace_protocol.InspectionCounts().summary() is None

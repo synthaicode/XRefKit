@@ -887,3 +887,29 @@ for(const commands of [true,false])for(const choice of ['deny','cancel','approve
     assert.equal(t.wire,expected);
     assert.equal(cp.spawn.mock.callCount(),1); // Only the simulated runtime.
   });
+
+test('Runtime counts above the unmodified model answer',async t=>{
+  await t.connect();
+  const done=t.controller.run({mode:'normal',model:provider,prompt:'inspect',images:[]});
+  await tick();
+  const initial=t.wire,id=JSON.parse(initial).requestId;
+  t.perform=async()=>({status:'ok',platform:process.platform,arch:process.arch,
+    programs:[{name:'node',available:true}]});
+  t.child.stdout.write(line({...inspectCall,requestId:id}));
+  await until(()=>t.wire!==initial,'inspection reply');
+  const inspectionCounts={total:1,available:1,unavailable:0};
+  t.child.stdout.end(line({...terminal,requestId:id,text:'19件',inspectionCounts}));
+  t.child.emit('close',0);
+  await done;
+  const state=t.controller.chatSnapshot(),turn=state.turns.at(-1);
+  assert.equal(turn.text,'19件');
+  assert.deepEqual(turn.inspectionCounts,inspectionCounts);
+  assert.match(renderedTurnText(state),/Runtime集計.*候補 1件.*検出 1件.*未検出 0件/);
+});
+
+test('reject counts without an approved inspection',async t=>{
+  await t.start();
+  t.child.stdout.end(line({...terminal,inspectionCounts:{total:1,available:1,unavailable:0}}));
+  t.child.emit('close',0);
+  await assert.rejects(t.done);
+});
