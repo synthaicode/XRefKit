@@ -24,9 +24,16 @@ import uuid
 class AcquisitionError(RuntimeError):
     """Core could not be resolved from the selected source."""
 
+    def __init__(self, message: str, *, reason: str = "core_startup_unavailable"):
+        super().__init__(message)
+        self.reason = reason
+
 
 class AcquisitionCancelled(AcquisitionError):
     """The Desktop origin was stopped during Core acquisition."""
+
+    def __init__(self, message: str):
+        super().__init__(message, reason="core_acquisition_stopped")
 
 
 def _check_stop(stop_requested: Callable[[], bool] | None) -> None:
@@ -82,8 +89,11 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _read_lock(path: Path) -> tuple[str, str, str, dict[str, str]]:
+def _read_lock(path: Path, expected_digest: str | None = None):
     raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if expected_digest is not None and digest != expected_digest:
+        raise AcquisitionError("reviewed Core lock digest mismatch", reason="core_integrity_mismatch")
     lock = json.loads(raw)
     if not isinstance(lock, dict) or type(lock.get("schema")) is not int or lock["schema"] != 1 or lock.get("target") != _target():
         raise AcquisitionError(f"unsupported lock schema or Python target; expected {_target()}")
@@ -92,6 +102,7 @@ def _read_lock(path: Path) -> tuple[str, str, str, dict[str, str]]:
         raise AcquisitionError("lock must include the xrefkit package")
     lines = []
     versions = {}
+    allowed_hashes = {}
     for name, pin in sorted(packages.items()):
         if not isinstance(pin, dict):
             raise AcquisitionError(f"invalid lock pin for {name}")
@@ -106,7 +117,8 @@ def _read_lock(path: Path) -> tuple[str, str, str, dict[str, str]]:
         options = " ".join(f"--hash=sha256:{h}" for h in hashes)
         lines.append(f"{name}=={version} {options}")
         versions[name] = version
-    return packages["xrefkit"]["version"], hashlib.sha256(raw).hexdigest(), "\n".join(lines) + "\n", versions
+        allowed_hashes[(name, version)] = set(hashes)
+    return packages["xrefkit"]["version"], digest, "\n".join(lines) + "\n", versions, allowed_hashes
 
 
 def _default_cache() -> Path:
@@ -246,14 +258,32 @@ def _wheel_hashes(directory: Path) -> dict[str, str]:
     return {wheel.name: _digest(wheel) for wheel in sorted(directory.glob("*.whl"))}
 
 
-def _stage_wheels(source: Path, destination: Path, stop_requested=None) -> Path:
+def _stage_wheels(source: Path, destination: Path, stop_requested=None, *, allowed_hashes=None) -> Path:
     if not source.is_dir():
-        raise AcquisitionError("offline wheelhouse is not a directory")
+        raise AcquisitionError("offline wheelhouse is not a directory", reason="core_offline_cache_miss")
     destination.mkdir()
+    rejected = set()
+    verified = set()
     for path in source.glob("*.whl"):
         _check_stop(stop_requested)
         if path.is_file() and not path.is_symlink():
-            shutil.copyfile(path, destination / path.name)
+            staged = destination / path.name
+            shutil.copyfile(path, staged)
+            if allowed_hashes is not None:
+                parts = path.name.split("-")
+                key = (re.sub(r"[-_.]+", "-", parts[0]).lower(), parts[1]) if len(parts) >= 5 else None
+                if key in allowed_hashes:
+                    if _digest(staged) in allowed_hashes[key]:
+                        verified.add(key)
+                    else:
+                        rejected.add(key)
+                        staged.unlink()
+    if allowed_hashes is not None and not any(destination.glob("*.whl")) and not rejected:
+        raise AcquisitionError("obtain compatible hash-pinned wheels: offline wheelhouse is empty",
+                               reason="core_offline_cache_miss")
+    if rejected - verified:
+        raise AcquisitionError("obtain compatible hash-pinned wheels: digest mismatch",
+                               reason="core_integrity_mismatch")
     return destination
 
 
@@ -288,16 +318,22 @@ def _publish(staging: Path, destination: Path, record: dict) -> None:
 def resolve_core(
     lock_path: Path, *, local_python: Path | None = None, cache_dir: Path | None = None,
     offline: bool = False, wheelhouse: Path | None = None, refresh: bool = False,
-    stop_requested: Callable[[], bool] | None = None,
+    stop_requested: Callable[[], bool] | None = None, expected_lock_sha256: str | None = None,
 ) -> dict:
     """Resolve a reviewed lock supplied by the caller for this exact Python target."""
     _check_stop(stop_requested)
-    version, lock_digest, requirements, versions = _read_lock(lock_path)
+    version, lock_digest, requirements, versions, allowed_hashes = _read_lock(lock_path, expected_lock_sha256)
     evidence = {"schema": 1, "version": version, "target": _target(), "lock_sha256": lock_digest}
     if local_python is not None:
         # An explicit override is a pin. Fail closed rather than silently using another Runtime.
         python = local_python.absolute()
-        revision = _probe(python, version, stop_requested=stop_requested)
+        try:
+            revision = _probe(python, version, stop_requested=stop_requested)
+        except AcquisitionCancelled:
+            raise
+        except (AcquisitionError, OSError, ValueError, KeyError, TypeError) as exc:
+            raise AcquisitionError("explicit Core interpreter failed its compatibility check",
+                                   reason="core_local_incompatible") from exc
         return {**evidence, "binding_schema_version": revision, "source": "local", "python": str(python)}
 
     entry = (cache_dir or _default_cache()).absolute() / version / lock_digest
@@ -334,7 +370,11 @@ def resolve_core(
                 pass
 
         if saved is None and wheelhouse is None and offline:
-            raise AcquisitionError("offline cache miss: no verified wheels or offline wheelhouse")
+            if artifacts.exists():
+                raise AcquisitionError("offline cache miss: cached wheels failed integrity verification",
+                                       reason="core_integrity_mismatch")
+            raise AcquisitionError("offline cache miss: no verified wheels or offline wheelhouse",
+                                   reason="core_offline_cache_miss")
         generation = entry / uuid.uuid4().hex
         generation.mkdir()
         pins = generation / "requirements.txt"
@@ -356,7 +396,8 @@ def resolve_core(
             index = ["--index-url", "https://pypi.org/simple"]
             if wheelhouse is not None:
                 # pip parses HTML in find-links directories even with --no-index.
-                staged = _stage_wheels(wheelhouse, generation / "source-wheels", stop_requested)
+                staged = _stage_wheels(wheelhouse, generation / "source-wheels", stop_requested,
+                                       allowed_hashes=allowed_hashes)
                 index = ["--no-index", "--find-links", str(staged)]
             _run(installer, [*pip, "download", *locked, *index, "--dest", str(wheels)],
                  step="obtain compatible hash-pinned wheels", cwd=generation, stop_requested=stop_requested)

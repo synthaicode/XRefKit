@@ -1,6 +1,4 @@
-"""Interactive Codex Desktop adapter for the bounded stub workflow."""
-
-from __future__ import annotations
+"""Source-only Desktop adapter for stub and historical pilot tests."""
 
 import argparse
 from contextlib import closing, redirect_stdout
@@ -16,67 +14,25 @@ from uuid import UUID
 
 from . import host
 from .acquisition import AcquisitionCancelled, AcquisitionError, resolve_core
+from .desktop_launcher import _acquisition_stop, _emit, _origin
 from .desktop_pilot import PILOT_CASES, STOP_FOLLOWUPS
 
 
-_STARTUP_XID = "C3A1F78D9B22"
-
-
-def _acquisition_stop(thread: str, turn: str):
-    rollout = host._local_rollout(thread)
-    offset = 0
-    checked_at = float("-inf")
-    stopped = False
-
-    def stopped_by_host():
-        nonlocal offset, checked_at, stopped
-        now = monotonic()
-        if not stopped and now - checked_at >= 0.1:
-            stopped, offset = host._read_abort(rollout, turn, offset)
-            checked_at = now
-        return stopped
-
-    return stopped_by_host
-
-
-def _core_startup(args: argparse.Namespace, stop_requested) -> dict:
+def _fixture_core_startup(args, stop_requested):
+    """Verify the source test's startup document and resolve its fixture lock."""
     with args.core_startup_file.open("rb") as stream:
         content = stream.read(20001)
     digest = hashlib.sha256(content).hexdigest()
-    if (
-        len(content) > 20000 or digest != args.core_startup_sha256
-        or f"<!-- xid: {_STARTUP_XID} -->" not in content.decode("utf-8-sig").splitlines()
-    ):
-        raise AcquisitionError("Core startup contract does not match the reviewed source")
+    if (len(content) > 20000 or digest != args.core_startup_sha256
+            or b"<!-- xid: C3A1F78D9B22 -->" not in content.removeprefix(b"\xef\xbb\xbf").splitlines()):
+        raise AcquisitionError("fixture startup contract mismatch")
     ready = resolve_core(
         args.core_lock, local_python=args.core_python, cache_dir=args.core_cache_dir,
         wheelhouse=args.core_wheelhouse, offline=True, stop_requested=stop_requested,
     )
-    return {
-        "status": "core_runtime_ready",
-        "source": ready["source"],
-        "version": ready["version"],
-        "target": ready["target"],
-        "binding_schema_version": ready["binding_schema_version"],
-        "lock_sha256": ready["lock_sha256"],
-        "startup_xid": _STARTUP_XID,
-        "startup_sha256": digest,
-    }
-
-
-def _emit(payload: dict) -> None:
-    print(json.dumps(payload), flush=True)
-
-
-def _origin(thread: str, turn: str) -> bool:
-    _emit({"status": "verify_origin", "thread_id": thread, "turn_id": turn})
-    try:
-        snapshot = json.loads(input())
-    except (EOFError, ValueError):
-        return False
-    return isinstance(snapshot, dict) and (
-        snapshot.get("hostId"), snapshot.get("threadId"), snapshot.get("turnId"), snapshot.get("status")
-    ) == ("local", thread, turn, "inProgress")
+    fields = ("source", "version", "target", "binding_schema_version", "lock_sha256")
+    return {"status": "core_runtime_ready", **{key: ready[key] for key in fields},
+            "startup_xid": "C3A1F78D9B22", "startup_sha256": digest}
 
 
 def _host(arguments: list[str], *, observer=None) -> dict:
@@ -150,20 +106,13 @@ def _resume(journal: Path, thread: str, turn: str, seconds: float, provider: str
             "disposition": disposition, "result_saved": bool(saved), "result_claimed": bool(claimed)}
 
 
-def offline_main() -> int:
-    """Start the packaged Desktop workflow with the bundled offline profile."""
-    return main(sys.argv[1:], packaged=True)
-
-
-def main(argv: list[str], *, packaged: bool = False) -> int:
-    from .distribution import CORE_LOCK, STARTUP_CONTRACT, STARTUP_SHA256
-
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=not packaged)
-    parser.add_argument("--journal", required=True, type=Path)
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--journal", type=Path)
     parser.add_argument("--turn-id", required=True)
-    parser.add_argument("--core-lock", type=Path, default=CORE_LOCK if packaged else None, help="reviewed Core lock for offline Desktop startup")
-    parser.add_argument("--core-startup-file", type=Path, default=STARTUP_CONTRACT if packaged else None, help="explicit trusted startup contract")
-    parser.add_argument("--core-startup-sha256", default=STARTUP_SHA256 if packaged else None, help="reviewed SHA-256 for the startup contract bytes")
+    parser.add_argument("--core-lock", type=Path, help="reviewed Core lock for offline Desktop startup")
+    parser.add_argument("--core-startup-file", type=Path, help="explicit trusted startup contract")
+    parser.add_argument("--core-startup-sha256", help="reviewed SHA-256 for the startup contract bytes")
     parser.add_argument("--core-python", type=Path, help="trusted local Core interpreter")
     parser.add_argument("--core-cache-dir", type=Path)
     parser.add_argument("--core-wheelhouse", type=Path, help="local source for the offline Core cache")
@@ -172,11 +121,11 @@ def main(argv: list[str], *, packaged: bool = False) -> int:
     parser.add_argument("--reconcile-seconds", type=float, default=35)
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--resume-and-rollback", action="store_true")
-    parser.set_defaults(pilot_case=None, reconcile_usage=False)
-    if not packaged:
-        action.add_argument("--reconcile-usage", action="store_true")
-        parser.add_argument("--pilot-case", choices=PILOT_CASES)
+    action.add_argument("--reconcile-usage", action="store_true")
+    parser.add_argument("--pilot-case", choices=PILOT_CASES)
     args = parser.parse_args(argv)
+    if args.journal is None:
+        parser.error("--journal is required")
     if args.core_lock is None and any((args.core_python, args.core_cache_dir, args.core_wheelhouse,
                                      args.core_startup_file, args.core_startup_sha256)):
         parser.error("Core startup options require --core-lock")
@@ -232,7 +181,7 @@ def main(argv: list[str], *, packaged: bool = False) -> int:
             stopped = _acquisition_stop(thread, turn)
             if stopped():
                 raise AcquisitionCancelled("Core acquisition stopped")
-            _emit(_core_startup(args, stopped))
+            _emit(_fixture_core_startup(args, stopped))
         except AcquisitionCancelled:
             _emit({"status": "hold", "reason": "core_acquisition_stopped"})
             return 2

@@ -1,34 +1,10 @@
 """Owner-bound readback and audit for the Windows Desktop pilot."""
 
 from contextlib import closing
-import csv
-import ctypes
-import os
-from pathlib import Path
-import re
 import sqlite3
-import subprocess
 
+from .desktop_host import authenticated_owner
 from .desktop_pilot import INPUT_LIMIT, OUTPUT_LIMIT, POLL_LIMIT, STOP_FOLLOWUPS, STOP_RETRY_INPUT_LIMIT, TERMINAL, inspect_unsettled_response
-
-
-def authenticated_owner():
-    if os.name != "nt":
-        return None
-    directory = ctypes.create_unicode_buffer(32768)
-    length = ctypes.windll.kernel32.GetSystemDirectoryW(directory, len(directory))
-    if not 0 < length < len(directory):
-        return None
-    try:
-        output = subprocess.run(
-            [str(Path(directory.value) / "whoami.exe"), "/user", "/fo", "csv", "/nh"],
-            capture_output=True, check=True, timeout=5,
-        ).stdout.decode("mbcs")
-        identity, = csv.reader(output.splitlines())
-        sid = identity[1]
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        return None
-    return sid if re.fullmatch(r"S-1-(?:[0-9]+-)*[0-9]+", sid) else None
 
 
 def bind_owner(database, journal, execution, project):
