@@ -70,6 +70,137 @@ current standing PM decision can select the bounds in advance as described below
 Neither new method
 sends external messages, assigns stakeholders or changes plans automatically.
 
+## Optional PM output cycle
+
+Use this procedure when the next scope and schedule reviews depend on a
+choice between options. Reuse sections of existing records. A single table
+can cover several areas, and the Python adapter is optional.
+
+### Prepare the review
+
+1. In `progress_rules_setup`, confirm the format, destination, sharing method
+   and completion rules. Map each output to a section the next reader can open.
+   In `pm_coordination_setup`, confirm who supplies evidence, who decides,
+   the bounds and expiry of delegation, and where decisions are recorded.
+2. Have the responsible owners compare each option with the same baseline.
+   Use `current_artifact_assessment` for observations and
+   `stakeholder_agreement_point_design` for questions needing agreement.
+   If representation changes, use `stakeholder_change_handoff` and recheck
+   authority in PM setup before relying on a new decision.
+3. Give the PM the options, exact source revisions and open questions together.
+   Cover each area below, including why an area does not apply or who will
+   determine whether it applies.
+
+| Area | What to show for the decision |
+| --- | --- |
+| `scope_difference` | Compare retained, added, changed and excluded functions. Identify new connections and the checks required for each. |
+| `schedule` | Identify the baseline and proposed plan, dependencies, durations, observation date and forecast impact. Keep the approved baseline identifiable. |
+| `cost` | Cite prices, currency, period and quantity assumptions. Separate fixed costs from usage estimates and identify missing volume evidence. |
+| `roles` | Name the delivery, review, decision and follow-up owners and the limits of their authority. |
+| `quality` | Link observable criteria, verification results, outstanding checks and the person responsible for acceptance. |
+| `external_commitments` | Identify the counterparty, terms, dates and evidence of agreement. Distinguish a proposed promise from a confirmed obligation. |
+| `risks_issues_changes` | Link each risk, issue or change to its impact, response, owner and next review. Keep Brownfield findings and technical impact evidence with their producers. |
+
+### Bind the choice to the reviewed revision
+
+For Python intake, set `schema` to `project_management.decision_cycle/v1`.
+Supply a nonblank `cycle_id`, positive integer `revision`, `sources`, `areas`,
+`options` and `choice_ref`. Use null for `choice_ref` until a choice record
+exists. All references use local keys in `sources`. Keep each reference list
+free of duplicates.
+
+- Each source specifies nonblank text for `artifact`, `revision`, `section`,
+  `authority` and `resolver` (the owner of retrieval problems). Its `selection`
+  has a `mode` of `exact` or `current` and a `conditions` list of unique names.
+- Key `areas` by all seven names above. Each value has `applicability` with
+  `status` and a nonblank `reason`, plus `source_refs` and `unknowns` lists.
+  Use `applicable` with sources or an explicit unknown, `not_applicable` with
+  the reason, or `unknown` with a follow-up. Each unknown supplies `question`,
+  `resolver` and `next_action`.
+- Supply at least one option. Give each a unique `id`, a `label` and nonempty
+  source lists for `retained_functionality`, `cost_basis`, `schedule_effects`
+  and `evidence_refs`. Include `added_connection_checks` and `decision_refs`
+  even when empty. For an optional `schedule_comparison`, choose distinct
+  `before_ref` and `after_ref` from that option's `schedule_effects`.
+
+In `pm_decision_coordination`, present the revision to the authorized person.
+Record their choice separately and point `choice_ref` to its source. Its
+`content` contains `cycle_id`, `cycle_revision`, `option_id`, `option_digest`,
+`status` (`proposed`, `rejected` or `adopted`), a named `actor`, a readable
+`authority_ref` and a `conditions` list. Capture `option_digest(cycle, option_id)`
+at decision time. It binds the option, all seven areas and their referenced
+selectors. If these change, preserve the old record and submit a new revision
+for decision. Recomputing the stored digest during intake would hide changes.
+
+Give each choice condition a unique `id`, `status` (`met`, `unmet` or `unknown`),
+`evidence_refs`, `resolver` and `next_action`. A `met` condition requires
+evidence references. Carry unresolved conditions forward separately from
+source selection checks.
+
+### Read the records and hand off the result
+
+Pass a read-only callable as `resolver`. It receives a detached source
+descriptor for each declared source. Retrieve the actual section under the
+project's access and verification rules. Raise `LookupError` for missing or
+ambiguous records. Return a dictionary with exactly these fields.
+
+- `artifact`, `revision`, `section` and `authority` must match the request.
+- `current_revision` must equal the requested revision for `current`. For
+  `exact`, a newer head or null is allowed. Read the pinned revision in either case.
+- `condition_results` maps each requested selection condition to its observed
+  result. Every requested condition must be `met`.
+- `content` holds the retrieved section. For schedule comparisons use an object
+  with a scheduler `plan` and optional `snapshot`. For immutable history,
+  `load_schedule_record(history_root, source)` reads an indexed record after
+  verifying history. Pass the history entry's relative `source` path.
+
+Try this offline from the repository root with the Project Management and
+Brownfield packages and their Core dependency available. The example supplies
+synthetic records and a resolver you can replace with your own.
+
+```python
+from integration.brownfield_project_management.examples.external_service_cycle import (
+    fixture, resolver_for,
+)
+from xrefkit_skills_project_management.cycle import prepare_next_cycle, validate_cycle
+
+cycle, records, _ = fixture()
+review = prepare_next_cycle(validate_cycle(cycle), resolver_for(records))
+print(review["status"], review["selected_option"])
+for gap in review["source_gaps"]:
+    print(gap["source_ref"], gap["reason"], gap["resolver"], gap["next_action"])
+if review["schedule_review"] and review["schedule_review"]["comparison"]:
+    print(review["schedule_review"]["comparison"]["finish_delta_calendar_days"])
+```
+
+Expect `review_proposal_with_conditions`, `external` and a five-calendar-day
+delay. Retain local search and viewing, add connection verification and return
+the usage estimate to the PM with both open choice conditions still visible.
+
+`validate_cycle` returns a detached copy or raises `CycleError` for an invalid
+envelope. `prepare_next_cycle` also validates the input. Read its
+`project_management.next_cycle_review/v1` result as follows.
+
+- For `awaiting_choice` (absent or proposed choice) or `choice_rejected`,
+  return to the PM with no selection or reviews.
+- For `needs_resolution`, route each `source_gaps` entry to its resolver and
+  repeat intake after correction. An invalid choice blocks selection. A valid
+  adoption may still have gaps in its supporting records. If either schedule
+  fails, both comparisons stay null.
+- For `review_proposal` or `review_proposal_with_conditions`, pass the cycle
+  ID and revision, `selected_option`, `areas`, `resolved_sources`, `unknowns`
+  and `conditions` with the reviews. The conditional result retains open
+  questions or unmet or unknown conditions. Send `scope_review` to
+  `requirements_discovery_coordination` for scope and investigation follow-up.
+  Send `schedule_review` to `work_progress_coordination` for schedule review.
+  Check both `comparison` for dates and forecasts and `plan_comparison` for
+  task and evidence changes even when dates stay fixed.
+
+The adapter writes nothing. The digest cannot authenticate external bytes
+or human authority. Owners still verify evidence and quality. Progress
+coordination evaluates readiness separately. No result clears a hold,
+approves a plan, changes a baseline or authorizes work.
+
 ## Goal and Issue plan review
 
 For an Epic or other work that spans multiple Issues, review the goal and
