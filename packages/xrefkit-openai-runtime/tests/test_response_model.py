@@ -154,22 +154,52 @@ def test_invalid_model_never_releases_result_or_budget(
     assert wire.sends == 1
 
 
+def detached_stop(origin, wire, monkeypatch):
+    monkeypatch.setattr(watch, "monotonic", wire.time)
+    monkeypatch.setattr(watch, "sleep", wire.advance)
+    rollout = origin[0].with_name("rollout")
+    rollout.write_text(json.dumps(dict(type="event_msg", payload=dict(type="turn_aborted", turn_id="turn"))) + "\n")
+    watch.watch_local_stop(rollout, *origin, 130, cancel_project=POLICY.project,
+                           cancel_before=130, cancel_timeout=2)
+
+
+@pytest.mark.parametrize("route,cost", [("direct", 14), ("direct", None), ("detached", None)])
+def test_stop_racing_verified_wire_completion(origin, recorder, desktop_wire, monkeypatch, route, cost):
+    wire = desktop_wire
+    wire.expect("POST", CREATE, reply("queued", tokens=None))
+    first = execute(origin)
+    if route == "direct" and cost is None:
+        monkeypatch.setattr(PurposePolicy, "cost", lambda *_: None)
+    wire.expect("POST", CANCEL, reply("completed", A, "completed during Stop"))
+    for _ in range(2):
+        if route == "detached":
+            detached_stop(origin, wire, monkeypatch)
+        else:
+            assert backend().record_verified_stop(*origin)["status"] == "stopped"
+        result = execute(origin)
+        assert result["status"] == "stopped" and result["response_id"] == RID
+        assert result["provider_status"] == "completed" and result["cost_microusd"] == cost
+    assert execute(origin, retry_of=first["attempt_id"])["status"] == "stopped"
+    assert handoff_result(*origin, lambda: True, recorder.accept) == "origin_stopped"
+    assert recorder.offers == []
+    assert recover_saved_result(*origin, "other")["status"] == "hold"
+    check_journal(origin[0], cost, "completed during Stop")
+    assert recover_saved_result(*origin, "owner")["result"] == "completed during Stop"
+    check_journal(origin[0], cost, "completed during Stop", accesses=1)
+    assert wire.calls == [("POST", CREATE), ("POST", CANCEL)]
+
+
 @pytest.mark.parametrize("model", [OMIT, B])
 @pytest.mark.parametrize("status", ["cancelled", "completed"])
 def test_detached_stop_rejects_unpriced_wrong_model(
     origin, recorder, desktop_wire, monkeypatch, model, status,
 ):
     wire = desktop_wire
-    monkeypatch.setattr(watch, "monotonic", wire.time)
-    monkeypatch.setattr(watch, "sleep", wire.advance)
-    rollout = origin[0].with_name("rollout")
-    rollout.write_text(json.dumps(dict(type="event_msg", payload=dict(type="turn_aborted", turn_id="turn"))) + "\n")
     wire.expect("POST", CREATE, reply("queued", tokens=None))
     first = execute(origin)
     wire.expect("POST", CANCEL, reply(status, model, "bad cancellation"))
     for _ in range(2):
-        watch.watch_local_stop(rollout, *origin, 130, cancel_project=POLICY.project,
-                               cancel_before=130, cancel_timeout=2)
+        detached_stop(origin, wire, monkeypatch)
         result = execute(origin)
         assert result["status"] == "stopped" and result["response_id"] == RID
         assert result["provider_status"] != status
@@ -379,6 +409,41 @@ def seed_legacy(journal, thread, turn, cost):
                    (execution, POLICY.purpose, RID, cost))
         db.execute("INSERT INTO desktop_result_v1 VALUES (?, 'stale')", (execution,))
     return execution
+
+
+@pytest.mark.parametrize("cost", [None, 7])
+@pytest.mark.parametrize("first", ["replay", "automatic", "no_retrieval", "deliver", "recover"])
+def test_first_access_to_legacy_result(desktop, desktop_wire, recorder, cost, first):
+    journal, thread, turn, run, _ = desktop
+    execution = seed_legacy(journal, thread, turn, cost)
+    origin = journal, execution, thread, turn
+    if cost is not None:
+        forbid_resettlement(journal)
+
+    if first in ("replay", "automatic", "no_retrieval"):
+        if first == "replay":
+            held = execute(origin)
+        elif first == "automatic":
+            held = run()
+        else:
+            held = reconcile_usage(*origin, "owner", None)
+        assert held["status"] == "hold_reconciliation"
+        assert desktop_wire.calls == []
+        assert_blocked(origin, recorder)
+        assert rows(journal, "desktop_submission_v1", "response_id,reservation,cost") == [(RID, 560, cost)]
+        return
+
+    fresh = lookup(origin, desktop_wire, reply(text="first verified output", tokens=18))
+    assert fresh["status"] == "settled" and fresh["cost_microusd"] == (cost or 22)
+    if first == "deliver":
+        assert run("--deliver-saved-result", execution, code=0)["status"] == "handed_off"
+        assert recorder.offers == [[thread, turn, "first verified output"]]
+    else:
+        assert backend().record_verified_stop(*origin)["status"] == "stopped"
+        assert recover_saved_result(*origin, "owner")["result"] == "first verified output"
+        assert recorder.offers == []
+    assert desktop_wire.calls == [("GET", READ)]
+    assert rows(journal, "desktop_recovery_audit_v1", "owner") == ([("owner",)] if first == "recover" else [])
 
 
 @pytest.mark.parametrize("cost", [None, 7])
