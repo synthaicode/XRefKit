@@ -58,8 +58,8 @@
     },
     {
       "source": "docs/packs/project-management/entry.md",
-      "source_sha256": "0df467558c268238f835b0a7d041d2a9502cb1ec4ef81cda367aa6f8d5424f20",
-      "packaged_sha256": "0df467558c268238f835b0a7d041d2a9502cb1ec4ef81cda367aa6f8d5424f20"
+      "source_sha256": "bdfcfbfd15ad74f964b4323cd03f0eeadd25ae48d91839c79f6417ef6f56b1ff",
+      "packaged_sha256": "bdfcfbfd15ad74f964b4323cd03f0eeadd25ae48d91839c79f6417ef6f56b1ff"
     },
     {
       "source": "docs/packs/project-management/scheduling.md",
