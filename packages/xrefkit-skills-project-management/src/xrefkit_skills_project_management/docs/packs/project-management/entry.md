@@ -70,6 +70,53 @@ current standing PM decision can select the bounds in advance as described below
 Neither new method
 sends external messages, assigns stakeholders or changes plans automatically.
 
+## Goal and Issue plan review
+
+For an Epic or other work that spans multiple Issues, review the goal and
+the Issue plan before authorizing implementation.
+
+An Epic can coordinate several Issues toward a shared outcome. Each delivery
+Issue has one goal and one independently assessable completion decision.
+Keep tasks together when they are all needed to reach that goal. When two
+outcomes can be accepted or deferred independently, give them separate
+Issues, connect them through their handoff, and track their status separately.
+During plan review, apply this check to existing Issues before deciding
+which to retain, narrow, or split. Preserve prior evidence with the outcome
+it supports.
+
+1. **Review the goal.** In the parent Issue, state who needs the outcome,
+   what they must be able to do, the scope, and the observable completion
+   conditions. Walk through the intended user or operator flow and check
+   that its outcome satisfies the stated goal. Record the reviewed revision,
+   reviewer, decision, and any conditions using the existing PM decision route.
+2. **Map the work to the goal.** Keep one current map in the parent Issue
+   or link the authoritative PM plan revision from it. Follow the flow from
+   the first user action through the result. For each step and completion
+   condition, identify its Issue, owner, required input or predecessor,
+   deliverable, receiving Issue, and acceptance evidence. Identify who will
+   verify the whole flow and what common candidate or baseline they will use.
+3. **Review the Issue plan.** Read each current Issue body against the map.
+   Keep its purpose, scope, inputs, deliverables, acceptance conditions, and
+   handoff together in the current work record. Keep historical evidence
+   linked. Check for missing or overlapping work, conflicting criteria,
+   and handoffs whose recipient cannot use the proposed output. Record
+   findings and their disposition against the reviewed plan revision.
+4. **Use the reviewed map during delivery.** Resolve blocking findings
+   before starting the affected implementation. For design reviews and
+   progress reports, identify the current map step, its contribution to the
+   goal, the next handoff, and any remaining evidence. Review affected rows
+   again when the goal, scope, dependencies, or acceptance conditions change.
+
+### Work discovered during progress review
+
+When a progress review identifies a concrete obstacle whose resolution can
+be tracked and verified independently, add a separate work item with one
+goal. Record the affected Issue, the observed obstacle, the next owner,
+the evidence needed to clear it, and the work that can resume once it is
+cleared. Reuse an existing work item that has the same goal. Link the
+dependency in the current plan and track the resolution separately from
+the affected Issue. Continue unaffected work within its approved scope.
+
 ## Implementation and verification sequence
 
 For work that changes code, plan and record the following stages in order.
