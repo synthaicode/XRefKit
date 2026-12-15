@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 
-from .desktop_dispatch import ProviderReceipt, _SETTLED_COST, apply_retrieved_receipt
+from .desktop_dispatch import ProviderReceipt, _SETTLED_COST, apply_retrieved_receipt, verified_result
 
 
 def reconcile_usage(
@@ -81,7 +81,4 @@ def reconcile_usage(
 
 
 def _has_result(db, execution):
-    # Older journals create the result table lazily on first saved output.
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_result_v1'").fetchone():
-        return False
-    return db.execute("SELECT 1 FROM desktop_result_v1 WHERE execution=?", (execution,)).fetchone() is not None
+    return verified_result(db, execution) is not None

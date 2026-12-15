@@ -2,7 +2,8 @@
 
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import json
 from pathlib import Path
 import sqlite3
 from time import monotonic
@@ -36,6 +37,8 @@ class ProviderReceipt:
     cost_microusd: int | None
     result_text: str | None = None
     background: bool = False
+    # Trusted in-process providers need no wire metadata.
+    verified_model: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -71,11 +74,17 @@ class DesktopDispatch:
             if existing is not None:
                 attempt, predecessor = _current_attempt(db, execution, existing)
                 if retry_of is None or retry_of == predecessor:
-                    return dict(_outcome(execution, *existing), attempt_id=attempt)
+                    outcome = dict(_outcome(execution, *existing), attempt_id=attempt)
+                    if existing[1] == "completed" and verified_result(db, execution) is None:
+                        outcome["status"] = "hold_reconciliation"
+                    return outcome
             if retry_of is not None and (retry_of != attempt or existing != (None, "not_submitted", 0)):
                 return {"status": "hold", "reason": "retry_not_eligible", "execution_id": execution}
             if not can_send():
                 return {"status": "hold", "reason": "desktop_send_disabled", "execution_id": execution}
+            original = execution_model(db, execution)
+            if original is not None and request.model != original:
+                return {"status": "hold", "reason": "model_unconfirmed", "execution_id": execution}
             quote = self.quote(request)
             if not quote.purpose or not all(
                 type(value) is int and 0 <= value < 2**63
@@ -95,6 +104,8 @@ class DesktopDispatch:
                 "INSERT INTO desktop_attempt_v1(attempt_id, execution, retry_of, purpose, reservation) "
                 "VALUES(?, ?, ?, ?, ?)", (attempt, execution, retry_of, quote.purpose, quote.reservation_microusd),
             )
+            db.execute("INSERT OR IGNORE INTO desktop_model_v1(execution, expected_model) VALUES (?, ?)",
+                       (execution, request.model))
             # Only a proved-unsent, zero-cost predecessor can be replaced. The ledger
             # continues to charge the current claim; history retains each reservation.
             db.execute("""
@@ -134,6 +145,8 @@ class DesktopDispatch:
             return dict(_outcome(execution, None, None, None), attempt_id=attempt)
         with db:
             db.execute("BEGIN IMMEDIATE")
+            if receipt.verified_model is not None and receipt.verified_model != request.model:
+                receipt = ProviderReceipt(receipt.response_id, "model_unconfirmed", None)
             _record_receipt(db, execution, quote.reservation_microusd, receipt)
             if receipt.background is True:
                 db.execute("INSERT INTO desktop_background_v1 VALUES (?)", (execution,))
@@ -216,6 +229,11 @@ def apply_retrieved_receipt(db, execution: str, receipt: ProviderReceipt) -> dic
     if prior is None or prior[0] is None or prior[0] != receipt.response_id:
         return {"status": "hold", "reason": "response_unconfirmed", "execution_id": execution}
     response_id, status, cost, reservation = prior
+    model = execution_model(db, execution)
+    if (receipt.status == "model_unconfirmed" or model is None
+            or receipt.verified_model is not None and receipt.verified_model != model):
+        return {"status": "hold_reconciliation", "reason": "model_unconfirmed",
+                "execution_id": execution, "response_id": response_id, "cost_microusd": cost}
     if status == "queued" and receipt.status == "in_progress":
         db.execute("UPDATE desktop_submission_v1 SET provider_status=? WHERE execution=?",
                    (receipt.status, execution))
@@ -286,6 +304,7 @@ def _prepare_dispatch(db):
             provider_status TEXT, cost INTEGER
         )
     """)
+    _prepare_models(db)
     db.execute("CREATE TABLE IF NOT EXISTS desktop_background_v1 (execution TEXT PRIMARY KEY)")
     _prepare_stops(db)
 
@@ -345,8 +364,49 @@ def _record_receipt(db, execution, reservation, receipt):
     _save_result(db, execution, receipt)
 
 
+def _prepare_models(db):
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS desktop_model_v1 (
+            execution TEXT PRIMARY KEY, expected_model TEXT NOT NULL,
+            result_model TEXT, result_response_id TEXT
+        )
+    """)
+
+
+def execution_model(db, execution):
+    """Use the original claim or the retained purpose policy for older journals."""
+    tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "desktop_model_v1" in tables:
+        row = db.execute("SELECT expected_model FROM desktop_model_v1 WHERE execution=?",
+                         (execution,)).fetchone()
+        if row:
+            return row[0]
+    if "desktop_authority_v1" in tables:
+        row = db.execute("SELECT policy FROM desktop_authority_v1 WHERE execution=?", (execution,)).fetchone()
+        if row:
+            return json.loads(row[0])["model"]
+    return None
+
+
+def verified_result(db, execution):
+    tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {"desktop_result_v1", "desktop_model_v1", "desktop_submission_v1"} <= tables:
+        return None
+    return db.execute("""
+        SELECT r.result_text FROM desktop_result_v1 r
+        JOIN desktop_model_v1 m USING (execution)
+        JOIN desktop_submission_v1 s USING (execution)
+        WHERE r.execution=? AND m.result_model=m.expected_model
+          AND m.result_response_id=s.response_id AND s.provider_status='completed'
+    """, (execution,)).fetchone()
+
+
 def _save_result(db, execution, receipt):
     if receipt.status == "completed" and receipt.result_text is not None:
+        if verified_result(db, execution) is not None:
+            return
+        model = execution_model(db, execution)
+        _prepare_models(db)
         db.execute("""
             CREATE TABLE IF NOT EXISTS desktop_result_v1 (
                 execution TEXT PRIMARY KEY REFERENCES desktop_submission_v1(execution),
@@ -354,9 +414,16 @@ def _save_result(db, execution, receipt):
             )
         """)
         db.execute(
-            "INSERT INTO desktop_result_v1 VALUES (?, ?) ON CONFLICT(execution) DO NOTHING",
+            "INSERT INTO desktop_result_v1 VALUES (?, ?) ON CONFLICT(execution) "
+            "DO UPDATE SET result_text=excluded.result_text",
             (execution, receipt.result_text),
         )
+        # Write proof only in the transaction that writes the corresponding text.
+        db.execute("""
+            INSERT INTO desktop_model_v1(execution, expected_model, result_model, result_response_id)
+            VALUES (?, ?, ?, ?) ON CONFLICT(execution) DO UPDATE SET
+                result_model=excluded.result_model, result_response_id=excluded.result_response_id
+        """, (execution, model, receipt.verified_model or model, receipt.response_id))
 
 
 def _outcome(execution, response_id, provider_status, cost):

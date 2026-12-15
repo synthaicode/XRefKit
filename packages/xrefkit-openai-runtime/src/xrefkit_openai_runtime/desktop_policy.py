@@ -79,7 +79,9 @@ class PurposePolicy:
         return (counts[0] * self.input_nanousd_per_token + counts[1] * self.output_nanousd_per_token + 999) // 1000
 
     def dispatch(self, *, deadline, can_generate=None):
-        transport = ResponsesTransport(self.project, self.cost, 10, self.max_output_tokens).dispatch(
+        transport = ResponsesTransport(
+            self.project, self.cost, 10, self.max_output_tokens, expected_model=self.model,
+        ).dispatch(
             self.quote, cancel_before=deadline,
         )
         if can_generate is None:

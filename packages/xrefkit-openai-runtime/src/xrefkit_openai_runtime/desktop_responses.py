@@ -19,6 +19,7 @@ class ResponsesTransport:
     estimate_cost: Callable[[dict], int | None]
     timeout: float
     max_output_tokens: int | None = None
+    expected_model: str | None = None
 
     def dispatch(
         self, quote: Callable[[Request], BudgetQuote], *, cancel_before: float | None = None,
@@ -55,6 +56,12 @@ class ResponsesTransport:
                 or not isinstance(status, str) or status not in _STATUS):
             raise OSError("Responses receipt does not match the requested operation")
 
+        model = payload.get("model")
+        expected = body["model"] if expected_id is None else self.expected_model
+        if not isinstance(model, str) or not model.strip() or model != expected:
+            # Keep a valid generation ID without accepting even a pending status.
+            return ProviderReceipt(response_id, "model_unconfirmed", None)
+
         usage = payload.get("usage")
         cost = None
         if isinstance(usage, dict) and status in _TERMINAL:
@@ -65,7 +72,7 @@ class ResponsesTransport:
                 pass
         return ProviderReceipt(
             response_id, status, cost, _text_output(payload) if status == "completed" else None,
-            payload.get("background") is True,
+            payload.get("background") is True, verified_model=model,
         )
 
 

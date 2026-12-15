@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from . import desktop_host as host
-from .desktop_dispatch import restore_stop_for_recovery
+from .desktop_dispatch import restore_stop_for_recovery, verified_result
 
 
 def _has_stop(db, execution):
@@ -31,13 +31,7 @@ def handoff_result(
                 return "origin_unconfirmed"
             if _has_stop(db, execution):
                 return "origin_stopped"
-            if db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'desktop_result_v1'"
-            ).fetchone() is None:
-                return "result_unavailable"
-            result = db.execute(
-                "SELECT result_text FROM desktop_result_v1 WHERE execution = ?", (execution,),
-            ).fetchone()
+            result = verified_result(db, execution)
             if result is None:
                 return "result_unavailable"
             db.execute("""
@@ -71,12 +65,11 @@ def _bound_result(db, execution, thread, turn, owner):
     tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if not {"desktop_request_v1", "desktop_owner_v1", "desktop_result_v1"} <= tables:
         return None
-    return db.execute("""
-        SELECT r.result_text FROM desktop_request_v1 q
-        JOIN desktop_owner_v1 o USING (execution)
-        JOIN desktop_result_v1 r USING (execution)
+    bound = db.execute("""
+        SELECT 1 FROM desktop_request_v1 q JOIN desktop_owner_v1 o USING (execution)
         WHERE q.execution = ? AND q.thread = ? AND q.turn = ? AND o.owner = ?
     """, (execution, thread, turn, owner)).fetchone()
+    return verified_result(db, execution) if bound else None
 
 
 def recover_saved_result(

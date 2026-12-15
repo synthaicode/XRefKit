@@ -10,7 +10,7 @@ import sys
 from time import monotonic, sleep
 
 from . import desktop_host as host
-from .desktop_dispatch import record_verified_stop
+from .desktop_dispatch import execution_model, record_verified_stop
 from .desktop_responses import ResponsesTransport
 
 
@@ -24,11 +24,13 @@ def watch_local_stop(
     cancel = None
     if cancel_project and cancel_before and cancel_timeout:
         def cancel(response_id):
+            with closing(sqlite3.connect(journal.resolve().as_uri() + "?mode=rw", uri=True)) as db:
+                model = execution_model(db, execution)
             remaining = cancel_before - monotonic()
             if remaining <= 0:
                 raise TimeoutError("cancellation deadline expired")
             return ResponsesTransport(
-                cancel_project, lambda _: None, min(remaining, cancel_timeout),
+                cancel_project, lambda _: None, min(remaining, cancel_timeout), expected_model=model,
             ).cancel(response_id)
 
     while monotonic() < until:
