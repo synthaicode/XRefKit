@@ -10,12 +10,12 @@ from xrefkit_openai_runtime.desktop_responses import ResponsesTransport, host
 def test_routes_use_original_identity_and_confirmed_usage(monkeypatch):
     calls = []
     receipts = iter([
-        {"id": "resp_original", "status": "queued", "background": True, "usage": None},
-        {"id": "resp_original", "status": "completed", "background": True,
+        {"model": "effective-model", "id": "resp_original", "status": "queued", "background": True, "usage": None},
+        {"model": "effective-model", "id": "resp_original", "status": "completed", "background": True,
          "usage": {"input_tokens": 19, "output_tokens": 13},
          "output": [{"type": "message", "role": "assistant",
                      "content": [{"type": "output_text", "text": "result"}]}]},
-        {"id": "resp_original", "status": "cancelled", "background": True, "usage": None},
+        {"model": "effective-model", "id": "resp_original", "status": "cancelled", "background": True, "usage": None},
     ])
 
     def wire(method, path, timeout, body, *, project):
@@ -23,7 +23,7 @@ def test_routes_use_original_identity_and_confirmed_usage(monkeypatch):
         return 200, next(receipts)
 
     monkeypatch.setattr(host, "_background_request", wire)
-    transport = ResponsesTransport("fixture-project", lambda value: value["usage"]["output_tokens"], 3)
+    transport = ResponsesTransport("fixture-project", lambda value: value["usage"]["output_tokens"], 3, expected_model="effective-model")
     assert transport.submit("execution", Request("new", "effective-model", "task")) == ProviderReceipt(
         "resp_original", "queued", None, background=True,
     )
@@ -43,8 +43,8 @@ def test_routes_use_original_identity_and_confirmed_usage(monkeypatch):
 
 
 @pytest.mark.parametrize("reply", [
-    (200, {"id": "resp_other", "status": "cancelled"}),
-    (200, {"id": "resp_original", "status": {"unexpected": True}}),
+    (200, {"model": "effective-model", "id": "resp_other", "status": "cancelled"}),
+    (200, {"model": "effective-model", "id": "resp_original", "status": {"unexpected": True}}),
     (429, {"error": {"message": "fixture failure"}}),
     HTTPException("fixture connection interrupted"),
 ])
@@ -58,7 +58,7 @@ def test_retrieval_failure_holds_without_retry(monkeypatch, reply):
         return reply
 
     monkeypatch.setattr(host, "_background_request", wire)
-    transport = ResponsesTransport("fixture-project", lambda _: None, 3)
+    transport = ResponsesTransport("fixture-project", lambda _: None, 3, expected_model="effective-model")
     with pytest.raises(OSError):
         transport.retrieve("resp_original")
     assert len(calls) == 1
@@ -69,12 +69,12 @@ def test_retrieval_failure_holds_without_retry(monkeypatch, reply):
 
 def test_unconfirmed_price_preserves_terminal_original_response(monkeypatch):
     monkeypatch.setattr(host, "_background_request", lambda *args, **kwargs: (
-        200, {"id": "resp_original", "status": "cancelled", "usage": {}},
+        200, {"model": "effective-model", "id": "resp_original", "status": "cancelled", "usage": {}},
     ))
 
     def unknown_price(_):
         raise ValueError("no matching tariff")
 
-    assert ResponsesTransport("fixture-project", unknown_price, 3).retrieve("resp_original") == (
+    assert ResponsesTransport("fixture-project", unknown_price, 3, expected_model="effective-model").retrieve("resp_original") == (
         ProviderReceipt("resp_original", "cancelled", None)
     )

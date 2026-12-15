@@ -17,13 +17,13 @@ REQUEST = Request("request", "m", "assigned task")
 
 
 def dispatch(wire):
-    return ResponsesTransport("proj_offline", lambda p: p["usage"]["input_tokens"], 2).dispatch(
+    return ResponsesTransport("proj_offline", lambda p: p["usage"]["input_tokens"], 2, expected_model="m").dispatch(
         lambda _: BudgetQuote("purpose", 20, 20), cancel_before=wire.time() + 4,
     )
 
 
 def payload(status, **kw):
-    return dict(id="resp_original", status=status, background=True) | kw
+    return dict(id="resp_original", status=status, model="m", background=True) | kw
 
 
 def test_unknown_send_holds_budget_and_never_resends(tmp_path, desktop_wire):

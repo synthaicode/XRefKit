@@ -460,7 +460,7 @@ def test_detached_stop_cancels_original_without_settling_unknown_usage(tmp_path,
     def wire(method, path, timeout, body, *, project):
         calls.append((method, path, project))
         assert 0 < timeout <= 2
-        return 200, {"id": "resp_original", "status": "cancelled", "background": True,
+        return 200, {"id": "resp_original", "model": "desktop-model", "status": "cancelled", "background": True,
                      "usage": {"input_tokens": 0, "output_tokens": 0}}
 
     monkeypatch.setattr("xrefkit_openai_runtime.desktop_host._background_request", wire)

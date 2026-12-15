@@ -397,8 +397,8 @@ def test_packaged_assignment_submission_and_origin_receipt(tmp_path, monkeypatch
         return json.dumps(dict(hostId="local", threadId=thread, turnId=turn, status="inProgress"))
 
     def script_success():
-        desktop_wire.expect("POST", "/v1/responses", dict(id="resp_original", status="queued", background=True))
-        desktop_wire.expect("GET", "/v1/responses/resp_original", dict(id="resp_original", status="in_progress", background=True))
+        desktop_wire.expect("POST", "/v1/responses", dict(id="resp_original", model="m", status="queued", background=True))
+        desktop_wire.expect("GET", "/v1/responses/resp_original", dict(id="resp_original", model="m", status="in_progress", background=True))
         desktop_wire.expect("GET", "/v1/responses/resp_original", dict(
             id="resp_original", status="completed", model="m", service_tier="default",
             usage=dict(input_tokens=10, output_tokens=2, input_tokens_details=dict(

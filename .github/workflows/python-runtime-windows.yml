@@ -25,13 +25,18 @@ jobs:
           python -m pip wheel --no-deps --wheel-dir dist packages/xrefkit-openai-runtime
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $wheel = (Get-ChildItem dist -Filter xrefkit_openai_runtime-*.whl).FullName
-          python -m pip install $wheel pytest
+          python -m pip install $wheel pytest build "setuptools>=68" wheel
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           xrefkit-openai-runtime-core --help
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           xrefkit-openai-runtime-desktop --help
+          exit $LASTEXITCODE
+      - name: Verify the installed Desktop assignment, stop and recovery paths
+        shell: pwsh
+        run: |
+          python -m pytest -q packages/xrefkit-openai-runtime/tests/test_desktop_admission.py packages/xrefkit-openai-runtime/tests/test_desktop_dispatch.py packages/xrefkit-openai-runtime/tests/test_desktop_delivery_contract.py packages/xrefkit-openai-runtime/tests/test_desktop_retry.py packages/xrefkit-openai-runtime/tests/test_desktop_wire_contract.py packages/xrefkit-openai-runtime/tests/test_desktop_responses.py packages/xrefkit-openai-runtime/tests/test_desktop_operator.py
           exit $LASTEXITCODE
       - name: Run Runtime regression tests
         shell: pwsh

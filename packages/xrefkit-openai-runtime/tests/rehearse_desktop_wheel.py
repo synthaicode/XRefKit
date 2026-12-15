@@ -42,7 +42,7 @@ def install_fixture():
             print(method, path, file=stream)
         if (method, path) == ("POST", endpoint + "/input_tokens"):
             return 200, dict(object="response.input_tokens", input_tokens=5)
-        state = dict(id=response, status="in_progress", background=True)
+        state = dict(id=response, model="fixture", status="in_progress", background=True)
         if (method, path) == ("POST", endpoint):
             if scenario in {"delay", "stop"}:
                 return 200, state
