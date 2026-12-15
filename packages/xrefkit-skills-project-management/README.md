@@ -109,6 +109,19 @@ plan. Install that exact Brownfield version in the execution environment.
 PM shows the pinned release in the plan overview and supplies an opened Core
 Skill Run to the host. Planning and startup both require access to PyPI.
 
+## Optional PM output cycle
+
+Use `xrefkit_skills_project_management.cycle` to validate references with
+`validate_cycle`, bind a recorded choice with `option_digest` and prepare
+read-only scope and schedule proposals with `prepare_next_cycle(cycle, resolver)`.
+See the optional PM output cycle in the Project Management entry for the
+resolver fields and handoff. With the PM, Brownfield and Core packages
+available, run the synthetic offline example from the repository root.
+
+```sh
+python integration/brownfield_project_management/examples/external_service_cycle.py
+```
+
 ## Readiness and installation
 
 The eight coordination definitions are **trial**, following explicit user approval and a
