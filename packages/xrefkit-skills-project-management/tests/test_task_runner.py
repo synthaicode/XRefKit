@@ -246,18 +246,19 @@ def test_codex_worker_configures_without_openai_runtime():
 import sys
 from pathlib import Path
 
-sys.path[:0] = sys.argv[1:]
+sys.path[:0] = sys.argv[1:-1]
 sys.modules['xrefkit_openai_runtime'] = None
 sys.modules['xrefkit_openai_runtime.direct'] = None
 
-from xrefkit_skills_project_management import process, task_runner
+import pytest
 
-assert callable(task_runner.configured_worker(Path.cwd(), 'codex'))
+raise SystemExit(pytest.main(['-q', sys.argv[-1], '-k', 'routes_only_after_confirmation and codex']))
 """
     result = subprocess.run(
-        [sys.executable, "-I", "-c", script, *roots],
+        [sys.executable, "-I", "-c", script, *roots, str(Path(__file__).resolve())],
         capture_output=True,
         text=True,
+        timeout=60,
     )
     assert result.returncode == 0, result.stderr
 
