@@ -5,6 +5,80 @@ from test_subagent_startup import command
 from xrefkit.skillrun import _section_body
 
 
+def test_initial_worklist_rendering(tmp_path):
+    import re
+
+    _, log = _open_run(tmp_path)
+    text = log.read_text(encoding="utf-8")
+
+    headings = list(re.finditer(r"^## ([^\n]+)$", text, re.MULTILINE))
+    names = [heading.group(1) for heading in headings]
+    assert names.count("Worklist") == 1
+    outcome_index = names.index("Outcome Feedback")
+    assert names[outcome_index:outcome_index + 3] == [
+        "Outcome Feedback", "Worklist", "Concrete Work Items",
+    ]
+    worklist = text[headings[outcome_index + 1].start():headings[outcome_index + 2].start()]
+
+    expected = """## Worklist
+
+### Report
+
+### Status
+pending
+
+### Reason
+The workflow protocol has not started; phase results are not yet available.
+
+### Result
+The workflow protocol worklist has not started.
+
+### Checks Performed
+
+| Check ID | What was checked | Target / Scope | Result | Evidence / Details |
+| --- | --- | --- | --- | --- |
+| [Startup](#startup) | Confirm task, scope, active Skill, inputs, and loaded-context boundary. | Phase checklist | not_checked | [Startup](#startup) |
+| [Planning](#planning) | Create concrete work items, assumptions, target outputs, and handoff boundary. | Phase checklist | not_checked | [Planning](#planning) |
+| [Execution](#execution) | Execute the Skill procedure inside the declared capability and flow boundary. | Phase checklist | not_checked | [Execution](#execution) |
+| [Check](#check) | Run the separate check role against evidence, output quality, unknowns, and handoff readiness. | Phase checklist | not_checked | [Check](#check) |
+| [Closure](#closure) | Apply the closure gate and keep pass, fail, unknown, and escalation states explicit. | Phase checklist | not_checked | [Closure](#closure) |
+| [Handoff](#handoff) | Record outputs, unresolved items, next owner, and human decision points. | Phase checklist | not_checked | [Handoff](#handoff) |
+
+### Evidence
+- Phase checklist and phase sections in this Run Log
+- Phase events recorded below
+
+### Open Items
+- All workflow phases are not_checked.
+
+### Handoff
+- Next owner: executor
+- Next action: complete Startup and Planning.
+
+### Phase Checklist
+
+- [ ] Startup: Confirm task, scope, active Skill, inputs, and loaded-context boundary.
+- [ ] Planning: Create concrete work items, assumptions, target outputs, and handoff boundary.
+- [ ] Execution: Execute the Skill procedure inside the declared capability and flow boundary.
+- [ ] Check: Run the separate check role against evidence, output quality, unknowns, and handoff readiness.
+- [ ] Closure: Apply the closure gate and keep pass, fail, unknown, and escalation states explicit.
+- [ ] Handoff: Record outputs, unresolved items, next owner, and human decision points.
+
+"""
+
+    phases = ["Startup", "Planning", "Execution", "Check", "Closure", "Handoff"]
+    assert re.findall(r"^### Status\n([^\n]+)$", worklist, re.MULTILINE) == ["pending"]
+    table_rows = re.findall(
+        r"^\| \[([^\]\n]+)\]\(#[^\n)]+\) \| [^|\n]+ \| [^|\n]+ \| (\w+) \|",
+        worklist,
+        re.MULTILINE,
+    )
+    assert table_rows == [(phase, "not_checked") for phase in phases]
+    checklist_rows = re.findall(r"^- \[(.)\] ([^:\n]+):", worklist, re.MULTILINE)
+    assert checklist_rows == [(" ", phase) for phase in phases]
+    assert worklist == expected
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_compact_and_legacy_logs_keep_evidence_through_closure(tmp_path, legacy):
     _, log = _open_run(tmp_path)
