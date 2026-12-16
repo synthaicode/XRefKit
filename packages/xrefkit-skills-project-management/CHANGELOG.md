@@ -2,6 +2,8 @@
 
 ## 0.1.12
 
+- Support on-demand PM execution and review of project goals and cycle results.
+- Separate clarification result validation from initial analysis handling.
 - Add three trial methods for artifact assessment, agreement topics and stakeholder handoff.
 - Extend setup with time-bound authority and discovery with observable quality requirements.
 
