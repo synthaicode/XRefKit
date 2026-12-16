@@ -296,7 +296,14 @@ stderr = io.StringIO()
 with io.TextIOWrapper(io.BytesIO(request), encoding='utf-8') as stdin:
     sys.stdin = stdin
     with redirect_stderr(stderr):
-        exit_code = responses.main()
+        import runpy
+
+        try:
+            runpy.run_module('xrefkit.responses', run_name='__main__')
+        except SystemExit as exc:
+            exit_code = exc.code
+        else:
+            raise AssertionError('expected exit')
 assert exit_code == 1, exit_code
 assert 'xrefkit-openai-runtime' in stderr.getvalue(), stderr.getvalue()
 
