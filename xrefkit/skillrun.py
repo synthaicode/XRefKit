@@ -525,6 +525,50 @@ def _is_compact_log(text: str) -> bool:
     return text.startswith("# Skill Run Log\n\n- log_format: `compact_v1`\n")
 
 
+def _render_initial_worklist() -> str:
+    worklist_lines = "\n".join(
+        f"- [ ] {name}: {description}" for name, description in WORKLIST_ROWS
+    )
+    worklist_report_lines = "\n".join(
+        f"| [{name}](#{_safe_slug(name.lower())}) | {description} | Phase checklist | not_checked | [{name}](#{_safe_slug(name.lower())}) |"
+        for name, description in WORKLIST_ROWS
+    )
+
+    return f"""## Worklist
+
+### Report
+
+### Status
+pending
+
+### Reason
+The workflow protocol has not started; phase results are not yet available.
+
+### Result
+The workflow protocol worklist has not started.
+
+### Checks Performed
+
+| Check ID | What was checked | Target / Scope | Result | Evidence / Details |
+| --- | --- | --- | --- | --- |
+{worklist_report_lines}
+
+### Evidence
+- Phase checklist and phase sections in this Run Log
+- Phase events recorded below
+
+### Open Items
+- All workflow phases are not_checked.
+
+### Handoff
+- Next owner: executor
+- Next action: complete Startup and Planning.
+
+### Phase Checklist
+
+{worklist_lines}"""
+
+
 def _render_log(
     *,
     run_id: str,
@@ -576,13 +620,6 @@ def _render_log(
     role_responsibility_lines = "\n".join(
         f"- {role}: `{role_responsibilities.get(role) or protocol_role_responsibilities.get(role, 'not declared')}`"
         for role in ("executor", "quality_reviewer", "handoff_owner")
-    )
-    worklist_lines = "\n".join(
-        f"- [ ] {name}: {description}" for name, description in WORKLIST_ROWS
-    )
-    worklist_report_lines = "\n".join(
-        f"| [{name}](#{_safe_slug(name.lower())}) | {description} | Phase checklist | not_checked | [{name}](#{_safe_slug(name.lower())}) |"
-        for name, description in WORKLIST_ROWS
     )
     handoff_source_lines = "\n".join(
         f"- source_log: `{source['source_log']}` skill_id=`{source['skill_id']}` closure=`{source['closure']}` handoff=`{source['handoff']}`"
@@ -800,39 +837,7 @@ def _render_log(
 - status: `pending`
 {rule('record downstream outcome evidence with `xrefkit skill feedback --kind outcome`')}
 
-## Worklist
-
-### Report
-
-### Status
-pending
-
-### Reason
-The workflow protocol has not started; phase results are not yet available.
-
-### Result
-The workflow protocol worklist has not started.
-
-### Checks Performed
-
-| Check ID | What was checked | Target / Scope | Result | Evidence / Details |
-| --- | --- | --- | --- | --- |
-{worklist_report_lines}
-
-### Evidence
-- Phase checklist and phase sections in this Run Log
-- Phase events recorded below
-
-### Open Items
-- All workflow phases are not_checked.
-
-### Handoff
-- Next owner: executor
-- Next action: complete Startup and Planning.
-
-### Phase Checklist
-
-{worklist_lines}
+{_render_initial_worklist()}
 
 ## Concrete Work Items
 
