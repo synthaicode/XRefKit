@@ -151,9 +151,9 @@ def query():
                 images=deepcopy(IMAGES))
 
 
-def build(profile, query, *history):
+def build(profile, query, *history, tools=TOOLS):
     user = dict(role="user", text=query["prompt"], images=query["images"])
-    return providers.build_request(profile, [user, *history], deepcopy(TOOLS))
+    return providers.build_request(profile, [user, *history], deepcopy(tools))
 
 
 @pytest.mark.parametrize("images", [True, False])
@@ -193,18 +193,31 @@ def test_wire(profile, query, images):
     assert output == dict(type="function_call_output", call_id="c1", output="SKILL_26")
 
 
+@pytest.fixture
+def direct_https(monkeypatch):
+    request_mock = Mock()
+    response = Mock(status=200)
+    getresponse = Mock(return_value=response)
+
+    def request(conn, *args, **kwargs):
+        return request_mock(conn, *args, **kwargs)
+
+    monkeypatch.setattr(http.client.HTTPSConnection, "request", request)
+    monkeypatch.setattr(http.client.HTTPSConnection, "getresponse", getresponse)
+    return request_mock, getresponse, response
+
+
 @pytest.mark.parametrize("status", [200, 307, 401, 429, 500, "malformed", "timeout"])
-def test_direct_https(profile, query, monkeypatch, status):
+def test_direct_https(profile, query, direct_https, status):
     _, body = build(profile, query)
     expected = raw(1, SELECT)
-    response = Mock(status=status if isinstance(status, int) else 200)
+    request_mock, getresponse, response = direct_https
+    response.status = status if isinstance(status, int) else 200
     response.getheader.return_value = "https://other.invalid/"
     payload = expected if status == 200 else {"error": {"code": "denied", "message": KEY}}
     response.read.return_value = b"{" if status == "malformed" else json.dumps(payload).encode()
-    exchanges = []
 
     def request(conn, method, url, body=None, headers=None, **kwargs):
-        exchanges.append(conn)
         assert conn.host == "example-test.services.ai.azure.com" and conn.port == 443
         assert conn._context.check_hostname and conn._context.verify_mode == ssl.CERT_REQUIRED
         assert math.isfinite(conn.timeout) and conn.timeout > 0
@@ -215,16 +228,85 @@ def test_direct_https(profile, query, monkeypatch, status):
         assert json.loads(body) == original
 
     original = deepcopy(body)
-    monkeypatch.setattr(http.client.HTTPSConnection, "request", request)
-    monkeypatch.setattr(http.client.HTTPSConnection, "getresponse",
-                        Mock(return_value=response, side_effect=TimeoutError if status == "timeout" else None))
+    request_mock.side_effect = request
+    if status == "timeout":
+        getresponse.side_effect = TimeoutError
     if status == 200:
         assert providers.send(profile, body) == expected
     else:
         with pytest.raises(ValueError) as exc:
             providers.send(profile, body)
         scrub(str(exc.value))
-    assert len(exchanges) == 1
+    request_mock.assert_called_once()
+
+
+@pytest.fixture
+def catalog_history():
+    select, read = (providers.parse_response(PROVIDER, raw(1, item))["calls"]
+                    for item in (SELECT, READ))
+    return dict(
+        select=dict(role="assistant", calls=select),
+        read=dict(role="assistant", calls=read),
+        selected=dict(role="tool", id="c1", output="SKILL_26"),
+        document=dict(role="tool", id="c2", output="DOC_26"),
+        user=dict(role="user", text="Continue"),
+        assistant=dict(role="assistant", text="Continuing"),
+    )
+
+
+@pytest.mark.parametrize("order, unmatched_output", [
+    pytest.param("select selected reused_read reused_output", False, id="reused-id"),
+    pytest.param("select read selected", False, id="missing-output"),
+    pytest.param("select unknown", True, id="unknown-output"),
+    pytest.param("selected select", True, id="output-before-call"),
+    pytest.param("select user selected", False, id="pending-user-text"),
+    pytest.param("select assistant selected", False, id="pending-assistant-text"),
+])
+def test_invalid_history(profile, query, catalog_history, direct_https, order, unmatched_output):
+    request, _, _ = direct_https
+    _, body = build(profile, query, *catalog_history.values())
+    user, *items = body["input"]
+    wire = dict(zip(catalog_history, items))
+    history = dict(catalog_history)
+    history["reused_read"] = dict(history["read"], calls=[dict(history["read"]["calls"][0], id="c1")])
+    history["reused_output"] = dict(history["document"], id="c1")
+    history["unknown"] = dict(history["selected"], id="unknown")
+    wire["reused_read"] = dict(wire["read"], call_id="c1")
+    wire["reused_output"] = dict(wire["document"], call_id="c1")
+    wire["unknown"] = dict(wire["selected"], call_id="unknown")
+    order = order.split()
+    body["input"] = [user, *(wire[item] for item in order)]
+
+    invalid = "invalid_azure_openai_data"
+    with pytest.raises(ValueError) as exc:
+        build(profile, query, *(history[item] for item in order))
+    assert str(exc.value) == ("azure_openai_build_request_failed" if unmatched_output else invalid)
+    with pytest.raises(ValueError) as exc:
+        providers.send(profile, body)
+    assert str(exc.value) == ("azure_openai_send_failed" if unmatched_output else invalid)
+    request.assert_not_called()
+
+
+def test_history_outputs_in_reverse_order(profile, query, catalog_history, direct_https):
+    history = [catalog_history[item] for item in ("select", "read", "document", "selected")]
+    _, body = build(profile, query, *history, tools=[])
+    _, initial = build(profile, query, tools=[])
+    assert body["input"] == [
+        *initial["input"],
+        dict(type="function_call", call_id="c1", name="get_skill",
+             arguments=json.dumps(dict(skill_id=SKILL), separators=(",", ":"))),
+        dict(type="function_call", call_id="c2", name="get_document_by_xid",
+             arguments=json.dumps(dict(xid=XID), separators=(",", ":"))),
+        dict(type="function_call_output", call_id="c2", output="DOC_26"),
+        dict(type="function_call_output", call_id="c1", output="SKILL_26"),
+    ]
+    assert body["tools"] == [] and body["parallel_tool_calls"] is False
+    request, _, response = direct_https
+    expected = raw(3, MESSAGE)
+    response.read.return_value = json.dumps(expected).encode()
+    assert providers.send(profile, body) == expected
+    request.assert_called_once()
+    assert json.loads(request.call_args.kwargs["body"]) == body
 
 
 @pytest.mark.parametrize("change", [
@@ -454,12 +536,21 @@ def test_completed_catalog_text_needs_no_additional_reads(profile, query, reads,
     [READ],
     [SELECT, call("c2", "get_document_by_xid", xid="C3A1F78D9B22")],
     [call("c1", "get_skill", skill_id="progress_rules_setup")],
-    [SELECT, dict(READ, call_id="c1")], [dict(SELECT, name="apply_workspace_edits")],
+    [dict(SELECT, name="apply_workspace_edits")],
 ])
 def test_no_bypass(profile, query, reads, items):
     exercise(profile, query, [raw(i, item) for i, item in enumerate(items, 1)])
     assert not any(name == "get_document_by_xid" for name, _ in reads)
     assert all(value == SKILL for name, value in reads if name == "get_skill")
+
+
+def test_catalog_call_id_reuse(profile, query, reads):
+    bodies, events = exercise(profile, query, [raw(1, SELECT), raw(2, dict(READ, call_id="c1"))])
+    assert len(bodies) == 2
+    assert events[-1]["reason"] == "unauthorized_call"
+    assert [entry for entry in reads if entry[0] in ("get_skill", "get_document_by_xid")] == [
+        ("get_skill", SKILL),
+    ]
 
 
 @pytest.mark.parametrize("fault", ["unlinked", "missing", "private"])
@@ -614,12 +705,13 @@ sys.addaudithook(guard)
 sys.audit('p26.guard')
 if not active:
     os._exit(97)
-def guarded_popen(args=None, *extra, **kwargs):
-    if args in (["git", "rev-parse", "--is-shallow-repository"],
-                ["git", "rev-list", "--max-parents=0", "HEAD"]):
-        raise FileNotFoundError("git")
-    os._exit(97)
-subprocess.Popen = guarded_popen
+class GuardedPopen(subprocess.Popen):
+    def __new__(cls, args=None, *extra, **kwargs):
+        if args in (["git", "rev-parse", "--is-shallow-repository"],
+                    ["git", "rev-list", "--max-parents=0", "HEAD"]):
+            raise FileNotFoundError("git")
+        os._exit(97)
+subprocess.Popen = GuardedPopen
 del sys.argv[0]
 sys.path[0] = os.path.dirname(sys.argv[0])
 runpy.run_path(sys.argv[0], run_name='__main__')
