@@ -44,6 +44,11 @@
       "number": 329,
       "base": "1506377b32f82250e0b324584c4d624c54008f6c",
       "head": "adf239c5fe7a75b9da99a2b8d5b1e1628430d2a3"
+    },
+    {
+      "number": 329,
+      "base": "1506377b32f82250e0b324584c4d624c54008f6c",
+      "head": "e72e25a3ac7e2a2ba6d07b8e4abc531283eab07b"
     }
   ]
 }
