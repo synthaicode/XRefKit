@@ -1197,7 +1197,7 @@ def main(argv=None):
         elif args.command in ("advance", "receive", "intake", "confirm"):
             command = args.runner[1:] if args.runner[:1] == ["--"] else args.runner
             root = args.root.resolve()
-            installed_runner = None
+            built_in = installed_runner = None
             if args.command == "confirm":
                 body = args.text_file.read_bytes() if args.text_file else sys.stdin.buffer.read()
                 submission = {"trigger": "stakeholder_confirmation", "source_ref": args.source_ref,
@@ -1212,6 +1212,8 @@ def main(argv=None):
             def runner(request):
                 if command:
                     return _command_runner(command, request)
+                if built_in:
+                    return built_in(request)
                 return _command_runner(installed_runner, request, cwd=root)
 
             def analyze(request):
@@ -1233,8 +1235,12 @@ def main(argv=None):
                             or args.command == "intake" and isinstance(submission, dict)
                             and submission.get("trigger") == "stakeholder_confirmation")
             if can_dispatch and not command:
-                installed_runner = _configured_command("XREFKIT_PM_RUNNER")
-                _require(installed_runner, "configure XREFKIT_PM_RUNNER with the installed project runner")
+                mode = os.environ.get("XREFKIT_PM_RUNNER", "codex")
+                if mode in ("codex", "responses"):
+                    from .task_runner import configured_worker
+                    built_in = configured_worker(root, mode)
+                else:
+                    installed_runner = _configured_command("XREFKIT_PM_RUNNER")
 
             if args.command == "advance":
                 result = advance(root, args.as_of, runner)

@@ -67,10 +67,14 @@ def analyze_project(request):
     return run_json_prompt(prompt, ephemeral=True)
 
 
+class CodexUnavailable(ScheduleError):
+    """No CLI process was started."""
+
+
 def run_json_prompt(prompt, *, schema=None, ephemeral=False):
     executable = (shutil.which("codex.exe") if os.name == "nt" else None) or shutil.which("codex")
     if not executable:
-        raise ScheduleError("Codex CLI is required for this analysis")
+        raise CodexUnavailable("Codex CLI is required for this analysis")
     with tempfile.TemporaryDirectory(prefix="xrefkit-analysis-") as temp:
         output = Path(temp, "result.json")
         options = ["--ephemeral"] if ephemeral or schema is not None else []

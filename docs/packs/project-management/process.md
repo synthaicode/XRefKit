@@ -107,8 +107,38 @@ requirements analysis. The configured CLI also follows an assigned recovery stag
 
 ## Run from any directory
 
-Configure the project-authorized Skill runner in the invoking environment's
-`XREFKIT_PM_RUNNER` setting once. This value is a JSON argument array. Its
+PM 0.1.13 runs approved text tasks with a fresh read-only `codex exec --ephemeral`
+by default. Codex selects its own model and authentication. Setting
+`OPENAI_API_KEY` alone never selects the built-in Responses client.
+
+To opt in for task execution in this PowerShell session, set the API key
+outside the project and then choose the runner:
+
+```powershell
+$env:XREFKIT_PM_RUNNER = 'responses'
+xrefkit-pm advance "C:/Projects/Example Project" 2026-12-03
+# Restore the default for subsequent commands
+Remove-Item Env:XREFKIT_PM_RUNNER -ErrorAction SilentlyContinue
+```
+
+This sends the assigned task, its project context, verified Skill text and
+declared UTF-8 predecessor contents to OpenAI through Core 0.7.19
+(`gpt-6.2-sol`). Only enable this for approved data. A missing key or failure
+does not switch providers. The PM analyzer, including recovery analysis, is
+selected separately by `XREFKIT_PM_ANALYZER`. Use `codex` or leave the runner
+unset for Codex. Unknown settings are rejected.
+
+Both built-in workers produce text under `work/pm-tasks/<dispatch_id>/`.
+For a candidate result the host makes a second, independent quality call
+with the same provider. Both calls incur usage. The host records evidence
+and, for Responses, separate usage files. Schema 2 tasks
+use a verified public lock or an installed PM Skill pinned by distribution
+version or definition SHA-256. The host records outputs, and invokes Core verification and closure before handing
+off products. The model cannot select output paths or approve a plan.
+Use a project-authorized external runner for workspace changes, test
+execution, external actions, binary inputs or other Skill packages.
+
+To select a custom runner, set `XREFKIT_PM_RUNNER` to a JSON argument array. Its
 first entry is the absolute path to the installed executable. Use an absolute
 path for an installed adapter script passed as an argument as well. For example
 in PowerShell:

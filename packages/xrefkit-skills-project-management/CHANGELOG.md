@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13
+
+- Use Codex CLI by default for PM text tasks. Allow explicit Responses API execution and existing custom hosts.
+
 ## 0.1.12
 
 - Support on-demand PM execution and review of project goals and cycle results.
