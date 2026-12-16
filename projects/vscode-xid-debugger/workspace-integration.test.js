@@ -907,6 +907,40 @@ test('Runtime counts above the unmodified model answer',async t=>{
   assert.match(renderedTurnText(state),/Runtime集計.*候補 1件.*検出 1件.*未検出 0件/);
 });
 
+for (const [scenario,reason] of [
+  ['malformed frame','exchange_failed'],
+  ['cancellation','cancelled'],
+  ['inspection count mismatch','exchange_failed']
+]) test('trace one failure across late close after '+scenario,async t=>{
+  if(scenario==='inspection count mismatch'){
+    t.perform=async()=>({status:'ok',platform:process.platform,arch:process.arch,
+      programs:[{name:'node',available:true}]});
+  }
+  await t.start();
+  if(scenario==='malformed frame')t.child.stdout.write('{\n');
+  else if(scenario==='cancellation')t.abort.abort();
+  else {
+    const initial=t.wire;
+    t.child.stdout.write(line(inspectCall));
+    await until(()=>t.wire!==initial,'inspection reply');
+    t.child.stdout.write(line({...terminal,inspectionCounts:{total:1,available:0,unavailable:0}}));
+  }
+  const checkFailure=()=>{
+    const entries=t.traces.filter(e=>e.requestId===requestId&&['Failed','Completed','Cancelled'].includes(e.state));
+    assert.deepEqual(entries.map(e=>e.state),['Failed']);
+    assert.ok(entries[0].reason.startsWith('workspace · '+reason+' · '));
+  };
+  await assert.rejects(t.done,/runtime_agent_failed/);
+  checkFailure();
+  const traceCount=t.traces.length;
+  t.child.stdout.end();
+  await tick();
+  t.child.emit('close',0);
+  await tick();
+  checkFailure();
+  assert.equal(t.traces.length,traceCount);
+});
+
 test('reject counts without an approved inspection',async t=>{
   await t.start();
   t.child.stdout.end(line({...terminal,inspectionCounts:{total:1,available:1,unavailable:0}}));
