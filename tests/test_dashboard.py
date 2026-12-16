@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -605,6 +606,93 @@ class DashboardTests(unittest.TestCase):
             self.assertIn("ABCDEF123456", html)
             self.assertIn("definition-hash", html)
             self.assertIn("subagent_required", html)
+
+    def _complete_summary(self) -> dict[str, int]:
+        return {
+            "runs": 1,
+            "flows": 2,
+            "recoveries": 3,
+            "closed": 4,
+            "blocked": 5,
+            "open": 6,
+            "unknowns": 7,
+            "risks": 8,
+            "handoffs": 9,
+            "used_xids": 10,
+            "unused_xids": 11,
+            "runs_with_missing_information": 12,
+            "missing_information": 13,
+        }
+
+    def test_dashboard_html_renders_ordered_summary_cards(self) -> None:
+        cases = (
+            ((), 2, 3),
+            (("flows",), 0, 3),
+            (("recoveries",), 2, 0),
+            (("flows", "recoveries"), 0, 0),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = build_payload(root, root / "work" / "sessions")
+            payload["runs"] = []
+            for omitted, flows, recoveries in cases:
+                with self.subTest(omitted=omitted):
+                    summary = self._complete_summary()
+                    for key in omitted:
+                        del summary[key]
+                    payload["summary"] = summary
+
+                    html = _html_page(payload)
+                    metrics = re.search(
+                        r'<section id="overview"[^>]*>\s*<section class="metrics">(.*?)</section>',
+                        html,
+                        re.DOTALL,
+                    )
+                    self.assertIsNotNone(metrics, "Overview metrics section is missing")
+                    self.assertEqual(
+                        metrics.group(1),
+                        "<div class='metric'><span>Skill runs</span><strong>1</strong></div>"
+                        f"<div class='metric'><span>Prompt Flows</span><strong>{flows}</strong></div>"
+                        f"<div class='metric'><span>Recoveries</span><strong>{recoveries}</strong></div>"
+                        "<div class='metric'><span>Closed</span><strong>4</strong></div>"
+                        "<div class='metric'><span>Blocked</span><strong>5</strong></div>"
+                        "<div class='metric'><span>Open</span><strong>6</strong></div>"
+                        "<div class='metric'><span>Unknowns</span><strong>7</strong></div>"
+                        "<div class='metric'><span>Risks</span><strong>8</strong></div>"
+                        "<div class='metric'><span>Handoffs</span><strong>9</strong></div>"
+                        "<div class='metric'><span>Used XIDs</span><strong>10</strong></div>"
+                        "<div class='metric'><span>Unused XIDs</span><strong>11</strong></div>"
+                        "<div class='metric'><span>Runs missing info</span><strong>12</strong></div>"
+                        "<div class='metric'><span>Missing info items</span><strong>13</strong></div>",
+                    )
+
+    def test_dashboard_html_requires_summary_card_keys(self) -> None:
+        required_keys = (
+            "runs",
+            "closed",
+            "blocked",
+            "open",
+            "unknowns",
+            "risks",
+            "handoffs",
+            "used_xids",
+            "unused_xids",
+            "runs_with_missing_information",
+            "missing_information",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = build_payload(root, root / "work" / "sessions")
+            payload["runs"] = []
+            for key in required_keys:
+                with self.subTest(key=key):
+                    summary = self._complete_summary()
+                    del summary[key]
+                    payload["summary"] = summary
+
+                    with self.assertRaises(KeyError) as raised:
+                        _html_page(payload)
+                    self.assertEqual(raised.exception.args, (key,))
 
     def test_dashboard_html_splits_categories(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
