@@ -5,7 +5,7 @@ backend-path = ["."]
 
 [project]
 name = "xrefkit-openai-runtime"
-version = "0.0.2"
+version = "0.0.3"
 description = "Optional XRefKit API execution runtime"
 requires-python = ">=3.11"
 dependencies = ["pydantic>=2,<3"]

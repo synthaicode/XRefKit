@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.14
+
+- Keep Codex CLI as the default runner and provide the `api` extra for direct Responses execution with Runtime 0.0.3 and Core 0.7.20.
+
 ## 0.1.13
 
 - Use Codex CLI by default for PM text tasks. Allow explicit Responses API execution and existing custom hosts.

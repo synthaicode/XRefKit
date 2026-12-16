@@ -1,12 +1,13 @@
 # XRefKit Project Management
 
-Distribution: **xrefkit-skills-project-management 0.1.13**.
+Distribution: **xrefkit-skills-project-management 0.1.14**.
 Package ID: `xrefkit.skills.project_management`.
 
 For text tasks, Codex CLI is the default runner and needs no OpenAI runtime.
 To use the direct OpenAI runner, separately install an optional
 `xrefkit-openai-runtime` build that contains `xrefkit_openai_runtime.direct`.
-From the repository root, run
+Install with `python -m pip install "xrefkit-skills-project-management[api]"`.
+From the repository root, you can also run
 `python -m pip install ./packages/xrefkit-openai-runtime`.
 Set `XREFKIT_PM_RUNNER=responses` and `OPENAI_API_KEY`. The key alone does not
 switch runners; unset `XREFKIT_PM_RUNNER` to return to Codex CLI.
@@ -138,13 +139,13 @@ The eight coordination definitions are **trial**, following explicit user approv
 set of bundled observations. Actual project operation is
 not established by that observation. The stable domain agreement learning definition has a separate accepted trial and Brownfield handoff observation. Packaged governance is explicitly bound in the manifest and
 checked against each definition's exact hash. This package requires Core
-`>=0.7.19,<0.8.0` for native package-governance support. Publication and public
+`>=0.7.20,<0.8.0` for native package-governance support. Publication and public
 availability are verified separately from source and candidate-build validation.
 
 Install after compatible Core and this package are published:
 
 ```console
-python -m pip install xrefkit-skills-project-management==0.1.13
+python -m pip install xrefkit-skills-project-management==0.1.14
 ```
 
 MCP discovery uses the normal `xrefkit.skill_packages` entry point and the enabled
@@ -176,7 +177,7 @@ PR checks use the local candidate Core. Release install checks require compatibl
 Core from PyPI and fail if it is absent; publish cannot precede those checks.
 
 Publication requires a separate authorized release and the tag matching
-`xrefkit-skills-project-management-v0.1.13`. No tag or upload is created by
+`xrefkit-skills-project-management-v0.1.14`. No tag or upload is created by
 preparation. Configure PyPI pending Trusted Publisher with owner `synthaicode`,
 repository `XRefKit`, workflow `python-skill-project-management-package.yml`,
 environment `pypi`; existing OIDC publishing needs no API-token secret.

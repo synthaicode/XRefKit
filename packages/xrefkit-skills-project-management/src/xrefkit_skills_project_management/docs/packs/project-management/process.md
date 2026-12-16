@@ -107,10 +107,11 @@ requirements analysis. The configured CLI also follows an assigned recovery stag
 
 ## Run from any directory
 
-PM 0.1.13 runs approved text tasks with a fresh read-only `codex exec --ephemeral`
+PM 0.1.14 runs approved text tasks with a fresh read-only `codex exec --ephemeral`
 by default. Codex selects its own model and authentication. Setting
 `OPENAI_API_KEY` alone never selects the built-in Responses client.
 
+Install `xrefkit-skills-project-management[api]` for direct access.
 To opt in for task execution in this PowerShell session, set the API key
 outside the project and then choose the runner:
 
@@ -122,7 +123,8 @@ Remove-Item Env:XREFKIT_PM_RUNNER -ErrorAction SilentlyContinue
 ```
 
 This sends the assigned task, its project context, verified Skill text and
-declared UTF-8 predecessor contents to OpenAI through Core 0.7.19
+declared UTF-8 predecessor contents to OpenAI through Core 0.7.20 and the optional
+`xrefkit-openai-runtime` 0.0.3 or later
 (`gpt-6.2-sol`). Only enable this for approved data. A missing key or failure
 does not switch providers. The PM analyzer, including recovery analysis, is
 selected separately by `XREFKIT_PM_ANALYZER`. Use `codex` or leave the runner
