@@ -48,9 +48,10 @@ STAKEHOLDER_METHODS = {
     *STAKEHOLDER_XIDS, 'pm_coordination_setup', 'requirements_discovery_coordination',
 }
 INSTALLED_VERSION = Version(version('xrefkit-skills-project-management')).public
-IS_STAKEHOLDER_RELEASE = INSTALLED_VERSION == '0.1.12'
+RELEASE_SKILLS['0.1.13'] = RELEASE_SKILLS['0.1.12']
+IS_STAKEHOLDER_RELEASE = INSTALLED_VERSION in {'0.1.12', '0.1.13'}
 EXPECTED_SKILLS = RELEASE_SKILLS[INSTALLED_VERSION]
-TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.1.9', '0.1.10', '0.1.11', '0.1.12'}
+TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.1.9', '0.1.10', '0.1.11', '0.1.12', '0.1.13'}
 EXPECTED_MATURITY = 'trial' if INSTALLED_VERSION in TRIAL_RELEASES else 'draft'
 
 
