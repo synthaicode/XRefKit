@@ -1417,6 +1417,27 @@ def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
     '''
 
 
+def _metric_cards(summary: dict[str, object]) -> str:
+    return "".join(
+        f"<div class='metric'><span>{html.escape(str(label))}</span><strong>{value}</strong></div>"
+        for label, value in [
+            ("Skill runs", summary["runs"]),
+            ("Prompt Flows", summary.get("flows", 0)),
+            ("Recoveries", summary.get("recoveries", 0)),
+            ("Closed", summary["closed"]),
+            ("Blocked", summary["blocked"]),
+            ("Open", summary["open"]),
+            ("Unknowns", summary["unknowns"]),
+            ("Risks", summary["risks"]),
+            ("Handoffs", summary["handoffs"]),
+            ("Used XIDs", summary["used_xids"]),
+            ("Unused XIDs", summary["unused_xids"]),
+            ("Runs missing info", summary["runs_with_missing_information"]),
+            ("Missing info items", summary["missing_information"]),
+        ]
+    )
+
+
 def _html_page(payload: dict[str, object], *, console_area: str = "quality", csrf_token: str = "", decisions_enabled: bool = False) -> str:
     summary = payload["summary"]
     runs = payload["runs"]
@@ -1443,24 +1464,7 @@ def _html_page(payload: dict[str, object], *, console_area: str = "quality", csr
     analysis_proposals = boundary_analysis.get("proposals")
     if not isinstance(analysis_proposals, list):
         analysis_proposals = []
-    cards = "".join(
-        f"<div class='metric'><span>{html.escape(str(label))}</span><strong>{value}</strong></div>"
-        for label, value in [
-            ("Skill runs", summary["runs"]),
-            ("Prompt Flows", summary.get("flows", 0)),
-            ("Recoveries", summary.get("recoveries", 0)),
-            ("Closed", summary["closed"]),
-            ("Blocked", summary["blocked"]),
-            ("Open", summary["open"]),
-            ("Unknowns", summary["unknowns"]),
-            ("Risks", summary["risks"]),
-            ("Handoffs", summary["handoffs"]),
-            ("Used XIDs", summary["used_xids"]),
-            ("Unused XIDs", summary["unused_xids"]),
-            ("Runs missing info", summary["runs_with_missing_information"]),
-            ("Missing info items", summary["missing_information"]),
-        ]
-    )
+    cards = _metric_cards(summary)
     overview_rows = "\n".join(_overview_row(run) for run in runs)
     flow_rows = _flow_rows(flows)
     flow_tree = _flow_tree(flows)
