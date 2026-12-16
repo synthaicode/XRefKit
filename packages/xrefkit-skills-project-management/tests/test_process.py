@@ -712,6 +712,35 @@ def test_intake_uses_same_requirements_analysis_for_initial_and_later_input(tmp_
             if "source_ref" in event] == ["message/1", "message/2", "message/3"]
 
 
+@pytest.mark.parametrize("stage", ["requirements_analysis", "planning"])
+@pytest.mark.parametrize("questions", [["Which plan?"], []])
+def test_intake_clarification_stops_without_recording_events(tmp_path, stage, questions):
+    calls = []
+
+    def analyze(request):
+        calls.append(request["stage"])
+        if request["stage"] == stage:
+            return {"status": "needs_clarification", "questions": questions}
+        result = {"status": "analyzed", "findings": "Deliver the service upgrade."}
+        if "overview_contract" in request:
+            result["overview"] = {"background": "The service is outdated.", "purpose": "Deliver the service upgrade."}
+        return result
+
+    def runner(_):
+        pytest.fail("clarification cannot start a task")
+
+    submission = {"trigger": "request", "text": "The service is outdated. Upgrade the service",
+                  "source_ref": "message/1"}
+    args = (tmp_path, submission, "2026-12-03", analyze, runner)
+    if questions:
+        assert process.intake(*args) == {"stop": "needs_clarification", "questions": questions}
+    else:
+        with pytest.raises(schedule.ScheduleError, match="^clarification requires at least one question$"):
+            process.intake(*args)
+    assert calls == (["requirements_analysis", "planning"] if stage == "planning" else ["requirements_analysis"])
+    assert process._events(tmp_path) == []
+
+
 def test_intake_ambiguity_and_changed_analysis_basis_do_not_apply_result(tmp_path):
     plan = plan_fixture(tmp_path)
     submission = {"source_ref": "message/1", "text": "Proceed"}
