@@ -110,7 +110,11 @@ def test_respond_rejects_bad_responses(api, tmp_path, status, changes):
         respond("private task text", tmp_path / "answer.txt")
     assert_one_post(connection)
     assert all(secret not in str(caught.value) for secret in ("private-api-token", "private task text"))
-    assert not list(tmp_path.rglob("*.usage.json"))
+    usage_path = tmp_path / "answer.usage.json"
+    assert usage_path.is_file()
+    usage_text = usage_path.read_text(encoding="utf8")
+    assert json.loads(usage_text)["http_status"] == status
+    assert all(secret not in usage_text for secret in ("private-api-token", "private task text"))
 
 
 def test_progress_review_prompt():
