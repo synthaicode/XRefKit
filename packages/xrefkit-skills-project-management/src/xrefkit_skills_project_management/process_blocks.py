@@ -206,26 +206,35 @@ def _run(root, request, task, source, available, runner, context):
         startup = {}
         if "public_skill_lock" in task:
             startup["skill_startup"] = public_binding.open_run(root, task, dispatch_id, progress_log(dispatch_id))
-        result = runner({**request, **startup, "stage": "skill_run", "dispatch_id": dispatch_id,
-                         "progress_log": progress_log(dispatch_id),
-                         "work_item_id": dispatch_id, "execution_mode": "subagent_required",
-                         "work": task, "schedule_task": source, "inputs": inputs,
-                         "requirement_context": context})
-        _fields(result, ("dispatch_id", "status", "evidence_refs"),
-                ("skill_run", "products", "reason", "finished_on"))
-        _require(result["dispatch_id"] == dispatch_id, "unexpected dispatch ID")
-        p._task_result(result)
+        try:
+            result = runner({**request, **startup, "stage": "skill_run", "dispatch_id": dispatch_id,
+                             "progress_log": progress_log(dispatch_id),
+                             "work_item_id": dispatch_id, "execution_mode": "subagent_required",
+                             "work": task, "schedule_task": source, "inputs": inputs,
+                             "requirement_context": context})
+            _fields(result, ("dispatch_id", "status", "evidence_refs"),
+                    ("skill_run", "products", "reason", "finished_on"))
+            _require(result["dispatch_id"] == dispatch_id, "unexpected dispatch ID")
+            p._task_result(result)
+            if result["status"] == "blocked":
+                _text(result.get("reason"), "blocked task reason")
+        except (ValueError, OSError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+            return {
+                "dispatch_id": dispatch_id, "status": "unknown",
+                "reason": f"The runner outcome could not be accepted ({type(exc).__name__}).",
+            }
         if result["status"] == "blocked":
-            _text(result.get("reason"), "blocked task reason")
             return result
         _require(_date(result["finished_on"]) >= _date(request["as_of"]), "invalid block finish date")
         _products(result.get("products"), task["outputs"])
         _products({"run": result.get("skill_run")}, ["run"])
         verify_run(root, dispatch_id, task, result)
         return result
-    except (ValueError, OSError, TypeError, KeyError, subprocess.CalledProcessError) as exc:
-        return {"dispatch_id": dispatch_id, "status": "blocked", "reason": str(exc) or type(exc).__name__,
-                "evidence_refs": [dispatch_id]}
+    except (ValueError, OSError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        return {
+            "dispatch_id": dispatch_id, "status": "blocked", "reason": str(exc) or type(exc).__name__,
+            "evidence_refs": [dispatch_id],
+        }
 
 
 def advance(root, as_of, runner, *, expected_revision=None):
@@ -245,8 +254,11 @@ def advance(root, as_of, runner, *, expected_revision=None):
                 progress = p._progress(master, states, as_of)
                 stage = next_stage(master, states)
                 active = list(master["executions"].values())
-                if any(item["status"] == "running" for item in active):
-                    return {"stop": "reconciliation_required", "progress": progress, "results": completed}
+                outstanding = [key for key, item in master["executions"].items()
+                               if item["status"] == "running"]
+                if outstanding:
+                    return {"stop": "reconciliation_required", "dispatch_ids": outstanding,
+                            "progress": progress, "results": completed}
                 if any(item["status"] == "blocked" for item in active):
                     recovery = p._recovery_state(events)
                     return {"stop": recovery["stage"], "progress": progress, "results": completed,
@@ -276,5 +288,9 @@ def advance(root, as_of, runner, *, expected_revision=None):
                            for request, task, source, context in jobs]
                 for future in futures:
                     result = future.result()
-                    p.record(root, "task_result", result)
-                    completed.append(result)
+                    if result["status"] == "unknown":
+                        p.record(root, "dispatch_issue", {"dispatch_id": result["dispatch_id"],
+                                                          "reason": result["reason"]})
+                    else:
+                        p.record(root, "task_result", result)
+                        completed.append(result)
