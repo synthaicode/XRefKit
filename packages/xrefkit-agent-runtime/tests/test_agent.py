@@ -614,6 +614,99 @@ def test_preflight(profile, query, change, monkeypatch, isolated):
     exercise(profile, query)
 
 
+def seed_profile_ledger(profile):
+    ledger = Path(profile["ledger"])
+    with closing(sqlite3.connect(ledger)) as db:
+        db.execute("CREATE TABLE untouched (id INTEGER)")
+    return ledger, ledger.read_bytes()
+
+
+def check_profile_hold(terminal, query, *, offline, reason):
+    assert terminal["requestId"] == query["requestId"]
+    assert terminal["actor"] == "runtime"
+    assert terminal["provider"] == PROVIDER
+    assert terminal["fixture"] is offline
+    assert terminal["type"] == terminal["status"] == "held"
+    assert terminal["timestamp"]
+    assert terminal["reason"] == reason
+
+
+def offline_profile_hold(profile, query, monkeypatch, *, reason):
+    transport, emit = Mock(), Mock()
+    monkeypatch.setattr(agent, "fixture", transport)
+    terminal = agent.run(profile, query, transport=transport, emit=emit)
+    transport.assert_not_called()
+    emit.assert_not_called()
+    check_profile_hold(terminal, query, offline=True, reason=reason)
+    return terminal
+
+
+@pytest.mark.parametrize("key,value", [
+    ("root", "."), ("root", "file"), ("maxRounds", True), ("maxRounds", 0),
+    ("provider", "openai"), ("skills", [SKILL, "extra"]), ("deployment", "../other"),
+    *((key, None) for key in ("root", "maxRounds", "provider", "skills", "deployment")),
+])
+def test_invalid_profile_offline(profile, query, isolated, monkeypatch, key, value):
+    ledger, before = seed_profile_ledger(profile)
+    if value is None:
+        del profile[key]
+    elif key == "root" and value == "file":
+        root_file = isolated / "root.txt"
+        root_file.touch()
+        profile[key] = str(root_file)
+    else:
+        profile[key] = value
+
+    terminal = offline_profile_hold(profile, query, monkeypatch, reason="invalid_profile")
+    assert evidence(profile, offline=True) == [terminal]
+    assert not Path(str(ledger) + ".events.jsonl").exists()
+    assert ledger.read_bytes() == before
+
+
+@pytest.mark.parametrize("ledger_kind,reason", [
+    ("relative", "invalid_ledger"), ("directory", "invalid_ledger"),
+    ("missing", "invalid_profile"),
+])
+def test_ledger_precedes_profile_validation(profile, query, isolated, monkeypatch, ledger_kind, reason):
+    ledger, before = seed_profile_ledger(profile)
+    profile["deployment"] = "../other"
+    if ledger_kind == "missing":
+        del profile["ledger"]
+    elif ledger_kind == "directory":
+        directory = isolated / "ledger directory"
+        directory.mkdir()
+        profile["ledger"] = str(directory)
+    else:
+        profile["ledger"] = "relative.db"
+
+    offline_profile_hold(profile, query, monkeypatch, reason=reason)
+    assert not list(isolated.glob("*.events.jsonl"))
+    assert ledger.read_bytes() == before
+
+
+def test_profile_validation_precedes_prompt_validation(profile, query, monkeypatch):
+    ledger, before = seed_profile_ledger(profile)
+    profile["deployment"] = "../other"
+    query["prompt"] = "  "
+
+    terminal = offline_profile_hold(profile, query, monkeypatch, reason="invalid_profile")
+    assert evidence(profile, offline=True) == [terminal]
+    assert not Path(str(ledger) + ".events.jsonl").exists()
+    assert ledger.read_bytes() == before
+
+
+def test_profile_validation_precedes_live_and_budget_gates(profile, query):
+    ledger, before = seed_profile_ledger(profile)
+    profile.update(deployment="../other", enableLive=False, reserveMicrousd=0)
+
+    bodies, events = exercise(profile, query, responses=())
+    assert bodies == []
+    terminal, = events
+    check_profile_hold(terminal, query, offline=False, reason="invalid_profile")
+    assert evidence(profile) == [terminal]
+    assert ledger.read_bytes() == before
+
+
 def test_metering(profile, query):
     _, body = build(profile, dict(query, images=[]))
     _, illustrated = build(profile, query)

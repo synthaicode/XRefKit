@@ -250,6 +250,15 @@ def fixture(profile, body):
                 usage=dict(input_tokens=0, output_tokens=0, total_tokens=0))
 
 
+def _validate_profile(profile, reason):
+    root = Path(profile["root"])
+    rounds = profile["maxRounds"]
+    require(root.is_absolute() and root.is_dir() and profile["provider"] == PROVIDER
+            and profile["skills"] == [SKILL] and type(rounds) is int and rounds > 0
+            and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", profile["deployment"]), reason)
+    return root, rounds
+
+
 def run(profile, request, *, transport, emit, workspace=None, comparison=False):
     offline = transport is fixture
     rid = identifier(request.get("requestId")) if isinstance(request, dict) else None
@@ -271,11 +280,7 @@ def run(profile, request, *, transport, emit, workspace=None, comparison=False):
         ledger = Path(profile["ledger"])
         require(ledger.is_absolute() and not ledger.is_dir(), "invalid_ledger")
         path = Path(str(ledger) + (".offline" if offline else "") + ".events.jsonl")
-        root = Path(profile["root"])
-        rounds = profile["maxRounds"]
-        require(root.is_absolute() and root.is_dir() and profile["provider"] == PROVIDER
-                and profile["skills"] == [SKILL] and type(rounds) is int and rounds > 0
-                and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", profile["deployment"]), reason)
+        root, rounds = _validate_profile(profile, reason)
         if not offline:
             require(profile["enableLive"] is True and os.getenv("AZURE_OPENAI_API_KEY", "").strip(),
                     "live_disabled")
