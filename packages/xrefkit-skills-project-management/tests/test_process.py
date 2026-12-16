@@ -462,6 +462,10 @@ def test_cli_advance_calls_configured_runner_until_blocked(tmp_path):
     }
 
 
+@pytest.mark.skipif(
+    Version(version("xrefkit-skills-project-management")) < Version("0.1.12"),
+    reason="requires xrefkit-skills-project-management >= 0.1.12",
+)
 @pytest.mark.parametrize("outcome", ["done", "blocked", "unknown"])
 def test_cli_root_only_routes_pm_on_demand(tmp_path, monkeypatch, outcome):
     root = tmp_path / "案件 A"
@@ -586,6 +590,10 @@ else:
     )
 
 
+@pytest.mark.skipif(
+    Version(version("xrefkit-skills-project-management")) < Version("0.1.12"),
+    reason="requires xrefkit-skills-project-management >= 0.1.12",
+)
 def test_default_intake_uses_fresh_read_only_codex_worker(tmp_path, monkeypatch, capsys):
     from pathlib import Path
     from xrefkit_skills_project_management import confirmation_interpreter as adapter
