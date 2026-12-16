@@ -480,6 +480,42 @@ def test_default_policy_keeps_priority_semantics(release_flow):
     assert result["subagent_dispatches"][0]["selected_model"] == "high"
 
 
+@pytest.mark.parametrize("high_capable", [True, False])
+def test_workflow_parent_upgrade_requires_a_capable_worker(release_flow, high_capable):
+    assessment, policy = release_flow
+    state = state_from(initialize_workflow(assessment))
+    before = state.model_dump()
+    policy = policy.model_copy(deep=True)
+    policy.host = "vscode_copilot"
+    policy.parent_cost_tier = 1
+    low, high = policy.candidates
+    low.capabilities.remove("routine_release")
+    if not high_capable:
+        high.capabilities.remove("routine_release")
+
+    result = route_work_items(assessment, policy, state)
+    decision = result["decisions"][0]
+    missing = "missing capabilities: routine_release"
+    assert decision["rejected"] == {
+        "low": [missing],
+        "high": ["exceeds Copilot parent cost tier" if high_capable else missing],
+    }
+    assert decision["model"] is None
+    assert decision["authorization"] == assessment.steps[0].authorization.model_dump()
+    assert decision["execution_authorized"] is True
+    assert result["subagent_dispatches"] == []
+    upgrade = result["conversation_upgrade"]
+    if high_capable:
+        assert result["status"] == "conversation_upgrade_required"
+        assert upgrade["required_minimum_tier"] == 3
+        assert [worker["model"] for worker in upgrade["workers_callable_after_upgrade"]] == ["high"]
+    else:
+        assert result["status"] == "needs_assessment"
+        assert upgrade is None
+    assert result["workflow_state"] == before
+    assert state.model_dump() == before
+
+
 def test_workflow_preserves_no_candidate_and_parent_upgrade_states(release_flow):
     assessment, policy = release_flow
     state = state_from(initialize_workflow(assessment))

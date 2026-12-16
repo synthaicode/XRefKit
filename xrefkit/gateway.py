@@ -1095,6 +1095,56 @@ def _route_id(
     return "route-" + _stable_hash(key)[:20]
 
 
+def _work_item_candidates(
+    policy: Policy,
+    step: Step,
+    requirement: FailureReport | None,
+    total_bytes: int,
+) -> tuple[list[Candidate], list[Candidate], dict[str, list[str]]]:
+    if requirement is not None:
+        capabilities = requirement.required_capabilities
+        metrics = requirement.metrics
+        minimum_tier = requirement.minimum_cost_tier
+    else:
+        capabilities = step.capabilities
+        metrics = step.metrics
+        minimum_tier = None
+    unknown = [axis for axis, metric in metrics.items() if metric.value is None]
+    rejected: dict[str, list[str]] = {}
+    eligible: list[Candidate] = []
+    parent_blocked: list[Candidate] = []
+    for candidate in policy.candidates:
+        reasons: list[str] = []
+        if total_bytes > candidate.max_input_bytes:
+            reasons.append("exceeds evaluated input byte limit")
+        missing = sorted(set(capabilities) - set(candidate.capabilities))
+        if missing:
+            reasons.append("missing capabilities: " + ", ".join(missing))
+        if unknown:
+            reasons.append("unknown complexity: " + ", ".join(sorted(unknown)))
+        if minimum_tier is not None and candidate.cost_tier < minimum_tier:
+            reasons.append("below failure escalation minimum cost tier")
+        if (requirement is None and step.minimum_cost_tier is not None
+                and candidate.cost_tier < step.minimum_cost_tier):
+            reasons.append("below explicit work item minimum cost tier")
+        for axis, metric in metrics.items():
+            if metric.value is not None and metric.value > candidate.limits[axis]:
+                reasons.append(f"exceeds {axis}")
+        blocked_by_parent = (
+            not reasons
+            and policy.host == "vscode_copilot"
+            and candidate.cost_tier > policy.parent_cost_tier
+        )
+        if blocked_by_parent:
+            reasons.append("exceeds Copilot parent cost tier")
+            parent_blocked.append(candidate)
+        if reasons:
+            rejected[candidate.id] = reasons
+        else:
+            eligible.append(candidate)
+    return eligible, parent_blocked, rejected
+
+
 def route_work_items(
     assessment: Assessment,
     policy: Policy,
@@ -1225,52 +1275,14 @@ def route_work_items(
             continue
 
         if requirement is not None:
-            capabilities = requirement.required_capabilities
-            metrics = requirement.metrics
             task = f"Diagnose and resolve {requirement.category} failure {requirement.id}"
             scope = requirement.revised_scope
             execution_kind = requirement.recovery_execution_kind
-            minimum_tier = requirement.minimum_cost_tier
         else:
-            capabilities = step.capabilities
-            metrics = step.metrics
             task = step.task
             scope = step.scope
             execution_kind = step.execution_kind
-            minimum_tier = None
-        unknown = [axis for axis, metric in metrics.items() if metric.value is None]
-        rejected: dict[str, list[str]] = {}
-        eligible: list[Candidate] = []
-        parent_blocked: list[Candidate] = []
-        for candidate in policy.candidates:
-            reasons: list[str] = []
-            if total_bytes > candidate.max_input_bytes:
-                reasons.append("exceeds evaluated input byte limit")
-            missing = sorted(set(capabilities) - set(candidate.capabilities))
-            if missing:
-                reasons.append("missing capabilities: " + ", ".join(missing))
-            if unknown:
-                reasons.append("unknown complexity: " + ", ".join(sorted(unknown)))
-            if minimum_tier is not None and candidate.cost_tier < minimum_tier:
-                reasons.append("below failure escalation minimum cost tier")
-            if (requirement is None and step.minimum_cost_tier is not None
-                    and candidate.cost_tier < step.minimum_cost_tier):
-                reasons.append("below explicit work item minimum cost tier")
-            for axis, metric in metrics.items():
-                if metric.value is not None and metric.value > candidate.limits[axis]:
-                    reasons.append(f"exceeds {axis}")
-            blocked_by_parent = (
-                not reasons
-                and policy.host == "vscode_copilot"
-                and candidate.cost_tier > policy.parent_cost_tier
-            )
-            if blocked_by_parent:
-                reasons.append("exceeds Copilot parent cost tier")
-                parent_blocked.append(candidate)
-            if reasons:
-                rejected[candidate.id] = reasons
-            else:
-                eligible.append(candidate)
+        eligible, parent_blocked, rejected = _work_item_candidates(policy, step, requirement, total_bytes)
         chosen = min(eligible, key=selection_key) if eligible and not issues else None
         if not eligible:
             if parent_blocked:
