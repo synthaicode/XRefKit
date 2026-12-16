@@ -34,9 +34,9 @@ Use `python -m xrefkit_skills_project_management.process` with these arguments.
 | `current ROOT` | Read the approved master, confirmation state, and linked observations |
 | `view ROOT` | Generate a Mermaid network and work-group task list from the same records |
 | `history ROOT` | Read proposals, approvals, and reviews in recorded order |
-| `advance ROOT AS_OF -- RUNNER [ARG ...]` | Follow the approved task order through the configured host runner |
+| `advance ROOT AS_OF [-- RUNNER ARG ...]` | Follow the approved task order through the configured host runner |
 | `receive ROOT AS_OF OPERATION RECORD.json [-- RUNNER ARG ...]` | Record a proposal, approval, or review and apply the resulting plan-controlled progression |
-| `intake ROOT AS_OF SUBMISSION.json -- HOST [ARG ...]` | Start with requirements analysis, then apply the analyzed input to the project |
+| `intake ROOT AS_OF SUBMISSION.json [-- HOST ARG ...]` | Start with requirements analysis, then apply the analyzed input to the project |
 | `reconcile ROOT RESULT.json` | Record the independently established result of an outstanding dispatch |
 | `status ROOT AS_OF` | Show progress, waiting tasks, stop reasons, evidence, and pending stakeholder decisions |
 
@@ -103,28 +103,51 @@ required isolation binding, completed gates, output artifact IDs and paths,
 and file digests before handing products to the next stage. Product inputs
 are checked again before consumption. A missing or mismatched result stops
 advancement. Normal intake passes the recorded progress back to the same
-requirements analysis; the lower-level advance operation returns the handoff
-to its caller. The process does not synthesize approval on handoff.
+requirements analysis. The configured CLI also follows an assigned recovery stage\nfrom `advance`. Callers of the lower-level Python API receive the handoff and\nmay invoke analysis separately. Approval remains a human decision.
+
+## Run from any directory
+
+Configure the project-authorized Skill runner in the invoking environment's
+`XREFKIT_PM_RUNNER` setting once. This value is a JSON argument array. Its
+first entry is the absolute path to the installed executable. Use an absolute
+path for an installed adapter script passed as an argument as well. For example
+in PowerShell:
+
+```powershell
+$env:XREFKIT_PM_RUNNER = '["C:/Tools/Python/python.exe","C:/Tools/XRefKit/pm_runner.py"]'
+xrefkit-pm advance "C:/Projects/Example Project" 2026-12-03
+```
+
+The CLI resolves `ROOT` and launches the configured runner with that directory
+as its working directory. The runner uses the request's execution binding for
+each Skill's workspace and evidence. Project records cannot choose executables.
+An explicit trailing `-- RUNNER ...` or `--host ...` keeps the existing
+invocation-directory behavior and overrides the configured path.
+
+The controller calls the PM worker for requirements analysis, planning, and
+replanning. The default starts a fresh, read-only `codex exec --ephemeral`
+process in a temporary directory. Set `XREFKIT_PM_ANALYZER` to another
+trusted executable and arguments in the same JSON format to provide a
+different isolated worker. The worker receives its assigned stage and project
+context as JSON and returns an analysis, clarification questions, or a
+proposal. The controller owns progression and validates proposals. Ready work,
+ordinary progress updates, and waiting for approval require no PM worker.
 
 ## Submit stakeholder text
 
-Install the PM package and use its `xrefkit-pm` command. For example, with
-an approved project at `./project` and the project's trusted host at
-`./pm_host.py`:
+Install the PM package and use its `xrefkit-pm` command. For example:
 
 ```console
-xrefkit-pm confirm ./project 2026-12-03 --source-ref meeting/42 --text-file feedback.txt --codex-interpret --host python ./pm_host.py
+xrefkit-pm confirm ./project 2026-12-03 --source-ref meeting/42 --text-file feedback.txt
 ```
 
 The command also reads UTF-8 standard input when `--text-file` is omitted.
 Supply `--decision decision.json` for a separately authenticated review or
 approval, and `--plan-hash HASH` to bind the feedback to the master shown.
-Place these options before `--host`. The opt-in Codex interpreter needs a
-configured local Codex CLI. It receives the text, declared routes, and
-supplied decision. Its JSON response goes through the same validation as
-the project host's interpretation. Without `--codex-interpret` the host
-interprets the text. In both modes the host performs any planning and
-approved Skill Runs. Reuse the source reference when retrying the same
+The default Codex worker receives the text, declared routes and supplied
+decision for confirmation analysis. With an explicit `--host`, place it
+last and use `--codex-interpret` before it to select local Codex for
+confirmation analysis. Reuse the source reference when retrying the same
 submission.
 
 ## Automatic task progression

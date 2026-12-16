@@ -1,6 +1,7 @@
 from copy import deepcopy
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from importlib.metadata import version
@@ -458,6 +459,160 @@ def test_cli_advance_calls_configured_runner_until_blocked(tmp_path):
     assert any(row.get("reason") == "Input version mismatch" for row in result["progress"]["tasks"])
     assert process.current(tmp_path)["groups"]["implementation"]["observations"] == {
         "assemble": "unobserved", "build": "blocked",
+    }
+
+
+@pytest.mark.parametrize("outcome", ["done", "blocked", "unknown"])
+def test_cli_root_only_routes_pm_on_demand(tmp_path, monkeypatch, outcome):
+    root = tmp_path / "案件 A"
+    root.mkdir()
+    outside = tmp_path / "caller"
+    outside.mkdir()
+    plan = block_plan(root)
+    digest = process.record(root, "propose", plan)["plan_hash"]
+    approve(root, digest)
+    review(root, digest, "design")
+    script = outside / "runner.py"
+    script.write_text(r"""
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+from xrefkit.skillrun import _render_artifact_line
+from xrefkit_skills_project_management.project_overview import render
+
+request = json.load(sys.stdin.buffer)
+assert Path.cwd() == Path(sys.argv[1])
+assert request["stage"] == "skill_run"
+dispatch = request["dispatch_id"]
+task = request["task"]
+Path(f"{task}.started").write_text(dispatch, encoding="utf-8")
+mode = sys.argv[2]
+receipt = {"dispatch_id": dispatch, "evidence_refs": [f"{task}.started"]}
+if mode == "unknown":
+    sys.exit(1)
+if mode == "blocked":
+    print(json.dumps({**receipt, "status": "blocked", "reason": "Approved source is unavailable"}))
+    sys.exit()
+
+product, = request["work"]["outputs"]
+Path(product).write_bytes(b"verified content")
+marker = chr(96)
+sections = [
+    "# Skill Run Log",
+    f"- skill_id: {marker}{request['work']['skill']}{marker}",
+    f"- work_item_id: {marker}{dispatch}{marker}",
+    f"- executor_context: {marker}isolated_subagent_required{marker}",
+    "", "## Skill Load Gate", "", f"- status: {marker}opened_by_xrefkit_skill_run{marker}",
+]
+for phase in ("Execution Role", "Check Role", "Quality Gate", "Closure Gate", "Handoff"):
+    sections.extend(["", f"## {phase}", "", f"- status: {marker}done{marker}"])
+sections.extend(["", "## Runtime Artifacts", _render_artifact_line(
+    artifact_id=product, kind="output", status="done", role="executor",
+    target=product, item_id="work", note="fixture",
+)])
+log = Path(request["progress_log"])
+log.parent.mkdir(parents=True, exist_ok=True)
+completed = ("\n".join(sections) + "\n").encode()
+log.write_bytes(completed.replace(
+    (f"## Quality Gate\n\n- status: {marker}done{marker}").encode(),
+    (f"## Quality Gate\n\n- status: {marker}in_progress{marker}").encode()))
+assert "品質レビューは進行中" in render(Path.cwd(), request["as_of"])
+log.write_bytes(completed)
+
+def reference(path):
+    return {"path": path.as_posix(), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+print(json.dumps({**receipt, "status": "done", "finished_on": request["as_of"],
+                  "skill_run": reference(log), "products": {product: reference(Path(product))}}))
+""", encoding="utf-8")
+    analyzer = outside / "analyzer.py"
+    calls = outside / "pm-calls.log"
+    analyzer.write_text("""
+import json
+from pathlib import Path
+import sys
+
+assert Path.cwd() != Path(sys.argv[1])
+request = json.load(sys.stdin.buffer)
+stage = request["stage"]
+with Path(sys.argv[2]).open("a", encoding="utf-8") as log:
+    print(stage, file=log)
+recovery = request["recovery"]
+assert recovery["plan_hash"] == request["current"]["plan_hash"]
+assert len(recovery["blocked_dispatches"]) == 2
+assert all(row["evidence_refs"] for row in request["current"]["progress"]["tasks"]
+           if row["status"] == "blocked")
+if stage == "requirements_analysis":
+    print(json.dumps({"status": "analyzed", "findings": "Use the approved source revision."}))
+else:
+    assert stage == "replanning" and recovery["analysis"]["findings"]
+    plan = request["current"]["plan"]
+    plan["change_reason"] = "Identify the approved source before trying again"
+    plan["requirements"][0]["acceptance"] = "Verify the source revision before checking outputs."
+    print(json.dumps({"status": "ready", "operation": "propose", "record": plan}))
+""", encoding="utf-8")
+    monkeypatch.setenv("XREFKIT_PM_RUNNER", json.dumps([sys.executable, str(script), str(root), outcome]))
+    monkeypatch.setenv("XREFKIT_PM_ANALYZER", json.dumps([sys.executable, str(analyzer), str(root), str(calls)]))
+    cli = [sys.executable, "-m", "xrefkit_skills_project_management.process", "advance",
+           os.path.relpath(root, outside), "2026-12-03"]
+
+    def advance_cli():
+        run = subprocess.run(cli, cwd=outside, check=True, capture_output=True)
+        return json.loads(run.stdout)
+
+    result = advance_cli()
+    if outcome == "done":
+        assert result["stop"] == "no_eligible_task"
+        assert [receipt["status"] for receipt in result["results"]] == ["done"] * 3
+        assert not calls.exists()
+    elif outcome == "blocked":
+        assert result["stop"] == "awaiting_plan_approval"
+        assert result["plan_hash"] != digest
+        assert calls.read_text().splitlines() == ["requirements_analysis", "replanning"]
+        assert advance_cli()["stop"] == "awaiting_plan_approval"
+        assert calls.read_text().splitlines() == ["requirements_analysis", "replanning"]
+    else:
+        assert result["stop"] == "reconciliation_required"
+        assert [row["status"] for row in result["progress"]["tasks"]].count("running") == 2
+        assert len(result["dispatch_ids"]) == 2
+        assert advance_cli()["dispatch_ids"] == result["dispatch_ids"]
+        assert not calls.exists()
+    assert process.current(root)["plan_hash"] == digest
+    assert not list(outside.glob("*.started"))
+    assert len([event for event in process._events(root) if event["operation"] == "dispatch"]) == (
+        3 if outcome == "done" else 2
+    )
+
+
+def test_default_intake_uses_fresh_read_only_codex_worker(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+    from xrefkit_skills_project_management import confirmation_interpreter as adapter
+
+    monkeypatch.delenv("XREFKIT_PM_ANALYZER", raising=False)
+    monkeypatch.delenv("XREFKIT_PM_RUNNER", raising=False)
+    monkeypatch.setattr(adapter.shutil, "which", lambda _: "codex")
+
+    def invoke(command, **options):
+        assert command[:4] == ["codex", "exec", "--sandbox", "read-only"]
+        assert "--ephemeral" in command
+        prompt = options["input"].decode()
+        assert "requirements_method" in prompt and "事業側の目的" in prompt
+        result = Path(command[command.index("--output-last-message") + 1])
+        assert result.parent == Path(options["cwd"])
+        result.write_text('{"status":"needs_clarification","questions":["Which source applies?"]}')
+
+    monkeypatch.setattr(adapter.subprocess, "run", invoke)
+    root = tmp_path / "案件 A"
+    root.mkdir()
+    submission = tmp_path / "input.json"
+    submission.write_text(json.dumps({"source_ref": "brief/1", "text": "事業側の目的"},
+                                     ensure_ascii=False), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert process.main(["intake", root.name, "2026-12-03", submission.name]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "stop": "needs_clarification", "questions": ["Which source applies?"],
     }
 
 

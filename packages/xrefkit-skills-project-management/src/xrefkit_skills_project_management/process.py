@@ -800,7 +800,21 @@ def intake(root, submission, as_of, analyzer, runner):
     return outcome
 
 
-def _interpret(root, submission, as_of, analyzer, runner, *, continue_plan=False):
+def _continue_block_recovery(root, as_of, outcome, analyzer, runner):
+    """Run only the controller's pending analysis or replanning assignment."""
+    recovery = outcome.get("recovery")
+    if (not recovery or "requirements_analysis" in outcome
+            or outcome["stop"] not in ("requirements_analysis", "replanning")):
+        return outcome
+    digest = recovery["plan_hash"]
+    submission = {"source_ref": f"process-history.json#{digest}", "plan_hash": digest,
+                  "text": json.dumps(outcome["progress"], ensure_ascii=False)}
+    followup = _interpret(root, submission, as_of, analyzer, runner,
+                          continue_plan=recovery["stage"] == "replanning", expected_recovery=recovery)
+    return {**outcome, **followup, "results": outcome["results"]}
+
+
+def _interpret(root, submission, as_of, analyzer, runner, *, continue_plan=False, expected_recovery=None):
     _date(as_of)
     _fields(submission, ("source_ref", "text"), ("analysis_sources", "quality_model", "trigger", "decision", "plan_hash"))
     trigger = submission.get("trigger", "request")
@@ -816,8 +830,12 @@ def _interpret(root, submission, as_of, analyzer, runner, *, continue_plan=False
         _text(submission[key], key)
     root = Path(root).resolve()
     events = _events(root)
-    plans, digest, reviews, _ = _replay(events)
+    plans, digest, reviews, executions = _replay(events)
     recovery = _recovery_state(events)
+    if expected_recovery is not None and (
+        recovery != expected_recovery or any(item["status"] == "running" for item in executions.values())
+    ):
+        return {"stop": "recovery_changed"}
     previous = next((event["value"] for event in events if event["operation"] == "confirmation_items"
                      and event["value"]["submission"]["source_ref"] == submission["source_ref"]), None)
     if not previous and "plan_hash" in submission:
@@ -1039,9 +1057,25 @@ def reconcile(root, result):
     return result
 
 
-def _command_runner(command, request):
-    outcome = subprocess.run(command, input=_bytes(request), stdout=subprocess.PIPE, check=True)
+def _command_runner(command, request, *, cwd=None):
+    outcome = subprocess.run(command, input=_bytes(request), stdout=subprocess.PIPE, cwd=cwd, check=True)
     return json.loads(outcome.stdout)
+
+
+def _configured_command(name):
+    setting = os.environ.get(name)
+    if setting is None:
+        return None
+    try:
+        command = json.loads(setting)
+    except ValueError as exc:
+        raise ScheduleError(f"{name} must be a JSON argument array") from exc
+    _require(isinstance(command, list) and command and all(isinstance(arg, str) for arg in command),
+             f"{name} must be a JSON argument array")
+    executable = Path(command[0])
+    _require(executable.is_absolute() and executable.is_file(),
+             f"{name} must start with an absolute path to the installed executable")
+    return command
 
 
 def main(argv=None):
@@ -1076,8 +1110,8 @@ def main(argv=None):
     confirm.add_argument("--decision", type=Path, help="Host-authenticated decision JSON")
     confirm.add_argument("--plan-hash", help="Approved revision shown to the stakeholder")
     confirm.add_argument("--codex-interpret", action="store_true", help="Interpret text with the local Codex CLI")
-    confirm.add_argument("--host", required=True, nargs=argparse.REMAINDER, dest="runner",
-                         help="Trusted host command for planning and Skill Runs; place last")
+    confirm.add_argument("--host", nargs=argparse.REMAINDER, dest="runner", default=[],
+                         help="Override the configured host command; place last")
     criteria = sub.add_parser("criteria", help="Read approved plan criteria and current evidence")
     criteria.add_argument("root", type=Path)
     criteria.add_argument("plan_id")
@@ -1161,15 +1195,9 @@ def main(argv=None):
             return 0
         elif args.command in ("advance", "receive", "intake", "confirm"):
             command = args.runner[1:] if args.runner[:1] == ["--"] else args.runner
-            if args.command != "receive" or args.operation != "propose":
-                _require(command, "operation requires a trusted host command")
-
-            def runner(request):
-                return _command_runner(command, request)
-
-            if args.command == "advance":
-                result = advance(args.root, args.as_of, runner)
-            elif args.command == "confirm":
+            root = args.root.resolve()
+            installed_runner = None
+            if args.command == "confirm":
                 body = args.text_file.read_bytes() if args.text_file else sys.stdin.buffer.read()
                 submission = {"trigger": "stakeholder_confirmation", "source_ref": args.source_ref,
                               "text": body.decode("utf-8-sig")}
@@ -1177,20 +1205,44 @@ def main(argv=None):
                     submission["decision"] = _read(args.decision)
                 if args.plan_hash:
                     submission["plan_hash"] = args.plan_hash
-
-                def analyze(request):
-                    if args.codex_interpret and request["stage"] == "requirements_analysis" and (
-                        request["trigger"] == "stakeholder_confirmation"
-                    ):
-                        from .confirmation_interpreter import interpret
-                        return interpret(request)
-                    return runner(request)
-
-                result = intake(args.root, submission, args.as_of, analyze, runner)
             elif args.command == "intake":
-                result = intake(args.root, _read(args.record), args.as_of, runner, runner)
+                submission = _read(args.record)
+
+            def runner(request):
+                if command:
+                    return _command_runner(command, request)
+                return _command_runner(installed_runner, request, cwd=root)
+
+            def analyze(request):
+                from . import confirmation_interpreter
+                if (args.command == "confirm" and args.codex_interpret
+                        and request["stage"] == "requirements_analysis"
+                        and request["trigger"] == "stakeholder_confirmation"):
+                    return confirmation_interpreter.interpret(request)
+                if command:
+                    return runner(request)
+                installed_analyzer = _configured_command("XREFKIT_PM_ANALYZER")
+                if installed_analyzer:
+                    with tempfile.TemporaryDirectory(prefix="xrefkit-pm-analysis-") as workspace:
+                        return _command_runner(installed_analyzer, request, cwd=workspace)
+                return confirmation_interpreter.analyze_project(request)
+
+            can_dispatch = (args.command in ("advance", "confirm")
+                            or args.command == "receive" and args.operation != "propose"
+                            or args.command == "intake" and isinstance(submission, dict)
+                            and submission.get("trigger") == "stakeholder_confirmation")
+            if can_dispatch and not command:
+                installed_runner = _configured_command("XREFKIT_PM_RUNNER")
+                _require(installed_runner, "configure XREFKIT_PM_RUNNER with the installed project runner")
+
+            if args.command == "advance":
+                result = advance(root, args.as_of, runner)
+            elif args.command in ("intake", "confirm"):
+                result = intake(root, submission, args.as_of, analyze, runner)
             else:
-                result = receive(args.root, args.operation, _read(args.record), args.as_of, runner)
+                result = receive(root, args.operation, _read(args.record), args.as_of, runner)
+            if not command:
+                result = _continue_block_recovery(root, args.as_of, result, analyze, runner)
         elif args.command == "reconcile":
             result = reconcile(args.root, _read(args.record))
         else:
