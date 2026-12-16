@@ -35,6 +35,12 @@ def assignment(tmp_path, monkeypatch, capsys):
 @pytest.mark.parametrize("backend", ["codex", "responses"])
 @pytest.mark.parametrize("status", ["done", "blocked"])
 def test_task_worker_routes_only_after_confirmation(assignment, monkeypatch, backend, status):
+    if backend == "codex":
+        import sys
+
+        monkeypatch.delenv("XREFKIT_PM_RUNNER", raising=False)
+        monkeypatch.setitem(sys.modules, "xrefkit_openai_runtime", None)
+        monkeypatch.setitem(sys.modules, "xrefkit_openai_runtime.direct", None)
     root, digest, advance = assignment
     calls = []
     result = ({"status": "done", "content": "Upgrade summary 休日"}

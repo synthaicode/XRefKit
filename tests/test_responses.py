@@ -290,7 +290,7 @@ for call in (lambda: responses.MODEL,
     else:
         raise AssertionError('expected an optional-runtime ImportError')
 
-sys.argv = ['xrefkit.responses', '--pm']
+sys.argv = ['xrefkit.responses', '--pm', '--usage-dir', str(Path.cwd())]
 request = b'{"stage":"requirements_analysis","trigger":"request"}'
 stderr = io.StringIO()
 with io.TextIOWrapper(io.BytesIO(request), encoding='utf-8') as stdin:
