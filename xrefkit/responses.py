@@ -207,7 +207,7 @@ def validate_result(request, result):
             return result
     elif status == "analyzed":
         if trigger == "request":
-            if keys == {"status", "findings"} and _pm_text(result["findings"]):
+            if "overview_contract" not in request and keys == {"status", "findings"} and _pm_text(result["findings"]):
                 return result
             if ("overview_contract" in request and keys == {"status", "findings", "overview", "overview_version"}
                     and type(result["overview_version"]) is int and result["overview_version"] == 1
