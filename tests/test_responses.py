@@ -260,8 +260,10 @@ def run_isolated_core(tmp_path, script):
 def test_direct_api_without_runtime(tmp_path):
     run_isolated_core(tmp_path, """
 import http.client
+import io
 import os
 import subprocess
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -287,6 +289,17 @@ for call in (lambda: responses.MODEL,
         assert 'xrefkit-openai-runtime' in str(exc), str(exc)
     else:
         raise AssertionError('expected an optional-runtime ImportError')
+
+sys.argv = ['xrefkit.responses', '--pm']
+request = b'{"stage":"requirements_analysis","trigger":"request"}'
+stderr = io.StringIO()
+with io.TextIOWrapper(io.BytesIO(request), encoding='utf-8') as stdin:
+    sys.stdin = stdin
+    with redirect_stderr(stderr):
+        exit_code = responses.main()
+assert exit_code == 1, exit_code
+assert 'xrefkit-openai-runtime' in stderr.getvalue(), stderr.getvalue()
+
 connection.assert_not_called()
 fallback.assert_not_called()
 assert not dest.exists()
@@ -326,6 +339,10 @@ for wrapper, delegate, args in (
     first, second = delegate.call_args_list
     assert first in (call(*args), call(*args, shared_context=None))
     assert second == call(*args, shared_context='prefix')
+    if wrapper is build_request:
+        assert wrapper(prompt=args[0]) is delegate.return_value
+    else:
+        assert wrapper(prompt=args[0], dest=args[1]) is delegate.return_value
     error = RuntimeError('fake runtime failure')
     delegate.side_effect = error
     try:
