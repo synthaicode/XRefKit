@@ -230,6 +230,38 @@ def test_invalid_setting_stops_before_dispatch(assignment, monkeypatch, setting)
     assert not process.current(root)["executions"]
 
 
+def test_codex_worker_configures_without_openai_runtime():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import xrefkit
+    import xrefkit_skills_project_management
+
+    roots = [
+        str(Path(pkg.__file__).resolve().parents[1])
+        for pkg in (xrefkit, xrefkit_skills_project_management)
+    ]
+    script = """
+import sys
+from pathlib import Path
+
+sys.path[:0] = sys.argv[1:]
+sys.modules['xrefkit_openai_runtime'] = None
+sys.modules['xrefkit_openai_runtime.direct'] = None
+
+from xrefkit_skills_project_management import process, task_runner
+
+assert callable(task_runner.configured_worker(Path.cwd(), 'codex'))
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, *roots],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_missing_codex_does_not_start_api(assignment, monkeypatch):
     root, digest, advance = assignment
     monkeypatch.setattr(confirmation_interpreter.shutil, "which", lambda _: None)
