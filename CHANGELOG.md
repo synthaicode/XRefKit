@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.20
+
+- Delegate synchronous Responses requests to the optional OpenAI Runtime. Install `xrefkit[api]` for direct access.
+
 ## 0.7.13
 
 - Add engineering decision checks, scoped decision handoffs, and offline host execution evidence.

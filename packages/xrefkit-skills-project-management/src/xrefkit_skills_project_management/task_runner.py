@@ -31,7 +31,9 @@ def _ask(mode, folder, name, instructions, payload):
         try:
             reply = json.loads(responses.respond(prompt, folder / (name + ".json"),
                                                  shared_context=instructions))
-        except (ImportError, http.client.HTTPException, AttributeError) as exc:
+        except ImportError as exc:
+            raise ValueError("Install or upgrade xrefkit-openai-runtime to use XREFKIT_PM_RUNNER=responses") from exc
+        except (http.client.HTTPException, AttributeError) as exc:
             raise ValueError("Responses task request failed") from exc
     else:
         reply = confirmation_interpreter.run_json_prompt(instructions + prompt, ephemeral=True)

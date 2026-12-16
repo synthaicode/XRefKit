@@ -35,6 +35,12 @@ def assignment(tmp_path, monkeypatch, capsys):
 @pytest.mark.parametrize("backend", ["codex", "responses"])
 @pytest.mark.parametrize("status", ["done", "blocked"])
 def test_task_worker_routes_only_after_confirmation(assignment, monkeypatch, backend, status):
+    if backend == "codex":
+        import sys
+
+        monkeypatch.delenv("XREFKIT_PM_RUNNER", raising=False)
+        monkeypatch.setitem(sys.modules, "xrefkit_openai_runtime", None)
+        monkeypatch.setitem(sys.modules, "xrefkit_openai_runtime.direct", None)
     root, digest, advance = assignment
     calls = []
     result = ({"status": "done", "content": "Upgrade summary 休日"}
@@ -162,6 +168,12 @@ def test_skill_products_are_verified_and_handed_off(tmp_path, monkeypatch, backe
 
 
 def test_direct_http_client_and_usage(assignment, monkeypatch):
+    import http.client
+
+    runtime_src = Path(__file__).resolve().parents[2] / "xrefkit-openai-runtime" / "src"
+    if runtime_src.exists():
+        monkeypatch.syspath_prepend(str(runtime_src))
+
     root, digest, advance = assignment
     review(root, digest, "design")
     monkeypatch.setenv("XREFKIT_PM_RUNNER", "responses")
@@ -199,7 +211,7 @@ def test_direct_http_client_and_usage(assignment, monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(responses.http.client, "HTTPSConnection", Connection)
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
     receipt, = advance()["results"]
     assert receipt["status"] == "done" and len(calls) == 2
     assert len(list(root.rglob("*.usage.json"))) == 2
@@ -216,6 +228,39 @@ def test_invalid_setting_stops_before_dispatch(assignment, monkeypatch, setting)
     with pytest.raises(SystemExit):
         advance()
     assert not process.current(root)["executions"]
+
+
+def test_codex_worker_configures_without_openai_runtime():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import xrefkit
+    import xrefkit_skills_project_management
+
+    roots = [
+        str(Path(pkg.__file__).resolve().parents[1])
+        for pkg in (xrefkit, xrefkit_skills_project_management)
+    ]
+    script = """
+import sys
+from pathlib import Path
+
+sys.path[:0] = sys.argv[1:-1]
+sys.modules['xrefkit_openai_runtime'] = None
+sys.modules['xrefkit_openai_runtime.direct'] = None
+
+import pytest
+
+raise SystemExit(pytest.main(['-q', sys.argv[-1], '-k', 'routes_only_after_confirmation and codex']))
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, *roots, str(Path(__file__).resolve())],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_missing_codex_does_not_start_api(assignment, monkeypatch):

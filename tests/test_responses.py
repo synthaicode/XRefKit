@@ -13,7 +13,19 @@ def user_blocks(body):
             for block in message["content"] if block["type"] == "input_text"]
 
 
-def test_build_request_single_use():
+@pytest.fixture
+def runtime_source(monkeypatch):
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    source = root / "packages" / "xrefkit-openai-runtime" / "src"
+    assert (source / "xrefkit_openai_runtime" / "direct.py").is_file(), (
+        "Optional runtime source is missing from the checkout"
+    )
+    monkeypatch.syspath_prepend(str(source))
+
+
+def test_build_request_single_use(runtime_source):
     body = build_request("one-off task")
     assert body["model"] == "gpt-6.2-sol"
     assert body["store"] is False
@@ -22,7 +34,7 @@ def test_build_request_single_use():
     assert "prompt_cache_key" not in body
 
 
-def test_build_request_shared_context():
+def test_build_request_shared_context(runtime_source):
     first = build_request("first task", shared_context="stable prefix")
     second = build_request("second task", shared_context="stable prefix")
     changed = build_request("first task", shared_context="changed prefix")
@@ -41,7 +53,7 @@ def test_build_request_shared_context():
 
 
 @pytest.fixture
-def api(monkeypatch):
+def api(monkeypatch, runtime_source):
     monkeypatch.setenv("OPENAI_API_KEY", "private-api-token")
     payload = {
         "id": "resp_test", "model": "gpt-6.2-sol", "status": "completed",
@@ -98,6 +110,11 @@ def test_respond_rejects_bad_responses(api, tmp_path, status, changes):
         respond("private task text", tmp_path / "answer.txt")
     assert_one_post(connection)
     assert all(secret not in str(caught.value) for secret in ("private-api-token", "private task text"))
+    usage_path = tmp_path / "answer.usage.json"
+    assert usage_path.is_file()
+    usage_text = usage_path.read_text(encoding="utf8")
+    assert json.loads(usage_text)["http_status"] == status
+    assert all(secret not in usage_text for secret in ("private-api-token", "private task text"))
 
 
 def test_progress_review_prompt():
@@ -225,3 +242,124 @@ def test_pm_module_entrypoint(api, monkeypatch, tmp_path, capsys):
     assert json.loads(capsys.readouterr().out) == expected
     receipt, = tmp_path.glob("*.usage.json")
     assert json.loads(receipt.read_text())["request_id"] == "req_test"
+
+
+def run_isolated_core(tmp_path, script):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from xrefkit import responses
+
+    core_source = Path(responses.__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-I", "-c",
+         "import sys\nsys.path[:0] = sys.argv[1:]\n" + script,
+         str(tmp_path), str(core_source)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_direct_api_without_runtime(tmp_path):
+    run_isolated_core(tmp_path, """
+import http.client
+import io
+import os
+import subprocess
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest.mock import Mock
+
+# Block both names even if the optional distribution is installed.
+sys.modules['xrefkit_openai_runtime'] = None
+sys.modules['xrefkit_openai_runtime.direct'] = None
+os.environ['OPENAI_API_KEY'] = 'offline-test-key'
+connection = Mock(side_effect=AssertionError('unexpected HTTP connection'))
+fallback = Mock(side_effect=AssertionError('unexpected subprocess fallback'))
+http.client.HTTPConnection = http.client.HTTPSConnection = connection
+subprocess.Popen = fallback
+
+from xrefkit import responses
+from xrefkit.responses import build_request, respond
+
+dest = Path('answer.txt')
+for call in (lambda: responses.MODEL,
+             lambda: build_request('task'),
+             lambda: respond('task', dest)):
+    try:
+        call()
+    except ImportError as exc:
+        assert 'xrefkit-openai-runtime' in str(exc), str(exc)
+    else:
+        raise AssertionError('expected an optional-runtime ImportError')
+
+sys.argv = ['xrefkit.responses', '--pm', '--usage-dir', str(Path.cwd())]
+request = b'{"stage":"requirements_analysis","trigger":"request"}'
+stderr = io.StringIO()
+with io.TextIOWrapper(io.BytesIO(request), encoding='utf-8') as stdin:
+    sys.stdin = stdin
+    with redirect_stderr(stderr):
+        import runpy
+
+        try:
+            runpy.run_module('xrefkit.responses', run_name='__main__')
+        except SystemExit as exc:
+            exit_code = exc.code
+        else:
+            raise AssertionError('expected exit')
+assert exit_code == 1, exit_code
+assert 'xrefkit-openai-runtime' in stderr.getvalue(), stderr.getvalue()
+
+connection.assert_not_called()
+fallback.assert_not_called()
+assert not dest.exists()
+assert not list(Path('.').rglob('*.usage.json'))
+""")
+
+
+def test_direct_api_lazily_delegates_to_runtime(tmp_path):
+    package = tmp_path / "xrefkit_openai_runtime"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "direct.py").write_text(
+        "from unittest.mock import Mock\n"
+        "MODEL = 'fake-runtime-model'\n"
+        "build_request = Mock(return_value=object())\n"
+        "respond = Mock(return_value=object())\n",
+        encoding="utf-8",
+    )
+    run_isolated_core(tmp_path, """
+from pathlib import Path
+from unittest.mock import call
+
+from xrefkit import responses
+from xrefkit.responses import build_request, respond
+
+name = 'xrefkit_openai_runtime.direct'
+assert name not in sys.modules
+assert responses.MODEL == 'fake-runtime-model'
+runtime = sys.modules[name]
+
+for wrapper, delegate, args in (
+    (build_request, runtime.build_request, ('task',)),
+    (respond, runtime.respond, ('task', Path('answer.txt'))),
+):
+    assert wrapper(*args) is delegate.return_value
+    assert wrapper(*args, shared_context='prefix') is delegate.return_value
+    first, second = delegate.call_args_list
+    assert first in (call(*args), call(*args, shared_context=None))
+    assert second == call(*args, shared_context='prefix')
+    if wrapper is build_request:
+        assert wrapper(prompt=args[0]) is delegate.return_value
+    else:
+        assert wrapper(prompt=args[0], dest=args[1]) is delegate.return_value
+    error = RuntimeError('fake runtime failure')
+    delegate.side_effect = error
+    try:
+        wrapper(*args)
+    except RuntimeError as exc:
+        assert exc is error
+    else:
+        raise AssertionError('runtime exception did not propagate')
+""")

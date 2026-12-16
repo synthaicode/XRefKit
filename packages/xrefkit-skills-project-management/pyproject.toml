@@ -4,17 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xrefkit-skills-project-management"
-version = "0.1.13"
+version = "0.1.14"
 description = "Project coordination, scheduling and evidence-backed domain agreement learning"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
-dependencies = ["xrefkit>=0.7.19,<0.8.0"]
+dependencies = ["xrefkit>=0.7.20,<0.8.0"]
 
 [project.scripts]
 xrefkit-pm = "xrefkit_skills_project_management.process:main"
 
 [project.optional-dependencies]
+api = ["xrefkit-openai-runtime>=0.0.3,<0.1"]
 documents = ["openpyxl>=3.1,<4", "pdfplumber>=0.11.6,<0.12"]
 test = ["pytest>=8", "openpyxl>=3.1,<4", "pdfplumber>=0.11.6,<0.12", "reportlab>=4,<5"]
 

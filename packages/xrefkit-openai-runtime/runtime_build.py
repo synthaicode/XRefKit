@@ -29,6 +29,7 @@ PACKAGE_FILES = (
     "desktop_responses.py",
     "desktop_setup.py",
     "desktop_stop_watch.py",
+    "direct.py",
     "distribution.py",
     "windows_profile/core-lock.json",
     "windows_profile/startup-contract.md",
