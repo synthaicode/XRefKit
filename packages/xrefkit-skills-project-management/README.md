@@ -3,10 +3,15 @@
 Distribution: **xrefkit-skills-project-management 0.1.13**.
 Package ID: `xrefkit.skills.project_management`.
 
-For text tasks the default runner uses Codex CLI. Explicitly set
-`XREFKIT_PM_RUNNER=responses` with `OPENAI_API_KEY` to use the direct OpenAI
-client instead. Custom runner command arrays remain supported. Analyzer
-selection is independent.
+For text tasks, Codex CLI is the default runner and needs no OpenAI runtime.
+To use the direct OpenAI runner, separately install an optional
+`xrefkit-openai-runtime` build that contains `xrefkit_openai_runtime.direct`.
+From the repository root, run
+`python -m pip install ./packages/xrefkit-openai-runtime`.
+Set `XREFKIT_PM_RUNNER=responses` and `OPENAI_API_KEY`. The key alone does not
+switch runners; unset `XREFKIT_PM_RUNNER` to return to Codex CLI.
+Core's `xrefkit.responses --pm` requires the same direct module. Custom runner
+command arrays remain supported, and analyzer selection is independent.
 
 Use the installed `xrefkit-pm confirm` command to submit stakeholder text to an approved process plan. See the [confirmation intake and runner contract](src/xrefkit_skills_project_management/docs/packs/project-management/process.md).
 
