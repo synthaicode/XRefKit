@@ -1,4 +1,14 @@
-# Managed Core Runtime acquisition
+# XRefKit OpenAI Runtime
+
+This optional package provides synchronous Responses API access for XRefKit
+Core and Project Management, and the Desktop background execution host.
+Codex CLI remains the default PM runner. Install
+`xrefkit-skills-project-management[api]` for the API option. Set
+`OPENAI_API_KEY` outside the project and explicitly select
+`XREFKIT_PM_RUNNER=responses` to send approved tasks to OpenAI.
+Unset `XREFKIT_PM_RUNNER` to restore the default.
+
+## Managed Core Runtime acquisition
 
 The optional package exposes `xrefkit-openai-runtime-core`. Installing or
 importing it and displaying its help require no Core lookup. Invoke this
