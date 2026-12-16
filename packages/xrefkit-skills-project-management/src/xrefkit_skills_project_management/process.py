@@ -814,6 +814,13 @@ def _continue_block_recovery(root, as_of, outcome, analyzer, runner):
     return {**outcome, **followup, "results": outcome["results"]}
 
 
+def _clarification_result(result):
+    _fields(result, ("status", "questions"))
+    _refs(result["questions"], "questions")
+    _require(result["questions"], "clarification requires at least one question")
+    return {"stop": "needs_clarification", "questions": result["questions"]}
+
+
 def _interpret(root, submission, as_of, analyzer, runner, *, continue_plan=False, expected_recovery=None):
     _date(as_of)
     _fields(submission, ("source_ref", "text"), ("analysis_sources", "quality_model", "trigger", "decision", "plan_hash"))
@@ -922,10 +929,7 @@ def _interpret(root, submission, as_of, analyzer, runner, *, continue_plan=False
     result = analyzer(task)
     _require(isinstance(result, dict), "requirements analysis must return an object")
     if result.get("status") == "needs_clarification":
-        _fields(result, ("status", "questions"))
-        _refs(result["questions"], "questions")
-        _require(result["questions"], "clarification requires at least one question")
-        return {"stop": "needs_clarification", "questions": result["questions"]}
+        return _clarification_result(result)
     if trigger == "stakeholder_confirmation":
         confirmation = routing.split(submission, result)
         confirmation["plan_hash"] = decision["record"].get("plan_hash") if decision else digest
@@ -962,10 +966,7 @@ def _interpret(root, submission, as_of, analyzer, runner, *, continue_plan=False
         result = analyzer({**task, "stage": "planning" if digest is None else "replanning",
                            "findings": findings})
         if isinstance(result, dict) and result.get("status") == "needs_clarification":
-            _fields(result, ("status", "questions"))
-            _refs(result["questions"], "questions")
-            _require(result["questions"], "clarification requires at least one question")
-            return {"stop": "needs_clarification", "questions": result["questions"]}
+            return _clarification_result(result)
     _fields(result, ("status", "operation", "record"))
     _require(result["status"] == "ready", "invalid requirements analysis status")
     _require(isinstance(result["record"], dict), "requirements analysis record must be an object")
