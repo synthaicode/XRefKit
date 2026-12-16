@@ -162,6 +162,12 @@ def test_skill_products_are_verified_and_handed_off(tmp_path, monkeypatch, backe
 
 
 def test_direct_http_client_and_usage(assignment, monkeypatch):
+    import http.client
+
+    runtime_src = Path(__file__).resolve().parents[2] / "xrefkit-openai-runtime" / "src"
+    if runtime_src.exists():
+        monkeypatch.syspath_prepend(str(runtime_src))
+
     root, digest, advance = assignment
     review(root, digest, "design")
     monkeypatch.setenv("XREFKIT_PM_RUNNER", "responses")
@@ -199,7 +205,7 @@ def test_direct_http_client_and_usage(assignment, monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(responses.http.client, "HTTPSConnection", Connection)
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
     receipt, = advance()["results"]
     assert receipt["status"] == "done" and len(calls) == 2
     assert len(list(root.rglob("*.usage.json"))) == 2

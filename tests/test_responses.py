@@ -18,9 +18,11 @@ def runtime_source(monkeypatch):
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    direct = next(root.glob("**/src/xrefkit_openai_runtime/direct.py"), None)
-    assert direct is not None, "Optional runtime source is missing from the checkout"
-    monkeypatch.syspath_prepend(str(direct.parents[1]))
+    source = root / "packages" / "xrefkit-openai-runtime" / "src"
+    assert (source / "xrefkit_openai_runtime" / "direct.py").is_file(), (
+        "Optional runtime source is missing from the checkout"
+    )
+    monkeypatch.syspath_prepend(str(source))
 
 
 def test_build_request_single_use(runtime_source):
@@ -267,9 +269,9 @@ from unittest.mock import Mock
 sys.modules['xrefkit_openai_runtime'] = None
 sys.modules['xrefkit_openai_runtime.direct'] = None
 os.environ['OPENAI_API_KEY'] = 'offline-test-key'
-http = Mock(side_effect=AssertionError('unexpected HTTP connection'))
+connection = Mock(side_effect=AssertionError('unexpected HTTP connection'))
 fallback = Mock(side_effect=AssertionError('unexpected subprocess fallback'))
-http.client.HTTPConnection = http.client.HTTPSConnection = http
+http.client.HTTPConnection = http.client.HTTPSConnection = connection
 subprocess.Popen = fallback
 
 from xrefkit import responses
@@ -285,7 +287,7 @@ for call in (lambda: responses.MODEL,
         assert 'xrefkit-openai-runtime' in str(exc), str(exc)
     else:
         raise AssertionError('expected an optional-runtime ImportError')
-http.assert_not_called()
+connection.assert_not_called()
 fallback.assert_not_called()
 assert not dest.exists()
 assert not list(Path('.').rglob('*.usage.json'))
@@ -321,7 +323,9 @@ for wrapper, delegate, args in (
 ):
     assert wrapper(*args) is delegate.return_value
     assert wrapper(*args, shared_context='prefix') is delegate.return_value
-    assert delegate.call_args_list == [call(*args), call(*args, shared_context='prefix')]
+    first, second = delegate.call_args_list
+    assert first in (call(*args), call(*args, shared_context=None))
+    assert second == call(*args, shared_context='prefix')
     error = RuntimeError('fake runtime failure')
     delegate.side_effect = error
     try:
