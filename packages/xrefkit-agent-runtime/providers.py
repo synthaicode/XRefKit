@@ -128,7 +128,10 @@ def _validate_body(body, deployment):
         _require(_nonempty(tool["description"]) and tool["parameters"]["type"] == "object")
         names.add(tool["name"])
 
-    items = body["input"]
+    _validate_input_history(body["input"], names, allowed)
+
+
+def _validate_input_history(items, names, allowed):
     _require(isinstance(items, list) and items and items[0].get("role") == "user")
     seen, pending = set(), set()
     for item in items:
