@@ -267,6 +267,21 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
       }).catch(fail);
     }
 
+    function acceptResult(event){
+      if(event.type!=='result'||typeof event.text!=='string'||!event.text.trim()||
+         event.text.length>100000||sensitive(event.text)||
+         (offline?event.fixture!==true:event.fixture!==undefined&&event.fixture!==false))throw Error();
+      const text=offline&&!/^\[fixture\]/i.test(event.text)?'[fixture] '+event.text:event.text;
+      terminal={type:'result',text};
+      const counts=event.inspectionCounts;
+      if(counts!==undefined){
+        if(!fields(counts,'total','available','unavailable')||
+           !Object.values(counts).every(n=>Number.isSafeInteger(n)&&n>=0)||
+           !counts.total||counts.total>inspected||counts.available+counts.unavailable!==counts.total)throw Error();
+        terminal.inspectionCounts=counts;
+      }
+    }
+
     function accept(line){
       if(workspace&&(pending||Buffer.byteLength(line)>1024*1024))throw Error();
       const event=JSON.parse(line);
@@ -280,18 +295,7 @@ function exchange(python,args,offline,payload,signal,trace,workspace,recordLocal
         return;
       }
       if(workspace&&((offline&&!calls.size)||testFailed))throw Error();
-      if(event.type!=='result'||typeof event.text!=='string'||!event.text.trim()||
-         event.text.length>100000||sensitive(event.text)||
-         (offline?event.fixture!==true:event.fixture!==undefined&&event.fixture!==false))throw Error();
-      const text=offline&&!/^\[fixture\]/i.test(event.text)?'[fixture] '+event.text:event.text;
-      terminal={type:'result',text};
-      const counts=event.inspectionCounts;
-      if(counts!==undefined){
-        if(!fields(counts,'total','available','unavailable')||
-           !Object.values(counts).every(n=>Number.isSafeInteger(n)&&n>=0)||
-           !counts.total||counts.total>inspected||counts.available+counts.unavailable!==counts.total)throw Error();
-        terminal.inspectionCounts=counts;
-      }
+      acceptResult(event);
       if(workspace)child.stdin.end();
     }
 
