@@ -1,94 +1,307 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>XRefKit</title>
-  <meta name="description" content="Explore XRefKit's common foundation for AI work and the individual Skills that use it, with current release information and ongoing development." />
-  <link rel="stylesheet" href="./assets/common.css" />
-  <script src="./assets/inline-svg.js" defer></script>
-  <link rel="stylesheet" href="./assets/effects.css" />
-</head>
-<body class="home-page">
-  <main class="landing">
-    <header class="site-masthead">
-      <a class="site-brand" href="./"><span class="brand-mark" aria-hidden="true">↗</span> XRefKit<span class="brand-dot">.</span></a>
-      <nav aria-label="Quick navigation"><a href="./common/">Foundation</a><a href="./protocols/">Protocols</a><a href="./skills/">Skills</a><a class="nav-github" href="https://github.com/synthaicode/XRefKit">GitHub <span aria-hidden="true">↗</span></a></nav>
-    </header>
-    <section class="hero-shell">
-      <div class="hero-grid">
-        <div class="hero-copy">
-          <p class="hero-note"><span aria-hidden="true"></span> THE OPERATING BASE FOR AI WORK</p>
-          <h1>From AI work.<br />To <span>accepted<br class="desktop-break" /> outcomes.</span></h1>
-          <p class="hero-lead">Connect Goals, Skills, Knowledge, and Evidence in a traceable workflow. Keep the next responsibility clear—and acceptance in human hands.</p>
-          <div class="hero-actions"><a class="primary-action" href="#getting-started">Start with XRefKit <span aria-hidden="true">↗</span></a><a class="secondary-action" href="#model">Explore the model <span aria-hidden="true">↓</span></a></div>
-          <div class="hero-footnote"><span>REPOSITORY-NATIVE</span><span>STABLE REFERENCES</span><span>HUMAN ACCEPTANCE</span></div>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>XRefKit · Accept AI work — with reasons.</title>
+
+    <meta
+      name="description"
+      content="Review AI work against agreed criteria. Trace references, inspect evidence and decide whether to accept the result or request changes with XRefKit."
+    />
+    <link rel="stylesheet" href="./assets/home.css" />
+    <script defer src="./assets/home.js"></script>
+  </head>
+  <body>
+    <nav>
+      <a class="logo" href="./"><i>↗</i>XRefKit.</a><a href="./common/">Foundation</a
+      ><a href="./protocols/">Protocols</a><a href="./skills/">Skills</a
+      ><a href="https://github.com/synthaicode/XRefKit">GitHub ↗</a><button id="lang">日本語</button>
+    </nav>
+    <main>
+      <div>
+        <small>AI workflow toolkit</small>
+        <h1>Accept AI work —<br /><em>with reasons.</em></h1>
+        <p>
+          With XRefKit, stakeholders can compare AI work against agreed criteria, inspect the evidence
+          and decide whether to accept the result or request changes.
+        </p>
+        <div class="row">
+          <a class="cta" href="#getting-started">Install XRefKit ↓</a><a href="#demo">See example ↓</a>
         </div>
-        <figure class="trace-dossier" aria-labelledby="trace-caption">
-          <div class="trace-heading"><span>FOLLOW THE EVIDENCE</span><span>ILLUSTRATIVE EXAMPLE</span></div>
-          <div class="trace-output"><div class="output-icon" aria-hidden="true">↗</div><div><span class="trace-label">OUTPUT / C# REVIEW</span><h2>A finding you can inspect.</h2><p>The finding, its rationale, and unresolved items travel together.</p></div></div>
-          <div class="trace-thread">
-            <details class="trace-record" name="output-trace" open><summary><span class="trace-number">01</span><span>Trace the references<small>Skill + selected Knowledge</small></span><span class="trace-expand" aria-hidden="true">+</span></summary><div class="trace-body"><p>Which procedure and criteria informed this finding?</p><div class="reference-tags"><a href="./skills/#csharp-example">C# review Skill ↗</a><a href="./en/model/#knowledge">Selected Knowledge ↗</a></div><p class="trace-note">Used XIDs connect the record to stable references.</p></div></details>
-            <details class="trace-record" name="output-trace"><summary><span class="trace-number">02</span><span>Inspect the checks<small>Record verification + output review</small></span><span class="trace-expand" aria-hidden="true">+</span></summary><div class="trace-body"><p>Check the execution record. Review output validity separately when required. Keep unresolved items visible.</p><a href="./protocols/#reporting">Explore reporting and evidence ↗</a></div></details>
-            <details class="trace-record" name="output-trace"><summary><span class="trace-number">03</span><span>Keep the decision human<small>Acceptance against the Goal</small></span><span class="trace-expand" aria-hidden="true">+</span></summary><div class="trace-body"><p>A person inspects the output and Evidence against acceptance conditions, then accepts, returns, stops, or routes the work onward.</p><a href="./en/model/#acceptance">Explore human acceptance ↗</a></div></details>
-          </div>
-          <figcaption id="trace-caption">One output. Its references, checks, and decision context.<br /><span>A schematic example, not a live execution record.</span></figcaption>
-        </figure>
       </div>
-      <div class="hero-bottom"><span>Built around a simple idea</span><a href="./concepts/judgment-replication/">Organizations scale by replicating judgment. <span aria-hidden="true">↗</span></a></div>
-    </section>
+      <figure>
+        <svg
+          viewBox="0 0 660 680"
+          role="img"
+          aria-label="The responsible stakeholders inspect the references, execution, evidence and record checks, then accept the work or return it for revision."
+        >
+          <defs>
+            <pattern id="mesh" width="80" height="40" patternUnits="userSpaceOnUse">
+              <path d="M0 20L40 0 80 20 40 40Z" fill="none" stroke="#a3ccff" stroke-opacity=".14" />
+            </pattern>
+            <radialGradient id="mask">
+              <stop offset=".25" stop-color="white" />
+              <stop offset="1" />
+            </radialGradient>
+            <mask id="fade"><rect width="620" height="660" fill="url(#mask)" /></mask>
+            <linearGradient id="glass" x2=".8" y2="1">
+              <stop stop-color="#86b1ff" stop-opacity=".62" />
+              <stop offset=".5" stop-color="#213864" stop-opacity=".9" />
+              <stop offset="1" stop-color="#5882b8" stop-opacity=".78" />
+            </linearGradient>
+            <filter id="light" x="-70%" y="-70%" width="240%" height="240%">
+              <feGaussianBlur stdDeviation="22" />
+            </filter>
+            <path
+              id="tile"
+              d="M-170 -9L-18 -85Q0 -94 18 -85L170 -9Q188 0 170 9L18 85Q0 94 -18 85L-170 9Q-188 0 -170 -9Z"
+            />
+            <path id="side" d="M-179 0V14Q-179 19 -170 23L-18 99Q0 108 18 99L170 23Q179 19 179 14V0Z" />
 
-    <section class="landing-section" id="current" aria-labelledby="current-heading">
-      <div class="section-heading">
-        <h2 id="current-heading">Current release</h2>
-        <p><!-- release-metadata:start -->Latest published release: <a href="https://github.com/synthaicode/XRefKit/releases/tag/v0.6.2">v0.6.2</a> (<time datetime="2026-10-07">October 7, 2026</time>).<!-- release-metadata:end --> Development notes on the linked pages describe work in the repository; they do not imply availability in that release.</p>
-      </div>
-      <div class="release-reading"><p>Explore what is shipping and what comes next.</p><div class="tier-links"><a href="./common/">1. The common foundation and its ongoing development</a><a href="./skills/">2. Individual Skills and the work they perform</a></div></div>
-    </section>
-
-<section class="explore-section" aria-labelledby="explore-heading"><div class="explore-heading"><p class="eyebrow">ONE FOUNDATION. DIFFERENT KINDS OF WORK.</p><h2 id="explore-heading">Find your way in.</h2></div><div class="explore-grid">    <section class="landing-section" id="common" aria-labelledby="common-heading">
-      <div class="section-heading"><span class="topic-index">01 / EXPLORE</span><h2 id="common-heading">Common foundation</h2><p>Shared reference delivery, execution records, checks, and handoff support every kind of work. Current development connects accepted output quality, plan views, and an Azure DevOps integration trial.</p></div>
-      <p class="section-cta"><a href="./common/">Read the foundation and current development →</a></p>
-    </section>
-
-    <section class="landing-section" id="protocol" aria-labelledby="protocol-heading">
-      <div class="section-heading"><span class="topic-index">02 / EXPLORE</span><h2 id="protocol-heading">Common protocols</h2><p>Workflow progression, reporting, output quality, uncertainty and authority, Knowledge and execution context, handoff, and shared-asset updates. Each contract has its own applicability conditions.</p></div>
-      <div class="tier-links"><a href="./protocols/">Explore the shared contracts →</a><a href="./protocols/#reporting">How reporting works →</a></div>
-    </section>
-
-    <section class="landing-section" id="skills" aria-labelledby="skills-heading">
-      <div class="section-heading"><span class="topic-index">03 / EXPLORE</span><h2 id="skills-heading">Individual Skills</h2><p>Skills define the method and outputs for a particular job. Examples include C# review, constraint derivation, and business learning through interviews. They use the common foundation while keeping their own scope and criteria.</p></div>
-      <div class="tier-links"><a href="./skills/">Explore individual Skill examples →</a><a href="./skills/#csharp-example">See the C# responsibility split →</a></div>
-    </section>
-
-</div></section>
-
-    <section class="landing-section" id="model" aria-labelledby="model-heading">
-      <div class="section-heading"><h2 id="model-heading">Operating model</h2><p>People define and accept the result. AI performs bounded work. Shared controls preserve the record and support review.</p></div>
-      <figure class="operating-overview" aria-labelledby="operating-overview-caption">
-        <figcaption id="operating-overview-caption">Who decides what — an overview of the operating model</figcaption>
-        <ol class="operating-stages">
-          <li class="human-stage"><span class="stage-owner">Human · define</span><h3>Goal and acceptance criteria</h3><p>Set the desired business result and the conditions for accepting it.</p></li>
-          <li class="ai-stage"><span class="stage-owner">AI · execute</span><h3>Route and run a bounded Skill</h3><p>Use the selected Knowledge and preserve outputs, decisions, and unresolved items as Evidence.</p></li>
-          <li class="control-stage"><span class="stage-owner">Controls · verify and review</span><h3>Check records and output quality</h3><p>Verify the workflow record and review actual output quality separately when required. Prepare handoff and close after the required checks.</p></li>
-          <li class="human-stage"><span class="stage-owner">Human · accept</span><h3>Decide adoption and the next request</h3><p>Inspect the output, evidence, and handoff. Accept the result or request repair.</p></li>
-        </ol>
-        <p class="operating-return"><strong>Escalation → Human judgment:</strong> when work crosses the current authority boundary, return the decision to people.</p>
-        <p class="operating-reference">Stable XIDs connect the selected Skills and Knowledge to the execution record. This overview groups responsibilities; the detailed model defines each element.</p>
+            <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+              <path d="M0 0L7 4 0 8" fill="none" stroke="#d6e7ff" stroke-width="1.5" />
+            </marker>
+          </defs>
+          <rect width="660" height="680" fill="url(#mesh)" mask="url(#fade)" />
+          <path
+            d="M140 254V554M420 254V554M280 185V644"
+            stroke="#98b9ef"
+            stroke-dasharray="4 6"
+            opacity=".6"
+          />
+          <g fill="none" stroke="#d6e7ff" stroke-width="2.6" marker-end="url(#arrow)">
+            <path d="M350 97H553" />
+            <path d="M210 97H66Q36 97 36 127V424Q36 454 66 454H128" />
+          </g>
+          <g fill="none" stroke="#d6e7ff" stroke-width="3">
+            <circle cx="593" cy="97" r="23" />
+            <path d="M581 97L590 106 605 89" />
+          </g>
+          <path d="M280 151L196 252H364Z" fill="#dfffc2" opacity=".05" />
+          <path
+            d="M280 151L200 248M280 151L360 248"
+            fill="none"
+            stroke="#bcd4ef"
+            stroke-dasharray="4 6"
+          />
+          <circle cx="280" cy="97" r="52" fill="#a3e635" filter="url(#light)" opacity=".63" />
+          <circle cx="280" cy="97" r="49" fill="#a3e635" stroke="#e4ffab" stroke-width="2" />
+          <g stroke="#0b1220" stroke-width="4.5" fill="#a3e635" stroke-linecap="round">
+            <circle cx="258" cy="90" r="8" />
+            <circle cx="302" cy="90" r="8" />
+            <path
+              d="M244 113Q245 101 258 101Q269 101 272 113M288 113Q291 101 302 101Q315 101 316 113"
+              fill="none"
+            />
+            <path d="M259 121Q260 99 280 99Q300 99 301 121" stroke="#a3e635" stroke-width="10" />
+            <path d="M261 121Q262 103 280 103Q298 103 299 121" />
+            <circle cx="280" cy="84" r="14" stroke="#a3e635" stroke-width="5" />
+            <circle cx="280" cy="84" r="10.5" />
+          </g>
+          <g text-anchor="middle">
+            <text x="280" y="28" fill="#c1ff69" class="human">Stakeholder acceptance</text>
+            <text x="452" y="78">Accept</text>
+            <text x="122" y="78">Return</text>
+          </g>
+          <g transform="translate(280 554)">
+            <g transform="scale(.78 .72)">
+              <use href="#side" fill="#172e55" stroke="#96baff" />
+              <use href="#tile" fill="url(#glass)" stroke="#bcdbff" stroke-width="2" />
+              <use
+                href="#tile"
+                transform="scale(.91)"
+                fill="none"
+                stroke="#b2ceff"
+                stroke-opacity=".5"
+              />
+              <path
+                d="M-56 -36Q-26 -44 0 -29Q26 -44 56 -36V32Q26 24 0 39Q-26 24 -56 32ZM0 -29V39"
+                transform="matrix(1 .04 -.22 .76 0 10)"
+                fill="none"
+                stroke="#eef7ff"
+                stroke-width="9"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+            </g>
+            <path d="M113 -20L158 -43H361" fill="none" stroke="#accbff" stroke-width="1.4" />
+            <circle cx="113" cy="-20" r="4" fill="#d6e7ff" />
+            <text x="361" y="-54" text-anchor="end">References</text>
+          </g>
+          <g transform="translate(280 454)">
+            <g transform="scale(.78 .72)">
+              <use href="#side" fill="#172e55" stroke="#96baff" />
+              <use href="#tile" fill="url(#glass)" stroke="#bcdbff" stroke-width="2" />
+              <use
+                href="#tile"
+                transform="scale(.91)"
+                fill="none"
+                stroke="#b2ceff"
+                stroke-opacity=".5"
+              />
+              <path
+                d="M-25 -40L44 0 -25 40Z"
+                transform="matrix(1 .04 -.22 .76 0 10)"
+                fill="none"
+                stroke="#eef7ff"
+                stroke-width="9"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+            </g>
+            <path d="M113 -20L158 -43H361" fill="none" stroke="#accbff" stroke-width="1.4" />
+            <circle cx="113" cy="-20" r="4" fill="#d6e7ff" />
+            <text x="361" y="-54" text-anchor="end">Execution</text>
+          </g>
+          <g transform="translate(280 354)">
+            <g transform="scale(.78 .72)">
+              <use href="#side" fill="#172e55" stroke="#96baff" />
+              <use href="#tile" fill="url(#glass)" stroke="#bcdbff" stroke-width="2" />
+              <use
+                href="#tile"
+                transform="scale(.91)"
+                fill="none"
+                stroke="#b2ceff"
+                stroke-opacity=".5"
+              />
+              <path
+                d="M-42 -39H42V39H-42ZM-23 -14H23M-23 9H10"
+                transform="matrix(1 .04 -.22 .76 0 10)"
+                fill="none"
+                stroke="#eef7ff"
+                stroke-width="9"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+            </g>
+            <path d="M113 -20L158 -43H361" fill="none" stroke="#accbff" stroke-width="1.4" />
+            <circle cx="113" cy="-20" r="4" fill="#d6e7ff" />
+            <text x="361" y="-54" text-anchor="end">Evidence</text>
+          </g>
+          <g transform="translate(280 254)">
+            <g transform="scale(.78 .72)">
+              <use href="#side" fill="#172e55" stroke="#96baff" />
+              <use href="#tile" fill="url(#glass)" stroke="#bcdbff" stroke-width="2" />
+              <use
+                href="#tile"
+                transform="scale(.91)"
+                fill="none"
+                stroke="#b2ceff"
+                stroke-opacity=".5"
+              />
+              <path
+                d="M-56 -24L-46 -14 -28 -36M-10 -24H49M-56 18L-46 28 -28 6M-10 18H49"
+                transform="matrix(1 .04 -.22 .76 0 10)"
+                fill="none"
+                stroke="#eef7ff"
+                stroke-width="9"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+            </g>
+            <path d="M113 -20L158 -43H361" fill="none" stroke="#accbff" stroke-width="1.4" />
+            <circle cx="113" cy="-20" r="4" fill="#d6e7ff" />
+            <text x="361" y="-54" text-anchor="end">Record checks</text>
+          </g>
+          <text x="641" y="543" text-anchor="end" class="ref">Skill · Knowledge</text>
+          <text x="641" y="570" text-anchor="end" class="ref">XID</text>
+        </svg>
       </figure>
-      <p class="section-cta"><a href="./en/model/">Explore the operating model and its 12 elements →</a></p>
+    </main>
+    <section id="demo" class="example">
+      <div>
+        <small>01 / C# review</small>
+        <h2>Follow the evidence.</h2>
+        <p>
+          See what the AI found, what still needs testing and why the product owner requests changes.
+        </p>
+      </div>
+      <article>
+        <div class="row"><small>C# review</small>Illustrative example</div>
+        <h3>An empty cart can trigger a division by zero.</h3>
+        <code><span>Cart.cs · 42</span><br />return total / <mark>items.Count</mark>;</code>
+        <dl>
+          <div>
+            <dt>Evidence</dt>
+            <dd>The item count can be zero. The method has no guard for an empty cart.</dd>
+          </div>
+          <div>
+            <dt>Check</dt>
+            <dd>Empty-cart test still pending.</dd>
+          </div>
+          <div>
+            <dt>Decision</dt>
+            <dd>
+              The product owner requires a passing empty-cart test and returns the change for revision.
+            </dd>
+          </div>
+        </dl>
+        <a href="./skills/#csharp-example">Explore the C# review Skill ↗</a>
+      </article>
     </section>
-
-    <section class="landing-section" id="getting-started" aria-labelledby="getting-started-heading">
-      <div class="section-heading"><h2 id="getting-started-heading">Get started</h2><p>Python 3.11 or later is required. Install XRefKit, then initialize it in your target workspace.</p></div>
-      <div class="example-flow">
-        <div class="example-step"><strong>1. Install</strong><pre><code>python -m pip install xrefkit</code></pre></div>
-        <div class="example-step"><strong>2. Initialize your workspace</strong><pre><code>xrefkit init
-xrefkit --help</code></pre></div>
-        <div class="example-step"><strong>3. Connect an AI client if needed</strong><p>MCP is optional. Follow the repository's setup guide for your client and review the generated configuration before applying it.</p><a href="https://github.com/synthaicode/XRefKit#quick-start">Read the setup and MCP instructions</a></div>
+    <section id="model">
+      <small>Operating model</small>
+      <h2>Who decides what?</h2>
+      <div class="grid">
+        <div>
+          <small>01 / Stakeholder</small><b>Define the goal</b>Set the outcome and the conditions for
+          acceptance.
+        </div>
+        <div>
+          <small>02 / AI</small><b>Run a Skill</b>Follow the selected procedure and record the references
+          used.
+        </div>
+        <div>
+          <small>03 / Controls</small><b>Verify the work</b>Check the record and review output quality
+          when required.
+        </div>
+        <div>
+          <small>04 / Stakeholder</small><b>Accept or return</b>Compare the result with the agreed
+          criteria and explain your decision.
+        </div>
       </div>
     </section>
-    <nav class="page-header landing-section" aria-label="Further reading"><a href="./en/">English deck catalog</a><a href="./ja/">Japanese translation catalog</a><a href="https://github.com/synthaicode/XRefKit">GitHub</a></nav>
-  </main>
-</body>
+    <section id="getting-started">
+      <small>Python 3.11+</small>
+      <h2>Install XRefKit</h2>
+      <span class="instructions">In your target workspace, run</span>
+      <p>
+        <code>python -m pip install xrefkit<br />xrefkit init<br />xrefkit --help</code>
+      </p>
+      <a href="https://github.com/synthaicode/XRefKit#quick-start">Connect an AI client (optional) ↗</a>
+    </section>
+    <section>
+      <div class="links">
+        <a href="./common/">Foundation ↗<span>Explore the shared tools</span></a
+        ><a id="protocol" href="./protocols/"
+          >Protocols ↗<span>Read the rules for checks and handoff</span></a
+        ><a id="skills" href="./skills/">Skills ↗<span>Browse examples by task</span></a>
+      </div>
+    </section>
+
+    <section id="current">
+      <h2>Current release</h2>
+      <p>
+        <!-- release-metadata:start -->Latest published release:
+        <a href="https://github.com/synthaicode/XRefKit/releases/tag/v0.6.2">v0.6.2</a> (<time
+          datetime="2026-10-07"
+          >October 7, 2026</time
+        >).<!-- release-metadata:end -->
+      </p>
+      <p class="notice">Development notes may describe features outside this release.</p>
+      <div class="more">
+        <a href="./en/model/">Operating model</a>
+        <a href="./en/model/#knowledge">Knowledge</a>
+        <a href="./protocols/#reporting">Reporting</a>
+        <a href="./en/model/#acceptance">Human acceptance</a>
+        <a href="./concepts/judgment-replication/">How organizations replicate judgment</a>
+      </div>
+    </section>
+    <footer>
+      <a href="./en/">English deck catalog</a><a href="./ja/">Japanese translation catalog</a
+      ><a href="https://github.com/synthaicode/XRefKit/releases">Releases ↗</a
+      ><a href="https://github.com/synthaicode/XRefKit">GitHub ↗</a>
+    </footer>
+  </body>
 </html>
