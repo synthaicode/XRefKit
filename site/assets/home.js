@@ -53,7 +53,7 @@ const jp = {
   ".more a": ["運用モデル", "ナレッジ", "報告", "人による受け入れ", "組織で判断を共有する仕組み"],
   "footer a": ["英語版資料一覧", "日本語版資料一覧", "リリース情報 ↗", "GitHub ↗"],
 };
-const toggle = document.getElementById("lang");
+
 const diagram = document.querySelector("figure svg");
 const englishLabel = diagram.getAttribute("aria-label");
 const translations = [];
@@ -62,7 +62,7 @@ for (const [selector, value] of Object.entries(jp)) {
     translations.push({ node, en: node.innerHTML, ja: Array.isArray(value) ? value[i] : value });
   });
 }
-function showLanguage(language) {
+function translateHomepage(language) {
   document.documentElement.lang = language;
   for (const entry of translations) entry.node.innerHTML = entry[language];
   const japanese = language === "ja";
@@ -72,10 +72,4 @@ function showLanguage(language) {
       ? "受け入れを担う複数のステークホルダーが参照情報、実行、証跡、記録の検証を確認し、受け入れか差し戻しかを判断します。"
       : englishLabel,
   );
-  toggle.textContent = japanese ? "English" : "日本語";
-  toggle.lang = japanese ? "en" : "ja";
 }
-toggle.addEventListener("click", () =>
-  showLanguage(document.documentElement.lang === "ja" ? "en" : "ja"),
-);
-if (location.hash === "#ja") showLanguage("ja");

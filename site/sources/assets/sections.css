@@ -83,7 +83,8 @@ td:before {
 .banner {
   margin: 0 0 52px;
   padding: 58px var(--gutter);
-  background: radial-gradient(ellipse 46% 75% at 72% 52%, #192e50, transparent), #0b1220;
+  background:
+    radial-gradient(ellipse 46% 75% at 72% 52%, #192e50, transparent), #0b1220;
   color: white;
   display: grid;
   grid-template-columns: 54% 44%;
@@ -416,5 +417,60 @@ tr:nth-child(even) {
   }
   .detail-page .banner h1 em {
     white-space: normal;
+  }
+}
+
+.site-interior nav {
+  gap: clamp(12px, 2vw, 28px);
+}
+:lang(ja) .detail-page h2,
+:lang(ja) .detail-page h3 {
+  line-height: 1.4;
+  letter-spacing: -0.015em;
+}
+:lang(ja) .detail-page p,
+:lang(ja) td {
+  line-height: 1.85;
+  line-break: strict;
+}
+:lang(ja) td strong {
+  display: block;
+  margin-bottom: 4px;
+}
+:lang(ja) .detail-page .concept-label,
+:lang(ja) .foundation-grid article > span,
+:lang(ja) caption,
+:lang(ja) td:before {
+  font-family: "Geist Mono", "Noto Sans JP", sans-serif;
+  letter-spacing: 0.03em;
+}
+html:lang(ja) body .detail-page .banner h1 {
+  font-size: clamp(34px, 4.2vw, 62px);
+  line-height: 1.3;
+  letter-spacing: -0.035em;
+}
+@media (max-width: 800px) {
+  .site-interior nav {
+    gap: 10px 14px;
+  }
+  .site-interior nav .start {
+    order: 3;
+    border: none;
+    padding: 0;
+    color: #cbd5e1;
+  }
+  .site-interior nav a {
+    white-space: nowrap;
+  }
+  html:lang(ja) body .detail-page .banner h1 {
+    font-size: clamp(30px, 8.5vw, 48px);
+  }
+}
+@media (max-width: 430px) {
+  .site-interior nav {
+    gap: 8px 12px;
+  }
+  .site-interior nav a:not(.logo) {
+    font-size: 13px;
   }
 }
