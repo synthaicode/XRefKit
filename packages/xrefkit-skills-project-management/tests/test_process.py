@@ -392,6 +392,31 @@ def test_invalid_graph_and_unbound_detail(tmp_path):
         process.current(tmp_path)
 
 
+@pytest.mark.skipif(not hasattr(process, "_progress_launcher"), reason="PM predates progress monitor")
+def test_monitor_preserves_task_owner_deadline_and_planned_dates(tmp_path):
+    from xrefkit_skills_project_management.progress_screen import project_snapshot
+
+    plan = plan_fixture(tmp_path, chain=True)
+    task = plan["work_groups"][0]["tasks"][1]
+    for field, invalid in (("owner", " "), ("due", "2026-02-30")):
+        task[field] = invalid
+        with pytest.raises(schedule.ScheduleError):
+            process.validate(plan)
+        del task[field]
+    task.update(owner="Integration", due="2026-12-11")
+    plan["milestones"][0]["planned_date"] = "2026-12-03"
+    digest = process.record(tmp_path, "propose", plan)["plan_hash"]
+    approve(tmp_path, digest)
+    snapshot = project_snapshot(tmp_path)
+    assert snapshot["milestones"][0]["planned_date"] == "2026-12-03"
+    nodes = {n["task"]: n for stage in snapshot["stages"] for n in stage}
+    assert nodes["build"]["owner"] == "Integration"
+    assert nodes["build"]["due"] == "2026-12-11"
+    assert nodes["build"]["planned_date"] == "2026-12-07"
+    assert nodes["assemble"]["owner"] is None
+    assert nodes["assemble"]["due"] is None
+
+
 def test_advance_runs_dependencies_before_lexically_earlier_tasks(tmp_path):
     plan = plan_fixture(tmp_path, chain=True)
     digest = process.record(tmp_path, "propose", plan)["plan_hash"]

@@ -99,13 +99,72 @@ header{display:block}.clock{margin-top:10px;font-size:12px}.clock br{display:non
 :host([compact]) [data-state=unknown]{--edge:#7c56bd}
 :host([compact]) [data-state=excluded]{--edge:#64748b}
 :host([compact]) .spotlight{margin:0;order:4}
-:host([compact]) .spotlight .task-shortcut,:host([compact]) .activity-label,:host([compact]) .spotlight:not(:has(.gate-shortcut)){display:none}
+:host([compact]) .spotlight{display:none}
 :host([compact]) .map:empty:after{content:"タスクなし"}
 :host([compact]) .lower{grid-template-columns:minmax(0,1fr)}
 :host([compact]) .node[aria-pressed=true]{outline:2px solid #0b1220;outline-offset:2px}
 :host([compact]) .node:focus-visible{outline:3px double #0b1220}
 :host([compact]) .node:hover{filter:brightness(.9)}
 :host([compact]) .keys .key[hidden]{display:none}
+[hidden]{display:none!important}
+[data-state=done]{--mark:"✓";--solid:#18734d}
+[data-state=running]{--mark:"▶";--solid:#195bcc}
+[data-state=planned]{--mark:"";--solid:#cbd5e1}
+[data-state=blocked]{--mark:"!";--solid:#c3263a}
+[data-state=waiting]{--mark:"Ⅱ";--solid:#985500}
+[data-state=unknown]{--mark:"?";--solid:#7345ae}
+[data-state=excluded]{--mark:"–";--solid:#52637b}
+:host([compact]) .node:not(.gate){display:grid;place-items:center;background:var(--solid);color:white}
+:host([compact]) .node:not(.gate):before{content:var(--mark);font:700 19px/1 "Segoe UI Symbol",Arial}
+:host([compact]) .node[data-state=running]:before{font-size:14px}
+.key:before,.flag:before{content:var(--mark);display:inline-grid;place-items:center;background:var(--solid);color:white;width:16px;height:16px;border-radius:4px;font:700 12px/1 "Segoe UI Symbol",Arial;vertical-align:middle;margin-right:5px}
+.key[data-state=running]:before{font-size:10px}
+.node .badge:before{content:var(--mark);font-weight:bold;margin-right:4px}
+.node[data-state=planned] .badge:before{margin:0}
+#alerts{display:flex;align-items:center;gap:10px;background:#fff4f3;border:1px solid #f4b7b5;border-left:4px solid var(--solid);border-radius:12px;padding:10px 14px;margin-top:12px}
+#alerts[data-state=waiting]{background:#fff8e8;border-color:#edce87;border-left-color:var(--solid)}
+#alerts[data-state=unknown]{background:#faf6ff;border-color:#cab1eb;border-left-color:var(--solid)}
+#lead,.issue{display:flex;align-items:center;gap:14px;background:none;border:none;padding:5px 0;text-align:left;min-width:0;flex:1;font-size:15px;color:#10223e}
+.flag{color:var(--solid);font-weight:700;font-size:14px}
+.cause{color:#3b475b;overflow-wrap:anywhere}
+#lead:hover b,.issue:hover b{text-decoration:underline}
+#filter{border:1px solid #bac7d6;background:white;color:#12223d;padding:8px 14px;border-radius:8px;font-weight:700;white-space:nowrap}
+#filter:after{content:"  ›";padding-left:4px}#filter[aria-pressed=true]{background:#10223d;color:white}#filter[aria-pressed=true]:after{content:""}
+#actions{margin-top:12px;background:white;padding:18px;border:1px solid #d9e1ec;border-radius:14px}
+#rows{display:grid;gap:8px;margin-top:12px}
+.issue{width:100%;display:grid;grid-template-columns:90px 1fr 2.2fr 1fr 1fr 16px;border:1px solid #d6dfeb;padding:14px;border-radius:9px}
+.issue[aria-pressed=true]{background:#f3f7ff;border-color:#5883d6}
+.who,.when{font-size:13px;color:#4a5b71}.chev{font-size:21px}
+@media(max-width:900px){
+#alerts{padding:10px;align-items:flex-start;position:relative;gap:0}
+#lead{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);gap:6px 9px;font-size:14px}
+#lead b{padding-right:96px}#lead .flag{max-width:7em}
+#filter{position:absolute;right:9px;top:8px;padding:7px 9px;font-size:13px}
+#lead .cause{grid-column:1/-1;margin-top:3px}
+.issue{grid-template-columns:minmax(0,max-content) minmax(0,1fr) auto;gap:6px 9px;padding:11px;font-size:14px}
+.issue .cause{grid-column:1/-1}.issue .who{grid-column:1/3}.issue .when{grid-column:3;max-width:10em}.issue .chev{grid-area:1/3;text-align:right;line-height:1}
+#actions{padding:12px}
+}
+:host([compact]) .keys{gap:7px 10px}
+:host([compact]) .key{font-size:12px}
+:host([compact]) .key:before{margin-right:4px}
+@media(max-width:355px){#lead .flag{font-size:12px}#lead b{padding-right:82px;font-size:13px}#filter{padding:6px;font-size:12px}}
+@media(min-width:1000px) and (max-height:850px){
+.hero{padding:14px 24px}.hero header small,.spotlight{display:none}
+.hero .metrics{margin-top:9px}
+.frame{padding:13px 20px;margin-top:10px}
+.frame .scroll{margin:9px -4px 4px}
+.frame .stage{gap:10px}
+.frame .node{min-height:66px;padding:8px 10px}
+}
+@media(max-width:355px){
+:host([compact]) .map{grid-template-columns:repeat(auto-fit,minmax(26px,1fr))!important;gap:6px}
+:host([compact]) .hero{padding:11px 14px}
+:host([compact]) .metrics{margin-top:8px}
+:host([compact]) .frame{padding:12px;margin-top:10px}
+:host([compact]) .keys{gap:5px}
+:host([compact]) .key{font-size:11px}
+}
 </style>
 <section class="hero"><header>
 <div><small>Project Management</small><h2>作業進捗</h2></div>
@@ -117,6 +176,10 @@ header{display:block}.clock{margin-top:10px;font-size:12px}.clock br{display:non
 <div class="metric"><div>確認点の通過数<strong id="gate-count"></strong></div><progress id="gate-meter" aria-label="確認点の通過数"></progress></div>
 </div></section>
 <p class="notice" id="warning" role="status"></p>
+<section id="alerts" hidden>
+<button id="lead" type="button" aria-label="優先する工程の詳細"></button>
+<button id="filter" type="button" aria-pressed="false" aria-controls="actions"></button>
+</section><section id="actions" hidden><h3>要対応の工程</h3><div id="rows"></div></section>
 <section class="frame"><div class="bar"><h3><span id="map-name">工程の流れ</span>　<small id="count"></small></h3>
 <button id="mode" type="button" aria-controls="map">簡易表示</button><div class="keys"><span class="key" data-state="done">完了</span><span class="key" data-state="running">実行中</span><span class="key" data-state="planned">未実施</span><span class="key" data-state="waiting">受領・判断待ち</span><span class="key" data-state="blocked">停止</span><span class="key" data-state="unknown" hidden>未確認</span><span class="key" data-state="excluded" hidden>対象外</span></div></div>
 <div class="spotlight" id="spotlight"></div><div class="scroll"><div class="map" id="map" aria-label="工程の流れ"></div></div><small>工程を選ぶと詳細を表示します。破線は確認点、矢印はステージ間の順序・分岐・合流を示します。</small></section>
@@ -325,6 +388,11 @@ class ProgressBoard extends HTMLElement {
     this.portrait = matchMedia("(orientation: portrait)");
     this.autoLayout = () => this.layout(this.portrait.matches);
     this.$("mode").onclick=()=>this.layout(!this.hasAttribute("compact"));
+    this.$("filter").onclick=()=>{
+      this.filtered=!this.filtered;
+      this.alerts();
+      this.wires();this.reveal();
+    };
     this.project = new URLSearchParams(location.search).get("pm_project") || "";
     this.$("project").onchange = () => {
       this.project = this.$("project").value;
@@ -368,6 +436,9 @@ class ProgressBoard extends HTMLElement {
     this.controller?.abort();
   }
   clear() {
+    this.filtered=false;
+    this.$("alerts").hidden=this.$("actions").hidden=true;
+    this.shadowRoot.querySelector(".frame").hidden=false;
     this.$("metrics").hidden = true; this.$("project-intro").hidden = true;
     this.$("summary").textContent = "";
     for (const id of ["map","selection","next","count","identity","version","warning","spotlight"]) this.$(id).replaceChildren();
@@ -436,16 +507,16 @@ class ProgressBoard extends HTMLElement {
     const focused = this.shadowRoot.activeElement?.dataset.node;
     const focusedRun = this.shadowRoot.activeElement?.dataset.runProof;
     const focusedEvent = this.shadowRoot.activeElement?.dataset.eventProof;
-    const active = this.nodes.filter(n=>["running","waiting","blocked"].includes(n.state));
+    const active = this.nodes.filter(n=>n.state==="running");
     const spotlight = this.$("spotlight");
     const focusedShortcut=spotlight.contains(this.shadowRoot.activeElement) ? this.shadowRoot.activeElement?.dataset.shortcut : null;
-    spotlight.replaceChildren(el("small",active.length ? "進行中・要対応" : "実行中・受領待ち・要判断・停止の工程はありません。"));
+    spotlight.replaceChildren(el("small",active.length ? "進行中" : "実行中の工程はありません。"));
     spotlight.firstChild.className="activity-label";
     for (const n of active) {
-      const button=el("button",n.label+"　"+n.title+(!n.task && n.reviewers?.length ? "（"+combined(n.reviewers)+"）":""));
-      button.type="button";button.className=n.task?"task-shortcut":"gate-shortcut";
+      const button=el("button",n.label+"　"+n.title);
+      button.type="button";button.className="task-shortcut";
       button.dataset.state=n.state; button.dataset.shortcut=keyOf(n);
-      button.onclick=()=>{ this.select(n);this.details();this.reveal();this.showSelection(); };
+      button.onclick=()=>{ this.select(n);this.details();this.alerts();this.reveal();this.showSelection(); };
       spotlight.append(button);
     }
     if (focusedShortcut) Array.from(spotlight.children).find(item=>item.dataset.shortcut===focusedShortcut)?.focus({preventScroll:true});
@@ -461,7 +532,7 @@ class ProgressBoard extends HTMLElement {
         if (n.editor_runs?.length) b.append(el("small","VS Code　"+editorState(n.editor_runs[0]),"muted"));
         const note = reportNote(n,data.fetched_at);
         if (note) b.append(el("small",note,"muted"));
-        b.onclick = () => { this.select(n); this.details();this.showSelection(); };
+        b.onclick = () => { this.select(n); this.details();this.alerts();this.showSelection(); };
         stage.append(b);
       });
       return stage;
@@ -475,12 +546,59 @@ class ProgressBoard extends HTMLElement {
     this.$("version").textContent = (data.approved ? "承認済み計画 " : "計画案 ") + data.plan_hash.slice(0,10);
     this.$("count").textContent = data.stages.flat().length + "タスク・" + data.milestones.length + "確認点";
     this.details();
+    this.alerts();
     if (focused) Array.from(map.querySelectorAll("button")).find(b=>b.dataset.node===focused)?.focus({preventScroll:true});
     if (focusedEvent) Array.from(this.$("detail").querySelectorAll("[data-event-proof]")).find(a=>a.dataset.eventProof===focusedEvent)?.focus({preventScroll:true});
     if (focusedRun) Array.from(this.$("detail").querySelectorAll("[data-run-proof]")).find(a=>a.dataset.runProof===focusedRun)?.focus({preventScroll:true});
     this.wires();
     if(firstView) this.reveal();
   }
+  alerts() {
+    const pending=this.nodes.filter(n=>["blocked","waiting","unknown"].includes(n.state));
+    const lead=this.$("lead"), rows=this.$("rows"), filter=this.$("filter");
+    this.$("alerts").hidden=!pending.length;
+    if(!pending.length)this.filtered=false;
+    this.$("actions").hidden=!this.filtered;
+    this.shadowRoot.querySelector(".frame").hidden=!!this.filtered;
+    filter.setAttribute("aria-pressed",String(!!this.filtered));
+    if (!pending.length) {
+      rows.replaceChildren();
+      lead.replaceChildren();
+      lead.onclick=null;
+      return;
+    }
+    const current=this.$("map").querySelector('[aria-pressed="true"]')?.dataset.node;
+    const selected=pending.find(n=>keyOf(n)===current);
+    const first=selected||pending.find(n=>n.state==="blocked")||pending[0];
+    const reason=n=>{
+      if (!n.task && n.state==="waiting") return combined(n.reviewers)+"の判断が必要です。";
+      return n.reasons?.join(" ") || "理由は未記録です。";
+    };
+    const show=n=>{
+      this.select(n);this.details();this.alerts();this.reveal();
+      this.$("selection").scrollIntoView({block:"nearest",behavior:"smooth"});
+    };
+    this.$("alerts").dataset.state=first.state;
+    lead.replaceChildren(el("span",first.label,"flag"),el("b",first.title),el("span",reason(first),"cause"));
+    lead.setAttribute("aria-label",[first.label,first.title,reason(first),"詳細を見る"].join(" "));
+    lead.onclick=()=>show(first);
+    filter.textContent=this.filtered?"全体に戻る":"要対応 "+pending.length+"件";
+    const focusKey=this.shadowRoot.activeElement?.dataset.issue;
+    rows.replaceChildren();
+    if (!this.filtered) return;
+    for(const n of pending){
+      const row=el("button",null,"issue");
+      row.type="button";row.dataset.issue=keyOf(n);row.dataset.state=n.state;
+      row.setAttribute("aria-pressed",String(n===selected));
+      row.append(el("span",n.label,"flag"),el("b",n.title),el("span",reason(n),"cause"),
+        el("span",n.task?"担当　"+(n.owner||"未記録"):"判断者　"+combined(n.reviewers),"who"),
+        el("span",n.due ? "期限　"+n.due : n.planned_date ? "予定　"+n.planned_date : "期限　未記録","when"),el("span","›","chev"));
+      row.onclick=()=>show(n);
+      rows.append(row);
+      if(focusKey===keyOf(n))row.focus({preventScroll:true});
+    }
+  }
+
   showSelection() {
     if (!this.hasAttribute("compact") && matchMedia("(max-width:800px)").matches) this.$("selection").scrollIntoView({block:"center"});
   }

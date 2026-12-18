@@ -21,6 +21,11 @@ three minutes without requests. Set `XREFKIT_PM_OPEN_PROGRESS=0` for unattended
 execution. Analysis, approvals without runnable tasks and library calls do
 not launch a browser.
 
+A process plan task may include optional `owner` (nonempty display text)
+and `due` (ISO calendar date, YYYY-MM-DD). These fields are informational.
+They do not confer approval authority or change scheduling or dispatch.
+The monitor distinguishes a deadline from the planned finish or milestone date.
+
 Use the installed `xrefkit-pm confirm` command to submit stakeholder text to an approved process plan. See the [confirmation intake and runner contract](src/xrefkit_skills_project_management/docs/packs/project-management/process.md).
 
 Eight native SkillDefinitions form one Project Management job:

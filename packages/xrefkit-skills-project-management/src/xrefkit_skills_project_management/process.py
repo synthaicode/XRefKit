@@ -125,7 +125,8 @@ def validate(plan):
         tasks = _index(group["tasks"], ("detail_plan", "skill", "skill_version",
                                         "capability", "completion", "verification"),
                        optional=("inputs", "outputs", "purpose", "goal", "requirement_ids",
-                                 "preconditions", "stop_conditions", "budget_ref", "confirmation_routes", "public_skill_lock"))
+                                 "preconditions", "stop_conditions", "budget_ref", "confirmation_routes", "public_skill_lock",
+                                 "owner", "due"))
         _require(tasks, "work group needs at least one task")
         for key, task in tasks.items():
             _require(task["detail_plan"] in details, "unknown detail plan")
@@ -142,6 +143,10 @@ def validate(plan):
             if "public_skill_lock" in task:
                 _require(plan["schema_version"] == 2, "public Skill execution needs process schema 2")
                 public_binding.validate_task(task)
+            if "owner" in task:
+                _text(task["owner"], "owner")
+            if "due" in task:
+                _date(task["due"])
             if "budget_ref" in task:
                 _text(task["budget_ref"], "budget_ref")
     routing.routes(plan)

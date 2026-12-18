@@ -674,6 +674,12 @@ The dashboard opens **Runtime Diagnostics** → **Plans** even when there are
 no individual plans. Use **Area** to switch management areas and **View** to
 switch runtime views. Links to specific views still open those views.
 
+The alert above the diagram shows a reason for a stopped, waiting or
+unconfirmed step. Select **要対応** to list those steps, then choose a row for
+details. **全体に戻る** restores the diagram or compact view. Progress counts
+always cover the whole plan. A check mark means complete, a triangle means
+running, an exclamation mark means stopped and a blank square means planned.
+
 In portrait orientation, each colored square represents one task. Select a
 square to inspect the task. Confirmation gates are counted separately.
 Select **工程図を見る** for the dependency diagram, which opens automatically
