@@ -1,0 +1,117 @@
+/* Shared console shell */
+body {background:#f1f4f8;font-family:"Segoe UI","Yu Gothic UI",Meiryo,sans-serif}
+body>header {display:flex;align-items:center;gap:20px;padding:14px max(20px,calc(50% - 668px));position:static}
+body>header h1 {font-size:19px;white-space:nowrap;letter-spacing:-.04em;margin:0}
+body>header h1:before {content:"↗";font:18px Arial;background:#a3e635;color:#0b1220;border-radius:6px;padding:2px 5px;margin-right:9px}
+body>header .sub {font-size:11px;line-height:1.4;margin:0;overflow-wrap:anywhere;min-width:0}
+body main {padding-top:12px}
+body[data-panel=plans] #runtime-heading {display:none}
+.console-area {font-size:15px;line-height:1.55;color:#172238;overflow-wrap:anywhere}
+.console-area a {color:#1859af;text-underline-offset:3px}
+.console-area :is(button,input,select,textarea,summary,a):focus-visible {outline:3px solid #3476df;outline-offset:3px}
+.console-area summary {cursor:pointer;color:#1a4376;font-weight:600}
+.console-area pre {white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+.console-area h3 {margin:0 0 8px;font-size:18px}
+.console-hero {border-radius:16px;padding:21px 26px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px 24px;margin-bottom:16px;color:white;background:radial-gradient(ellipse at 90% 80%,#20395a,transparent 68%),#0b1220}
+.console-hero>div:first-child {flex:1 1 460px;min-width:0}
+.console-hero small {color:#a3e635;font:600 12px Consolas,monospace;letter-spacing:.13em;text-transform:uppercase}
+.console-hero small:before {content:"";display:inline-block;width:22px;height:2px;vertical-align:middle;background:#a3e635;margin-right:10px}
+.console-hero h2 {margin:3px 0 0;font-size:27px;line-height:1.3}
+.console-hero p {margin:6px 0 0;font-size:14px;color:#d3dfec;max-width:84ch}
+.console-stats {display:flex;gap:20px;flex-wrap:wrap}
+.console-stats span {display:grid;color:#cee0f4;font-size:13px;border-left:1px solid #48617f;padding-left:18px}
+.console-stats strong {font:600 26px "Segoe UI";color:white;font-variant-numeric:tabular-nums}
+.console-stats span:first-child strong {color:#b6f557}
+.console-area :is(.issue-filter,#issue-detail,form,#contribution-list article,.controls,.review-links a,#evaluation-list a,.metric,.run,.empty) {background:white;border:1px solid #dbe2ec;border-radius:14px;padding:18px 20px;box-shadow:0 2px 6px #14285004}
+.console-area .run {border-left-width:5px}
+.console-area .run.closed {border-left-color:var(--green)}
+.console-area .run.open {border-left-color:var(--amber)}
+.console-area .run.blocked {border-left-color:var(--red)}
+.console-area .run.selected {box-shadow:0 0 0 2px #93b4ef}
+.console-area .metric strong {color:#142949}
+.console-area .metric span,.console-area .category-note {font-size:14px}
+.console-area .controls {padding:14px;gap:10px}
+.table-scroll {max-width:100%;overflow:auto;border-radius:12px}
+.console-area .table :is(th,td) {min-width:110px}
+.console-area .table th {background:#e8eef6;color:#364962}
+.console-area .table tr:hover {background:#f3f8ff}
+.console-area :is(.grid,.analysis-grid)>* {min-width:0}
+.console-area :is(form,.issue-filter) :is(input,textarea,select),.console-area .search,#workspace-select {width:100%;min-width:0;font:400 14px/1.5 "Segoe UI","Yu Gothic UI",sans-serif;color:#10213b;background:white;border:1px solid #bdccde;border-radius:8px;padding:9px 10px}
+#workspace-select {width:auto;max-width:100%}
+.console-area :is(button,.status-filter) {font:600 14px/1.4 "Segoe UI","Yu Gothic UI",sans-serif;cursor:pointer;border-radius:8px}
+.console-area :is(.refresh-button,#issue-refresh,form button,#contribution-list button,.status-filter.active) {color:white;background:#142846;border:1px solid #142846;padding:10px 15px;min-height:42px}
+.console-area :is(.refresh-button,#issue-refresh,form button,#contribution-list button):enabled:hover {background:#25456f}
+.console-area :disabled {cursor:not-allowed;opacity:.72}
+.console-area form {margin-top:16px}
+.console-area fieldset {min-width:0;border:1px solid #dbe2ec;border-radius:10px;padding:12px 16px}
+.console-area legend {font-weight:600;padding:0 6px}
+.console-area form label,.console-area .issue-filter label {font-size:13px;color:#41546c;font-weight:600;min-width:0}
+.console-area form textarea {min-height:74px;resize:vertical}
+.console-area .issue-filter {align-items:end;display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,26%) auto;gap:14px;padding:13px 18px}
+.console-area .issue-filter label {margin:0}
+.console-area .issue-filter :is(input,select) {height:42px}
+.console-area [role=status] {color:#465975;font-size:14px}
+#console-message {margin:12px 2px}
+.issue-layout {align-items:start}
+.issue-layout>* {min-width:0}
+.console-area .issue-list {margin:0;max-height:78vh;overflow-y:auto;padding:4px}
+.issue-list li {margin:0 0 9px}
+.console-area .issue-list button {padding:14px 16px;border-radius:12px;border:1px solid #d4deea;background:white;color:#102039;margin:0;overflow-wrap:anywhere;font-size:15px}
+.console-area .issue-list button:hover,.console-area #evaluation-list a:hover,.console-area .review-links a:hover {border-color:#739dda;background:#f7faff}
+.console-area .issue-list button[aria-current=true] {border-color:#4981d0;box-shadow:inset 4px 0 #225cc0;background:#edf4ff}
+.issue-meta,.report-heading {display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap;justify-content:space-between;font-size:13px;color:#506680;font-weight:400}
+.issue-meta {margin-top:10px}
+.state-tag {display:inline-flex;align-items:center;padding:4px 9px;border-radius:7px;font-size:12px;font-weight:650;line-height:1.45;color:#214e96;background:#e2edff;text-transform:capitalize}
+.state-tag:is([data-state=reported],[data-state=deferred],[data-state=submitted]) {background:#fff1d4;color:#8a4a00}
+.state-tag:is([data-state=accepted],[data-state=resolved],[data-state=closed]) {background:#dff5e6;color:#17623f}
+.state-tag[data-state=rejected] {background:#ffe8e8;color:#9d2037}
+#issue-detail h3 {font-size:21px;margin:10px 0 4px}
+#issue-detail p {margin:6px 0 14px}
+#issue-detail dl {display:grid;grid-template-columns:minmax(120px,28%) minmax(0,1fr);margin:18px 0}
+.console-area #issue-detail :is(dd,dt) {padding:11px 6px;margin:0;border-top:1px solid #e4eaf1;font-size:14px}
+.console-area #issue-detail dt {font-weight:600;color:#4d6381}
+#issue-detail ul {margin:0}
+.output-pair,.review-links,#contribution-list {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.output-pair>div {background:#f1f5fa;padding:14px;border-radius:10px;white-space:pre-wrap;font-size:14px}
+.output-pair>div+div {background:#ebf7f0}
+.output-pair b {display:block;font-size:13px;margin-bottom:6px}
+.output-pair>div+div b {color:#166242}
+.review-links {grid-template-columns:repeat(3,minmax(0,1fr))}
+.console-area .review-links a,#evaluation-list a {display:flex;align-items:center;gap:12px;justify-content:space-between;text-decoration:none;font-weight:600}
+.review-links a:after {content:"→";font-size:20px}
+#evaluation-list a {margin-bottom:9px;flex-wrap:wrap}
+#contribution-list article {min-width:0}
+#contribution-list details {margin:14px 0}
+#contribution-list a {display:inline-block;margin:8px 0 0 12px;font-size:14px}
+#issue-back {display:none}
+@media(max-width:800px){
+ body>header {display:block}
+ body>header .sub {white-space:nowrap;overflow:auto;margin-top:8px}
+ body:not([data-console-area=runtime]) .console-picker {grid-template-columns:1fr}
+ .console-area .issue-filter {grid-template-columns:minmax(0,1fr) auto;gap:10px;padding:12px}
+ .issue-filter label:first-child {grid-column:1/-1}
+ .console-area .issue-layout {grid-template-columns:minmax(0,1fr);gap:12px}
+ .console-area .issue-list {max-height:44vh}
+ .console-hero {padding:16px 18px;gap:12px}
+ .console-hero h2 {font-size:21px}
+ .console-hero p {font-size:13px}
+ .console-stats {gap:10px;display:grid;grid-template-columns:repeat(4,auto)}
+ .console-stats span {padding-left:6px;font-size:11px}
+ .console-stats strong {font-size:21px}
+ #issue-back {display:block;background:none;border:0;color:#2258a3;padding:5px 0;margin-bottom:10px}
+ #issue-detail dl,.output-pair,.review-links,#contribution-list {grid-template-columns:minmax(0,1fr)}
+ .console-area #issue-detail dt {padding:10px 0 3px}
+ .console-area #issue-detail dd {padding:0 0 10px;border:0}
+ .console-area :is(#issue-detail,form,#contribution-list article,.review-links a,#evaluation-list a,.run,.controls) {padding:14px}
+ #contribution-list a {margin-left:0;display:block}
+ .console-area .metrics {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .console-area .metric {padding:10px}
+ .console-area .status-filters {display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+ .console-area .status-filter,.console-area .status-filter.active {padding:6px 3px;font-size:12px}
+ .console-area #issue-refresh {padding:9px}
+ .console-area .selection-bar {flex-wrap:wrap}
+}
+#outside-filter {margin:0 0 10px;padding:10px 14px;color:#754100;background:#fff3d9;border-radius:8px}
+.console-area [role=status]:empty {display:none}
+.console-area .issue-list:empty {display:none}
+.issue-layout:has(.issue-list:empty) {grid-template-columns:1fr}

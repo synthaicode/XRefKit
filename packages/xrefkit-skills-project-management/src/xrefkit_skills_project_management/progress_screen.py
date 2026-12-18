@@ -8,6 +8,7 @@ from pathlib import Path
 
 from xrefkit import skillrun
 from . import process, process_blocks, project_brief
+from .schedule import calculate
 from .progress_observations import observe_run, related_observations
 
 
@@ -133,6 +134,9 @@ def _add_run_history(root, plan, master, nodes):
 def _task_nodes(root, plan, master, rows, latest, products, reviews, schedules):
     decisions = {(r["milestone"], r["actor"]): r["result"] for r in reviews}
     changes = {key for (key, _), decision in decisions.items() if decision == "changes_requested"}
+    planned_dates = {(detail, item["id"]): item["finish"]
+                     for detail, schedule in schedules.items()
+                     for item in calculate(schedule)["tasks"]}
     nodes = {}
     for group in plan["work_groups"]:
         excluded = master.get("groups", {}).get(group["id"], {}).get("branch_excluded", False)
@@ -159,6 +163,7 @@ def _task_nodes(root, plan, master, rows, latest, products, reviews, schedules):
             source = next((s for s in schedules.get(key[0], {}).get("tasks", []) if s["id"] == key[1]), {})
             nodes[key] = dict(detail_plan=key[0], task=key[1], title=task.get("purpose", key[1]),
                               group=group["id"], skill=task["skill"], state=state, label=label,
+                              owner=task.get("owner"), due=task.get("due"), planned_date=planned_dates.get(key),
                               pm_status=status, goal=task.get("goal"), criteria=[], reviewers=[],
                               prior_confirmations=_confirmation_rows(plan, [group.get("from")], master),
                               run_phase=_run_phase(evidence[0]) if evidence else None,
@@ -243,7 +248,8 @@ def _milestone_rows(plan, master, nodes, stages, products, excluded_products, re
         milestones.append(dict(goal=m["purpose"], previous_tasks=[n["title"] for n in previous],
                                prior_stage=_branch_rows(previous), criteria=m["criteria"], reviewers=m["reviewers"],
                                prior_confirmations=_confirmation_rows(plan, predecessors[m["id"]], master),
-                               id=m["id"], title=m["purpose"], state=state, label=label, inputs=inputs,
+                               planned_date=m["planned_date"], id=m["id"], title=m["purpose"],
+                               state=state, label=label, inputs=inputs,
                                received_inputs=received, after_stage=after, reasons=reasons))
     return milestones
 

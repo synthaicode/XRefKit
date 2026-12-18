@@ -185,7 +185,7 @@ an external AI and does not make the final interpretation; its report is an
 evidence-bounded input for an analysis AI, quality reviewer, or accountable
 human.
 
-The dashboard's **Analysis** tab displays the same proposal-only result that is
+The dashboard's **Analysis** view displays the same proposal-only result that is
 included in the dashboard JSON payload. Each card keeps the candidate's
 support, affected Skills/XIDs, evidence references, counterevidence, unknowns,
 verification plan, and pending decision visible together. An empty result means
@@ -229,7 +229,7 @@ zero.
 
 ```text
 1. Human selects a bounded set of Skill runs in the dashboard.
-2. Human reviews the dashboard's **Analysis** tab, then gives dashboard data and
+2. Human reviews the dashboard's **Analysis** view, then gives dashboard data and
    approved trace evidence to the analysis AI when deeper interpretation is
    needed.
 3. AI writes a proposal with evidence, counterevidence, unknowns, and a
@@ -307,7 +307,7 @@ python -m xrefkit dashboard serve --root . --sessions-dir path\to\sessions
 
 ## Local Workspace And Versioned Work Management (Plan v2)
 
-The **計画 / Plans** screen supports registered local workspaces as well as
+The **Plans** screen supports registered local workspaces as well as
 the repository-root v1 plans described below. A workspace is an existing
 repository-contained directory; registration does not move source files or
 copy/change the baseline. The active dashboard root is the permitted file
@@ -670,9 +670,22 @@ not migrate v1 plans.
 
 ## Plans v1: From A Planning Artifact To The Monitor
 
-The **計画 / Plans** tab is the entry point for planned work, including steps
-that have no Run yet. When valid plan artifacts exist, the dashboard opens
-this tab by default. Select a step in the accessible card list below the
+The dashboard opens **Runtime Diagnostics** → **Plans** even when there are
+no individual plans. Use **Area** to switch management areas and **View** to
+switch runtime views. Links to specific views still open those views.
+
+The alert above the diagram shows a reason for a stopped, waiting or
+unconfirmed step. Select **要対応** to list those steps, then choose a row for
+details. **全体に戻る** restores the diagram or compact view. Progress counts
+always cover the whole plan. A check mark means complete, a triangle means
+running, an exclamation mark means stopped and a blank square means planned.
+
+In portrait orientation, each colored square represents one task. Select a
+square to inspect the task. Confirmation gates are counted separately.
+Select **工程図を見る** for the dependency diagram, which opens automatically
+in landscape orientation. Select **簡易表示** to return to the task colors.
+
+Select a step in the accessible card list below the
 dependency diagram to inspect its recorded state, planned Skill, Agent,
 completion criterion, outputs, and separate Run history. Select **モニタを開く**
 to open that exact Run in **Closure**; **計画の工程へ戻る** restores the same
@@ -828,7 +841,7 @@ Stop-Process -Id <OwningProcess>
 
 ## XID Display Rules
 
-The `XID Usage` tab is derived from Skill run logs.
+The `XID Usage` view is derived from Skill run logs.
 
 - Available XIDs come from the `Available Domain Knowledge` section.
 - Selected XIDs come from the `Selected Knowledge Inputs` section.

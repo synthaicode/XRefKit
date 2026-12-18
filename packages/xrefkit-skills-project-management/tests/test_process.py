@@ -392,6 +392,49 @@ def test_invalid_graph_and_unbound_detail(tmp_path):
         process.current(tmp_path)
 
 
+PM_0_1_15_OR_LATER = Version(version("xrefkit-skills-project-management")) >= Version("0.1.15")
+
+
+def test_monitor_preserves_task_owner_deadline_and_planned_dates(tmp_path):
+    from xrefkit_skills_project_management.progress_screen import project_snapshot
+
+    plan = plan_fixture(tmp_path, chain=True)
+    task = plan["work_groups"][0]["tasks"][1]
+    metadata = {"owner": "Integration", "due": "2026-12-11"}
+    if PM_0_1_15_OR_LATER:
+        for field, invalid in (("owner", " "), ("due", "2026-02-30")):
+            task[field] = invalid
+            with pytest.raises(schedule.ScheduleError):
+                process.validate(plan)
+            del task[field]
+        task.update(metadata)
+        plan["milestones"][0]["planned_date"] = "2026-12-03"
+    else:
+        process.validate(plan)
+        for field, value in metadata.items():
+            task[field] = value
+            with pytest.raises(schedule.ScheduleError, match=rf"unsupported fields.*\b{field}\b"):
+                process.validate(plan)
+            del task[field]
+
+    digest = process.record(tmp_path, "propose", plan)["plan_hash"]
+    approve(tmp_path, digest)
+    snapshot = project_snapshot(tmp_path)
+    nodes = {n["task"]: n for stage in snapshot["stages"] for n in stage}
+    if not PM_0_1_15_OR_LATER:
+        assert set(nodes) == {"build", "assemble"}
+        for node in nodes.values():
+            assert {"owner", "due", "planned_date"}.isdisjoint(node)
+        return
+
+    assert snapshot["milestones"][0]["planned_date"] == "2026-12-03"
+    assert nodes["build"]["owner"] == "Integration"
+    assert nodes["build"]["due"] == "2026-12-11"
+    assert nodes["build"]["planned_date"] == "2026-12-07"
+    assert nodes["assemble"]["owner"] is None
+    assert nodes["assemble"]["due"] is None
+
+
 def test_advance_runs_dependencies_before_lexically_earlier_tasks(tmp_path):
     plan = plan_fixture(tmp_path, chain=True)
     digest = process.record(tmp_path, "propose", plan)["plan_hash"]
@@ -430,6 +473,43 @@ def test_uncertain_runner_outcome_is_not_automatically_retried(tmp_path):
     process.reconcile(tmp_path, {"dispatch_id": pending["dispatch_id"], "status": "blocked",
                                  "evidence_refs": ["reconciliation/1"]})
     assert process.advance(tmp_path, "2026-12-03", runner)["stop"] == "no_eligible_task"
+
+
+@pytest.fixture(autouse=True)
+def disable_browser_during_process_tests(monkeypatch):
+    monkeypatch.setenv("XREFKIT_PM_OPEN_PROGRESS", "0")
+
+
+def test_cli_opens_progress_once_at_first_dispatch(tmp_path, monkeypatch):
+    from xrefkit import plan_monitor
+
+    plan = plan_fixture(tmp_path, chain=True)
+    digest = process.record(tmp_path, "propose", plan)["plan_hash"]
+    approve(tmp_path, digest)
+    calls = []
+    monkeypatch.setattr(plan_monitor, "launch", lambda root: calls.append(root))
+    monkeypatch.delenv("XREFKIT_PM_OPEN_PROGRESS", raising=False)
+
+    def runner(command, request):
+        calls.append(request["task"])
+        return {"dispatch_id": request["dispatch_id"], "status": "done",
+                "evidence_refs": ["verification/task"], "finished_on": request["as_of"]}
+
+    monkeypatch.setattr(process, "_command_runner", runner)
+    args = ["advance", str(tmp_path), "2026-12-03", "--", "fixture"]
+    assert process.main(args) == 0
+    assert calls == []
+    review(tmp_path, digest, "design")
+    assert process.main(args) == 0
+    if not PM_0_1_15_OR_LATER:
+        assert calls == ["build", "assemble"]
+        return
+
+    expected = [tmp_path.resolve(), "build", "assemble"]
+    assert calls == expected
+    monkeypatch.setenv("XREFKIT_PM_OPEN_PROGRESS", "0")
+    process._progress_launcher(tmp_path)()
+    assert calls == expected
 
 
 def test_cli_advance_calls_configured_runner_until_blocked(tmp_path):
