@@ -79,6 +79,19 @@ def test_console_opens_progress_without_individual_plans(tmp_path):
             assert '<body data-console-area="quality">' in page
 
 
+def test_shared_console_styles_and_read_only_forms(tmp_path):
+    page = _html_page(build_payload(tmp_path, tmp_path / "work/sessions"))
+    for name in ("issue-totals", "contribution-totals", "evaluation-totals", "runtime-heading"):
+        assert page.count(f'id="{name}"') == 1
+    assert ".console-hero {" in page
+    assert "output-pair" in page
+    assert "Back to reports" in page
+    for name in ("issue-form", "governance-form"):
+        form = page.split(f'<form id="{name}"', 1)[1].split("</form>", 1)[0]
+        assert "<fieldset disabled>" in form
+        assert "Read-only" in form
+
+
 def test_console_keeps_all_runtime_panels_and_backward_payload(tmp_path):
     payload = build_payload(tmp_path, tmp_path / "work/sessions")
     page = _html_page(payload)

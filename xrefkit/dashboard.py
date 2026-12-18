@@ -1184,8 +1184,7 @@ def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
       body[data-console-area="evaluation"] [href="/?area=evaluation"] {{ background: #172c4b; color: white; }}
       .issue-layout {{ display: grid; grid-template-columns: minmax(230px, 1fr) minmax(300px, 2fr); gap: 24px; }}
       .issue-list {{ list-style: none; padding: 0; }}
-      .issue-list button {{ display: block; width: 100%; text-align: left; padding: 16px; margin: 8px 0; cursor: pointer; background: white; border: 1px solid #cbd5e1; border-radius: 8px; }}
-      .issue-list button[aria-current="true"] {{ border: 2px solid #2563eb; }}
+      .issue-list button {{ display: block; width: 100%; text-align: left; }}
       .issue-filter {{ display: flex; flex-wrap: wrap; gap: 12px; }}
       .issue-filter label, #issue-form label {{ display: grid; gap: 6px; margin: 12px 0; }}
       #issue-form input, #issue-form select, #issue-form textarea, #governance-form input, #governance-form select, #governance-form textarea, .issue-filter input, .issue-filter select {{ padding: 9px; max-width: 100%; font: inherit; }}
@@ -1205,13 +1204,13 @@ def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
       <a href="/?area=runtime">Runtime Diagnostics</a><a href="/?area=evaluation">Quality Evaluation</a>
     </nav>
     <section id="console-quality" class="console-area">
-      <h2>Quality Issues</h2><p>Review reported corrections, their evidence, and improvement decisions. Approving an Issue does not approve a Skill or Knowledge change.</p>
+      <div class="console-hero"><div><small>Quality management</small><h2>Quality Issues</h2><p>Review reported corrections, their evidence, and improvement decisions. Approving an Issue does not approve a Skill or Knowledge change.</p></div><div class="console-stats" id="issue-totals"></div></div>
       <div class="issue-filter"><label>Search <input id="issue-search" type="search" placeholder="Title, Skill, classification, or Issue ID"></label>
       <label>Status <select id="issue-status"><option value="">All states</option>{options}</select></label>
       <button id="issue-refresh" type="button">Refresh issues</button></div>
       <p id="console-message" role="status"></p>
       <div class="issue-layout"><ul id="issue-list" class="issue-list" aria-label="Quality Issue reports"></ul>
-      <div><article id="issue-detail"><p>Select an Issue to inspect its evidence and history.</p></article>
+      <div><p id="outside-filter" hidden>The selected report is outside the current filters.</p><article id="issue-detail"><p>Select an Issue to inspect its evidence and history.</p></article>
       <form id="issue-form" hidden data-csrf="{html.escape(csrf_token, quote=True)}">
         <h3>Human decision</h3>
         <p>{'A signed assertion from the configured trusted approval issuer is required.' if decisions_enabled else 'Read-only: a trusted human approval verifier is not configured.'}</p>
@@ -1228,11 +1227,12 @@ def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
         <p id="decision-message" role="status"></p>
       </form></div></div>
     </section>
-    <section id="console-governance" class="console-area"><h2>Governance</h2>
-      <p>Existing Contribution Return review and adoption remain separate human-authorized operations. Quality Issue decisions never publish, adopt, or change maturity.</p>
+    <section id="console-governance" class="console-area"><div class="console-hero"><div><small>Contribution review</small><h2>Governance</h2>
+      <p>Existing Contribution Return review and adoption remain separate human-authorized operations. Quality Issue decisions never publish, adopt, or change maturity.</p></div><div class="console-stats" id="contribution-totals"></div></div>
       <p>Select a contribution to review or adopt it using its existing approval process. Adoption publishes the exact accepted files to their approved repository location.</p>
       <p id="governance-message" role="status"></p><div id="contribution-list"></div>
       <form id="governance-form" hidden><h3 id="governance-title">Contribution review</h3>
+        <p>{'Human approval is required to record this action.' if decisions_enabled else 'Read-only: a trusted human approval verifier is not configured.'}</p>
         <fieldset{disabled}><legend>Human contribution decision</legend>
         <label>Action <select name="action"><option value="review">Review contribution</option><option value="adopt">Adopt accepted contribution</option></select></label>
         <label>Reviewer <input name="reviewer" required maxlength="512"></label>
@@ -1249,9 +1249,9 @@ def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
         <p id="governance-result" role="status"></p>
         <label id="adoption-token-label" hidden>One-time adoption token — retain securely for the separate adoption action <textarea id="adoption-token" readonly autocomplete="off"></textarea></label>
       </form></section>
-    <section id="console-evaluation" class="console-area"><h2>Quality Evaluation</h2>
-      <p>Inspect recorded Skill quality results and verification artifacts. Run completion alone does not prove output quality or that an improvement worked.</p>
-      <p><a href="/?area=runtime&amp;panel=closure">Skill quality gates</a> · <a href="/?area=runtime&amp;panel=evidence">Evaluation evidence and checks</a> · <a href="/?area=runtime&amp;panel=analysis">Recorded boundary analysis</a></p>
+    <section id="console-evaluation" class="console-area"><div class="console-hero"><div><small>Verification</small><h2>Quality Evaluation</h2>
+      <p>Inspect recorded Skill quality results and verification artifacts. Run completion alone does not prove output quality or that an improvement worked.</p></div><div class="console-stats" id="evaluation-totals"></div></div>
+      <div class="review-links"><a href="/?area=runtime&amp;panel=closure">Skill quality gates</a><a href="/?area=runtime&amp;panel=evidence">Evaluation evidence and checks</a><a href="/?area=runtime&amp;panel=analysis">Recorded boundary analysis</a></div>
       <p>Quality Issue details retain the original/corrected output references, diff summary, and human decision verification evidence for comparison.</p>
       <div id="evaluation-list"></div></section>
     '''  # nosec B608
@@ -1263,6 +1263,24 @@ def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
       const form = document.getElementById("issue-form");
       let issues = [], selected = null, decisionId = null;
       const text = (tag, value) => { const e = document.createElement(tag); e.textContent = value; return e; };
+      function stateTag(status) {
+        const badge = text("span", status.replaceAll("_", " "));
+        badge.className = "state-tag";
+        badge.dataset.state = status;
+        return badge;
+      }
+      function totals(id, items, labels) {
+        const container = document.getElementById(id);
+        container.replaceChildren();
+        for (const [label, status] of labels) {
+          const item = text("span", label);
+          item.append(text("strong", status ? items.filter(row => row.status === status).length : items.length));
+          container.append(item);
+        }
+      }
+      const issueTotals = (id, items) => totals(id, items, [
+        ["Reports", null], ["Reported", "reported"], ["In review", "under_review"], ["Resolved", "resolved"]
+      ]);
       async function request(url, payload) {
         const options = payload === undefined ? {cache: "no-store"} : {method: "POST", headers: {"Content-Type": "application/json", "X-XRefKit-CSRF": form.dataset.csrf}, body: JSON.stringify(payload)};
         const response = await fetch(url, options);
@@ -1281,16 +1299,29 @@ def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
       function showIssue(issue) {
         selected = issue;
         decisionId = crypto.randomUUID();
-        const detail = document.getElementById("issue-detail"); detail.replaceChildren(text("h3", issue.title), text("p", issue.summary));
+        const detail = document.getElementById("issue-detail");
+        const back = text("button", "↑ Back to reports");
+        back.id = "issue-back";
+        back.type = "button";
+        back.onclick = () => (document.querySelector('#issue-list [aria-current="true"]') || document.getElementById("issue-search")).focus();
+        const heading = document.createElement("div");
+        heading.className = "report-heading";
+        heading.append(stateTag(issue.status), text("span", issue.source.skill_id + " · Rev " + issue.revision));
+        detail.replaceChildren(back, heading, text("h3", issue.title), text("p", issue.summary));
+        const pair = document.createElement("div");
+        pair.className = "output-pair";
+        for (const [name, output] of [["Original output", issue.report.output_before], ["Corrected output", issue.report.output_after]]) {
+          const box = document.createElement("div");
+          box.append(text("b", name), document.createTextNode(output?.summary || "Not available yet"));
+          pair.append(box);
+        }
+        detail.append(pair);
         const dl = document.createElement("dl");
-        detailField(dl, "State / revision", issue.status + " / " + issue.revision);
         detailField(dl, "Issue ID", issue.issue_id);
         detailField(dl, "Reported / occurred", issue.created_at + " / " + issue.report.occurred_at);
         detailField(dl, "Classification / common rule", issue.report.classification + " / " + issue.report.common_rule_relation);
         detailField(dl, "Observed facts", issue.report.observed_facts);
         detailField(dl, "Human correction evidence", issue.report.correction_evidence.map(e => e.summary));
-        detailField(dl, "Original output", issue.report.output_before.summary);
-        detailField(dl, "Corrected output", issue.report.output_after?.summary || "Not available yet");
         detailField(dl, "Output difference", issue.report.diff_summary);
         detailField(dl, "AI cause hypotheses (not human findings)", issue.report.inferred_causes);
         detailField(dl, "Unknowns", issue.report.unknowns);
@@ -1322,19 +1353,46 @@ def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
         const needle = document.getElementById("issue-search").value.trim().toLowerCase();
         const state = document.getElementById("issue-status").value;
         const shown = issues.filter(i => (!state || i.status === state) && [i.title, i.issue_id, i.source.skill_id, i.report.classification].join(" ").toLowerCase().includes(needle));
+        document.getElementById("outside-filter").hidden = !selected || shown.some(i => i.issue_id === selected.issue_id);
         const list = document.getElementById("issue-list"); list.replaceChildren();
         for (const issue of shown) {
-          const row = document.createElement("li"), button = text("button", issue.title + "\n" + issue.status + " · " + issue.report_count + " related report(s)");
+          const row = document.createElement("li"), button = text("button", issue.title);
+          const meta = document.createElement("span");
+          meta.className = "issue-meta";
+          meta.append(stateTag(issue.status), text("span", issue.report_count + (issue.report_count === 1 ? " report" : " reports")));
+          button.append(meta);
           button.type = "button"; button.setAttribute("aria-current", String(selected?.issue_id === issue.issue_id));
-          button.addEventListener("click", () => showIssue(issue)); row.append(button); list.append(row);
+          button.addEventListener("click", () => {
+            if (selected !== issue) showIssue(issue);
+            if (matchMedia("(max-width:800px)").matches) {
+              document.getElementById("issue-back").focus({preventScroll:true});
+              document.getElementById("issue-detail").scrollIntoView({block:"start"});
+            } else {
+              list.querySelector('[aria-current="true"]').focus({preventScroll:true});
+            }
+          });
+          row.append(button); list.append(row);
         }
         message.textContent = shown.length ? shown.length + " of " + issues.length + " reports" : "No Quality Issues match these filters.";
       }
       async function loadIssues() {
         try {
-          issues = (await request("/api/quality-issues")).issues; renderList();
+          issues = (await request("/api/quality-issues")).issues;
+          issueTotals("issue-totals", issues);
+          renderList();
           const id = new URL(location.href).searchParams.get("issue_id");
-          if (id) { const issue = issues.find(i => i.issue_id === id); if (issue) showIssue(issue); else message.textContent = "Requested Quality Issue is unavailable."; }
+          if (selected && form.querySelector("fieldset").disabled) {
+            const current = issues.find(i => i.issue_id === selected.issue_id);
+            if (current) showIssue(current);
+          }
+          if (!id && !selected && issues.length && matchMedia("(min-width:801px)").matches) showIssue(issues[0]);
+          if (id && !selected) {
+            const issue = issues.find(i => i.issue_id === id);
+            if (issue) {
+              showIssue(issue);
+              if (matchMedia("(max-width:800px)").matches) document.getElementById("issue-detail").scrollIntoView();
+            } else message.textContent = "Requested Quality Issue is unavailable.";
+          }
         } catch (error) { message.textContent = "Issues unavailable: " + error.message; }
       }
       function decision() {
@@ -1360,11 +1418,16 @@ def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
       document.getElementById("issue-refresh").addEventListener("click", loadIssues);
       if (area === "quality") loadIssues();
       if (area === "governance") request("/api/contributions").then(result => {
+        totals("contribution-totals", result.contributions, [["Contributions", null], ["Accepted", "accepted"]]);
         document.getElementById("governance-message").textContent = result.contributions.length ? result.contributions.length + " contribution(s)" : "No contributions reported.";
         for (const contribution of result.contributions) {
-          const box = document.createElement("article"); box.append(text("h3", contribution.title || contribution.contribution_id), text("p", contribution.kind + " · " + contribution.status));
+          const box = document.createElement("article");
+          const heading = document.createElement("p");
+          heading.className = "report-heading";
+          heading.append(stateTag(contribution.status), text("span", contribution.kind));
+          box.append(text("h3", contribution.title || contribution.contribution_id), heading);
           const info = document.createElement("details"); info.append(text("summary", "Submitted identity and recorded history"), text("pre", JSON.stringify(contribution, null, 2))); box.append(info);
-          const select = text("button", "Review or adopt"); select.type = "button";
+          const select = text("button", document.querySelector("#governance-form fieldset").disabled ? "View details" : "Review or adopt"); select.type = "button";
           select.addEventListener("click", () => {
             const g = document.getElementById("governance-form"); g.reset(); g.hidden = false; g.dataset.contributionId = contribution.contribution_id; g.dataset.decisionId = crypto.randomUUID(); g.dataset.adoptionId = crypto.randomUUID();
             g.elements.approved_target_path.value = contribution.proposed_target_path || "";
@@ -1408,8 +1471,14 @@ def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
         finally { button.disabled = false; }
       });
       if (area === "evaluation") request("/api/quality-issues").then(result => {
+        issueTotals("evaluation-totals", result.issues);
         const list = document.getElementById("evaluation-list");
-        for (const issue of result.issues) { const p = document.createElement("p"), a = document.createElement("a"); a.href = "/?area=quality&issue_id=" + encodeURIComponent(issue.issue_id); a.textContent = issue.title + " — " + issue.status; p.append(a); list.append(p); }
+        for (const issue of result.issues) {
+          const link = text("a", issue.title);
+          link.href = "/?area=quality&issue_id=" + encodeURIComponent(issue.issue_id);
+          link.append(stateTag(issue.status));
+          list.append(link);
+        }
         if (!result.issues.length) list.append(text("p", "No Issue improvement evidence recorded."));
       }).catch(error => document.getElementById("evaluation-list").textContent = "Issue evidence unavailable: " + error.message);
     });
@@ -1811,6 +1880,7 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
       .console-picker label+label:before{{content:none}}
       .console-picker select{{display:block;width:100%;min-width:0;font-size:13px;margin-top:4px;padding:7px 4px}}
     }}
+    {Path(__file__).with_name("dashboard.css").read_text(encoding="utf-8")}
   </style>
 </head>
 <body data-console-area="{html.escape(console_area, quote=True)}">
@@ -1821,8 +1891,8 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
   <main>
     {_console_html(csrf_token, decisions_enabled)}
     <div id="console-runtime" class="console-area">
-    <h2>Runtime Diagnostics</h2>
-    <p class="category-note">Skill Run Observation Dashboard</p>
+    <div class="console-hero" id="runtime-heading"><div><small>Runtime Diagnostics</small>
+      <h2 id="runtime-title">Skill Run Observation Dashboard</h2></div></div>
     <nav class="tabs" aria-label="Dashboard categories">
       <button class="tab active" data-panel="plans">Plans</button>
       <button class="tab" data-panel="overview">Overview</button>
@@ -2019,7 +2089,9 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
     function showPanel(id) {{
       if (!document.getElementById(id)?.classList.contains("panel")) id = "overview";
       activePanel = id;
-      document.getElementById("view-picker").value = id;
+      const view = document.getElementById("view-picker");
+      view.value = id;
+      document.getElementById("runtime-title").textContent = view.selectedOptions[0].textContent;
       document.body.dataset.panel = id;
       const tabs = Array.from(document.querySelectorAll(".tab"));
       const panels = Array.from(document.querySelectorAll(".panel"));
@@ -2056,6 +2128,13 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
     }}
     function bindDashboard() {{
       bindConsolePicker();
+      for (const table of document.querySelectorAll("#console-runtime .table")) {{
+        if (table.parentElement.classList.contains("table-scroll")) continue;
+        const scroller = document.createElement("div");
+        scroller.className = "table-scroll";
+        table.before(scroller);
+        scroller.append(table);
+      }}
       document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click", () => showPanel(tab.dataset.panel)));
       const search = document.getElementById("run-search");
       search.value = searchQuery;

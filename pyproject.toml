@@ -28,7 +28,7 @@ where = ["."]
 include = ["xrefkit*"]
 
 [tool.setuptools.package-data]
-xrefkit = ["resources/**/*", "skill_knowledge_audit.html", "pm_progress_view.html"]
+xrefkit = ["resources/**/*", "skill_knowledge_audit.html", "pm_progress_view.html", "dashboard.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
