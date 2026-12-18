@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.15
+
+- Open the Core progress monitor on the first task dispatched by each PM command. Set `XREFKIT_PM_OPEN_PROGRESS=0` for unattended execution.
+- Show optional task owners and deadlines separately from planned dates. Requires Core 0.7.21 or later in the 0.7 series.
+
 ## 0.1.14
 
 - Keep Codex CLI as the default runner and provide the `api` extra for direct Responses execution with Runtime 0.0.3 and Core 0.7.20.

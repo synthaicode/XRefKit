@@ -107,7 +107,12 @@ requirements analysis. The configured CLI also follows an assigned recovery stag
 
 ## Run from any directory
 
-PM 0.1.14 runs approved text tasks with a fresh read-only `codex exec --ephemeral`
+PM 0.1.15 opens the local read-only Core progress monitor once when a CLI
+command dispatches its first task. Set `XREFKIT_PM_OPEN_PROGRESS=0` for unattended
+runs. Optional task fields `owner` (nonempty text) and `due` (ISO date) provide
+display metadata without changing authorization, scheduling or dispatch.
+
+PM 0.1.15 runs approved text tasks with a fresh read-only `codex exec --ephemeral`
 by default. Codex selects its own model and authentication. Setting
 `OPENAI_API_KEY` alone never selects the built-in Responses client.
 
@@ -123,7 +128,7 @@ Remove-Item Env:XREFKIT_PM_RUNNER -ErrorAction SilentlyContinue
 ```
 
 This sends the assigned task, its project context, verified Skill text and
-declared UTF-8 predecessor contents to OpenAI through Core 0.7.20 and the optional
+declared UTF-8 predecessor contents to OpenAI through Core 0.7.21 and the optional
 `xrefkit-openai-runtime` 0.0.3 or later
 (`gpt-6.2-sol`). Only enable this for approved data. A missing key or failure
 does not switch providers. The PM analyzer, including recovery analysis, is

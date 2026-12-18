@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.21
+
+- Open Plans by default and show compact task states in portrait mode. Inspect blocked work and pending decisions from the progress summary.
+- Add a local read-only plan monitor for PM dispatch and unify the management console, including side-by-side quality corrections.
+
 ## 0.7.20
 
 - Delegate synchronous Responses requests to the optional OpenAI Runtime. Install `xrefkit[api]` for direct access.
