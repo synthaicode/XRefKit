@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from threading import Lock
 
 from . import confirmation_routing as routing
 from . import domain_agreements, project_brief, public_binding
@@ -1058,6 +1059,26 @@ def reconcile(root, result):
     return result
 
 
+def _progress_launcher(root):
+    """One browser launch per CLI invocation, including parallel skill runs."""
+    lock = Lock()
+    enabled = os.environ.get("XREFKIT_PM_OPEN_PROGRESS", "1") != "0"
+
+    def show():
+        nonlocal enabled
+        with lock:
+            if not enabled:
+                return
+            enabled = False
+        try:
+            from xrefkit.plan_monitor import launch
+            launch(root)
+        except (OSError, ImportError, ValueError) as exc:
+            print(f"Progress monitor unavailable: {exc}", file=sys.stderr)
+
+    return show
+
+
 def _command_runner(command, request, *, cwd=None):
     outcome = subprocess.run(command, input=_bytes(request), stdout=subprocess.PIPE, cwd=cwd, check=True)
     return json.loads(outcome.stdout)
@@ -1209,7 +1230,11 @@ def main(argv=None):
             elif args.command == "intake":
                 submission = _read(args.record)
 
+            show_progress = _progress_launcher(root)
+
             def runner(request):
+                if "dispatch_id" in request and "work" in request:
+                    show_progress()
                 if command:
                     return _command_runner(command, request)
                 if built_in:

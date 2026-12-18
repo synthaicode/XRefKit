@@ -432,6 +432,39 @@ def test_uncertain_runner_outcome_is_not_automatically_retried(tmp_path):
     assert process.advance(tmp_path, "2026-12-03", runner)["stop"] == "no_eligible_task"
 
 
+@pytest.fixture(autouse=True)
+def disable_browser_during_process_tests(monkeypatch):
+    monkeypatch.setenv("XREFKIT_PM_OPEN_PROGRESS", "0")
+
+
+@pytest.mark.skipif(not hasattr(process, "_progress_launcher"), reason="PM predates automatic progress")
+def test_cli_opens_progress_once_at_first_dispatch(tmp_path, monkeypatch):
+    from xrefkit import plan_monitor
+
+    plan = plan_fixture(tmp_path, chain=True)
+    digest = process.record(tmp_path, "propose", plan)["plan_hash"]
+    approve(tmp_path, digest)
+    calls = []
+    monkeypatch.delenv("XREFKIT_PM_OPEN_PROGRESS", raising=False)
+    monkeypatch.setattr(plan_monitor, "launch", lambda root: calls.append(root))
+
+    def runner(command, request):
+        calls.append(request["task"])
+        return {"dispatch_id": request["dispatch_id"], "status": "done",
+                "evidence_refs": ["verification/task"], "finished_on": request["as_of"]}
+
+    monkeypatch.setattr(process, "_command_runner", runner)
+    args = ["advance", str(tmp_path), "2026-12-03", "--", "fixture"]
+    assert process.main(args) == 0
+    assert calls == []
+    review(tmp_path, digest, "design")
+    assert process.main(args) == 0
+    assert calls == [tmp_path.resolve(), "build", "assemble"]
+    monkeypatch.setenv("XREFKIT_PM_OPEN_PROGRESS", "0")
+    process._progress_launcher(tmp_path)()
+    assert len(calls) == 3
+
+
 def test_cli_advance_calls_configured_runner_until_blocked(tmp_path):
     plan = plan_fixture(tmp_path, chain=True)
     digest = process.record(tmp_path, "propose", plan)["plan_hash"]

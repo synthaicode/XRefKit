@@ -42,6 +42,43 @@ def request(instance, path, body=None, headers=None):
         conn.close()
 
 
+def test_plan_monitor_is_local_read_only_and_expires(tmp_path, monkeypatch):
+    from queue import Queue
+    from urllib.parse import urlsplit
+    from xrefkit import plan_monitor
+
+    opened = Queue()
+    monkeypatch.setattr(plan_monitor.webbrowser, "open_new_tab", lambda url: opened.put(url) or True)
+    worker = threading.Thread(target=plan_monitor.serve, args=(tmp_path,),
+                              kwargs={"idle_seconds": 1}, daemon=True)
+    worker.start()
+    url = urlsplit(opened.get(timeout=5))
+    assert url.hostname == "127.0.0.1"
+    assert url.query == "area=runtime&panel=plans&pm_project=."
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
+    try:
+        conn.request("POST", "/api/quality-issues", body=b"{}")
+        assert conn.getresponse().status == 405
+    finally:
+        conn.close()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+
+
+def test_console_opens_progress_without_individual_plans(tmp_path):
+    with server(tmp_path) as instance:
+        for path in ("/", "/?area=runtime"):
+            status, _, page = request(instance, path)
+            assert status == 200
+            assert '<body data-console-area="runtime">' in page
+            assert '<section id="plans" class="panel active">' in page
+            assert '<pm-progress-board>' in page
+        for path in ("/?area=quality", "/?issue_id=synthetic"):
+            status, _, page = request(instance, path)
+            assert status == 200
+            assert '<body data-console-area="quality">' in page
+
+
 def test_console_keeps_all_runtime_panels_and_backward_payload(tmp_path):
     payload = build_payload(tmp_path, tmp_path / "work/sessions")
     page = _html_page(payload)

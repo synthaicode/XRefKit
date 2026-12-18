@@ -1438,7 +1438,7 @@ def _metric_cards(summary: dict[str, object]) -> str:
     )
 
 
-def _html_page(payload: dict[str, object], *, console_area: str = "quality", csrf_token: str = "", decisions_enabled: bool = False) -> str:
+def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csrf_token: str = "", decisions_enabled: bool = False) -> str:
     summary = payload["summary"]
     runs = payload["runs"]
     flows = payload.get("flows", [])
@@ -1797,6 +1797,20 @@ def _html_page(payload: dict[str, object], *, console_area: str = "quality", csr
       }}
       .refresh-button {{ width: 100%; }}
     }}
+
+    .console-picker {{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:0 0 16px;color:#475569;font:14px "Segoe UI",sans-serif}}
+    .console-picker label {{display:flex;align-items:center;gap:10px;min-width:0}}
+    .console-picker select {{border:1px solid #cbd5e1;border-radius:8px;padding:8px 12px;font:600 14px "Segoe UI",sans-serif;background:white;color:#10213b;min-width:185px;max-width:100%;cursor:pointer}}
+    .console-picker select:focus-visible {{outline:3px solid #2866bd;outline-offset:2px}}
+    .console-picker label+label:before {{content:"/";color:#94a3b8;margin-right:6px}}
+    body:not([data-console-area="runtime"]) .console-picker label+label {{display:none}}
+    .console-picker + .console-nav, .console-picker ~ #console-runtime .tabs {{display:none}}
+    @media(max-width:680px){{
+      .console-picker{{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:10px}}
+      .console-picker label{{display:block;font-size:12px}}
+      .console-picker label+label:before{{content:none}}
+      .console-picker select{{display:block;width:100%;min-width:0;font-size:13px;margin-top:4px;padding:7px 4px}}
+    }}
   </style>
 </head>
 <body data-console-area="{html.escape(console_area, quote=True)}">
@@ -1810,8 +1824,8 @@ def _html_page(payload: dict[str, object], *, console_area: str = "quality", csr
     <h2>Runtime Diagnostics</h2>
     <p class="category-note">Skill Run Observation Dashboard</p>
     <nav class="tabs" aria-label="Dashboard categories">
-      <button class="tab" data-panel="plans">計画 / Plans</button>
-      <button class="tab active" data-panel="overview">Overview</button>
+      <button class="tab active" data-panel="plans">Plans</button>
+      <button class="tab" data-panel="overview">Overview</button>
       <button class="tab" data-panel="flows">Prompt Flows</button>
       <button class="tab" data-panel="recovery">Recovery</button>
       <button class="tab" data-panel="attention">Attention</button>
@@ -1838,7 +1852,7 @@ def _html_page(payload: dict[str, object], *, console_area: str = "quality", csr
     <p id="navigation-issue" role="status" hidden></p>
     <p id="plan-return" hidden><a href="#">計画の工程へ戻る</a></p>
     {audit_warning}
-    <section id="plans" class="panel">
+    <section id="plans" class="panel active">
       <pm-progress-board></pm-progress-board>
       <h2>計画Skillの計画ファイル</h2>
       <p class="category-note">計画成果物 → 工程の詳細 → 実行モニタ。工程状態・プロセス進行・品質・承認は別の記録です。この画面は実行や再試行を起動しません。</p>
@@ -1847,7 +1861,7 @@ def _html_page(payload: dict[str, object], *, console_area: str = "quality", csr
       <p class="category-note">最終観測: {html.escape(str(payload.get("observed_at", "未記録")))}。計画は各ファイルの一貫したsnapshot、Runは別の観測です。{workspace_issues}</p>
       {plans_html}
     </section>
-    <section id="overview" class="panel active">
+    <section id="overview" class="panel">
       <section class="metrics">{cards}</section>
       <p class="category-note">Recent Skill runs and aggregate status. Detailed records are split into the other categories.</p>
       <table class="table">
@@ -1922,7 +1936,7 @@ def _html_page(payload: dict[str, object], *, console_area: str = "quality", csr
   <script>
     const navigation = new URL(window.location.href);
     navigation.searchParams.set("area", document.body.dataset.consoleArea);
-    let activePanel = navigation.searchParams.get("panel") || (document.querySelector(".plan-card") ? "plans" : "overview");
+    let activePanel = navigation.searchParams.get("panel") || (navigation.searchParams.has("run_id") ? "overview" : "plans");
     let statusFilter = "all";
     let searchQuery = "";
     let selectedRun = null;
@@ -1975,9 +1989,37 @@ def _html_page(payload: dict[str, object], *, console_area: str = "quality", csr
       backUrl.searchParams.set("panel", "plans");
       back.querySelector("a").href = backUrl.pathname + backUrl.search;
     }}
+
+    function bindConsolePicker() {{
+      const nav = document.querySelector(".console-nav");
+      const picker = document.createElement("nav");
+      picker.className = "console-picker";
+      picker.setAttribute("aria-label","Console navigation");
+      function menu(name, id) {{
+        const label = document.createElement("label");
+        const select = document.createElement("select");
+        select.id = id;
+        label.append(name,select);
+        picker.append(label);
+        return select;
+      }}
+      const area = menu("Area", "area-picker");
+      for (const link of nav.querySelectorAll("a")) {{
+        const id = new URL(link.href).searchParams.get("area");
+        area.add(new Option(link.textContent,link.href,false,id === document.body.dataset.consoleArea));
+      }}
+      area.onchange = () => location.assign(area.value);
+      const panel = menu("View", "view-picker");
+      for (const tab of document.querySelectorAll("#console-runtime .tab")) {{
+        panel.add(new Option(tab.textContent,tab.dataset.panel));
+      }}
+      panel.onchange = () => showPanel(panel.value);
+      nav.before(picker);
+    }}
     function showPanel(id) {{
       if (!document.getElementById(id)?.classList.contains("panel")) id = "overview";
       activePanel = id;
+      document.getElementById("view-picker").value = id;
       document.body.dataset.panel = id;
       const tabs = Array.from(document.querySelectorAll(".tab"));
       const panels = Array.from(document.querySelectorAll(".panel"));
@@ -2013,6 +2055,7 @@ def _html_page(payload: dict[str, object], *, console_area: str = "quality", csr
       updateNavigation(); restoreNavigation(); applyFilters();
     }}
     function bindDashboard() {{
+      bindConsolePicker();
       document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click", () => showPanel(tab.dataset.panel)));
       const search = document.getElementById("run-search");
       search.value = searchQuery;
@@ -2694,7 +2737,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if parsed.path in {"/", "/index.html"}:
             payload = build_payload(self.server.root, self.server.sessions_dir, self.server.mcp_audit_log)
             query = parse_qs(parsed.query)
-            area = query.get("area", ["runtime" if "panel" in query or "run_id" in query else "quality"])[0]
+            area = query.get("area", ["quality" if "issue_id" in query else "runtime"])[0]
             if area not in {"quality", "governance", "runtime", "evaluation"}:
                 area = "quality"
             local = self._local_host() and self.client_address[0] in {"127.0.0.1", "::1"}

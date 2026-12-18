@@ -14,6 +14,13 @@ switch runners; unset `XREFKIT_PM_RUNNER` to return to Codex CLI.
 Core's `xrefkit.responses --pm` requires the same direct module. Custom runner
 command arrays remain supported, and analyzer selection is independent.
 
+When `xrefkit-pm advance`, `receive`, `confirm` or `intake` dispatches its
+first plan task, Core opens the project's **Plans** view once per command.
+The local execution monitor accepts read requests only and closes after
+three minutes without requests. Set `XREFKIT_PM_OPEN_PROGRESS=0` for unattended
+execution. Analysis, approvals without runnable tasks and library calls do
+not launch a browser.
+
 Use the installed `xrefkit-pm confirm` command to submit stakeholder text to an approved process plan. See the [confirmation intake and runner contract](src/xrefkit_skills_project_management/docs/packs/project-management/process.md).
 
 Eight native SkillDefinitions form one Project Management job:
