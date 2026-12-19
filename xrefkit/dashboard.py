@@ -1211,8 +1211,7 @@ def _pm_project_updated_at(mtime_ns: int | None) -> str | None:
     return updated.replace(microsecond=nanos // 1000).isoformat()
 
 
-def _pm_project_status(history: dict) -> str:
-    # Replay only PM events, without loading detail schedules, editor data or run logs.
+def _pm_project_status(history: dict, root: Path | None = None) -> str:
     try:
         from xrefkit_skills_project_management import process
 
@@ -1230,14 +1229,28 @@ def _pm_project_status(history: dict) -> str:
                  for group in plan["work_groups"]
                  if ("on_review" in group) == (group["to"] in changes)
                  for task in group["tasks"]}
+        delivery = {(task["detail_plan"], task["id"])
+                    for group in plan["work_groups"]
+                    if plan["schema_version"] == 1 and group["id"] == "delivery"
+                    for task in group["tasks"]}
+        missing = (delivery & tasks.keys()) - latest.keys()
+        if (root is not None and missing
+                and any(event["operation"] == "approve" and event["value"].get("previous")
+                        for event in history["events"])):
+            # Only the approved detail snapshot can carry completion across revisions.
+            actuals = {}
+            process._current(root, history["events"], actuals=actuals)
+            for detail, task_id in missing:
+                if actuals[detail].get(task_id, {}).get("actual_finish") is not None:
+                    latest[detail, task_id] = "done"
         states = {latest.get(key) for key in tasks}
         if "running" in states:
             return "実行中"
         if "blocked" in states:
             return "停止"
         finished = states == {"done"}
-        # Desktop execution ends with the response, independently of product acceptance.
-        if finished and any(task == "respond" for _, task in tasks):
+        # Legacy Desktop response projects end independently of product acceptance.
+        if finished and (not delivery or len(tasks) == 1) and any(task == "respond" for _, task in tasks):
             return "完了"
         if "held" in decisions.values():
             return "停止"
@@ -1280,7 +1293,7 @@ def _pm_project_info(root: Path) -> tuple[str, str]:
                 if hashlib.sha256(encoded.encode("utf-8")).hexdigest() != current:
                     continue
             label = _pm_label_text(plan.get("project")) or _pm_label_text(plan.get("goal"), goal=True)
-            return label, _pm_project_status(history)
+            return label, _pm_project_status(history, root)
     except (OSError, ValueError, RecursionError):
         return "", "不明"
     return "", "不明"
