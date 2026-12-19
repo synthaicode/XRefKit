@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
 import re
 import secrets
 import shutil
+import stat
 import sys
 import webbrowser
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -1151,6 +1153,156 @@ def build_payload(
         max_candidates=20,
     )
     return payload
+
+
+def _pm_goal_word(word: str) -> str:
+    # Keep alternatives like テスト/調査, but shorten file references on either platform.
+    normalized = word.replace("\\", "/")
+    if "/" not in normalized or normalized == "/":
+        return word
+    name = normalized.rstrip("/").rpartition("/")[2]
+    if (normalized.startswith(("/", "./", "../", "~/")) or re.match(r"[A-Za-z]:/", normalized)
+            or normalized.endswith("/") or "." in name):
+        return name
+    return word
+
+
+def _pm_label_text(value: object, *, goal: bool = False) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split())
+    if re.search(r"[\x00-\x1f\ud800-\udfff]", text):
+        return ""
+    if "/" in text or "\\" in text:
+        if not goal:
+            return ""
+        text = " ".join(map(_pm_goal_word, text.split())).strip()
+    if (text in {".", "..", "/", "\\"} or re.fullmatch(r"[A-Za-z]:", text)
+            or re.fullmatch(r"(?:desktop-)?[0-9a-f]{8}(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}", text, re.I)
+            or re.fullmatch(r"[0-9a-f]{40,64}", text, re.I)):
+        return ""
+    return text if len(text) <= 32 else text[:31].rstrip() + "…"
+
+
+def _pm_project_mtime_ns(root: Path) -> int | None:
+    mtimes = []
+    for name in ("process-history.json", "gantt-history.json"):
+        try:
+            info = (root / name).lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            mtimes.append(info.st_mtime_ns)
+    return max(mtimes, default=None)
+
+
+def _pm_project_order(project: str, mtime_ns: int | None) -> tuple[bool, int, str]:
+    return mtime_ns is None, -(mtime_ns or 0), project
+
+
+def _pm_project_updated_at(mtime_ns: int | None) -> str | None:
+    if mtime_ns is None:
+        return None
+    seconds, nanos = divmod(mtime_ns, 1_000_000_000)
+    try:
+        updated = datetime.fromtimestamp(seconds, timezone.utc)
+    except (OSError, OverflowError, ValueError):
+        return None
+    return updated.replace(microsecond=nanos // 1000).isoformat()
+
+
+def _pm_project_status(history: dict) -> str:
+    # Replay only PM events, without loading detail schedules, editor data or run logs.
+    try:
+        from xrefkit_skills_project_management import process
+
+        if type(history.get("schema_version")) is not int or history["schema_version"] != 1:
+            return "不明"
+        plans, current, reviews, executions = process._replay(history["events"])
+        if not current:
+            return "提案中" if plans else "不明"
+        plan = plans[current]
+        latest = {(run["detail_plan"], run["task"]): run["status"]
+                  for run in executions.values() if run["plan_hash"] == current}
+        decisions = {(row["milestone"], row["actor"]): row["result"] for row in reviews}
+        changes = {key for (key, _), result in decisions.items() if result == "changes_requested"}
+        tasks = {(task["detail_plan"], task["id"]): group["from"]
+                 for group in plan["work_groups"]
+                 if ("on_review" in group) == (group["to"] in changes)
+                 for task in group["tasks"]}
+        states = {latest.get(key) for key in tasks}
+        if "running" in states:
+            return "実行中"
+        if "blocked" in states:
+            return "停止"
+        finished = states == {"done"}
+        # Desktop execution ends with the response, independently of product acceptance.
+        if finished and any(task == "respond" for _, task in tasks):
+            return "完了"
+        if "held" in decisions.values():
+            return "停止"
+        confirmed = process._confirmed(plan, reviews) if reviews else set()
+        if finished:
+            return "完了" if len(confirmed) == len(plan["milestones"]) else "確認待ち"
+        pending = [source for key, source in tasks.items() if key not in latest]
+        if pending and all(source and source not in confirmed for source in pending):
+            return "確認待ち"
+        return "待機中" if latest else "未着手"
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+        return "不明"
+
+
+def _pm_project_info(root: Path) -> tuple[str, str]:
+    limit = 2 * 1024 * 1024
+    try:
+        with (root / "process-history.json").open("rb") as stream:
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            return "", "不明"
+        history = json.loads(raw)
+        events = history.get("events") if isinstance(history, dict) else None
+        if not isinstance(events, list):
+            return "", "不明"
+        proposals = []
+        current = None
+        for event in events:
+            if not isinstance(event, dict) or not isinstance(event.get("value"), dict):
+                continue
+            value = event["value"]
+            if event.get("operation") == "propose":
+                proposals.append(value)
+            elif event.get("operation") == "approve" and isinstance(value.get("plan_hash"), str):
+                current = value["plan_hash"]
+        for plan in reversed(proposals):
+            if current:
+                # Keep labels available even when PM replay is unavailable.
+                encoded = json.dumps(plan, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n"
+                if hashlib.sha256(encoded.encode("utf-8")).hexdigest() != current:
+                    continue
+            label = _pm_label_text(plan.get("project")) or _pm_label_text(plan.get("goal"), goal=True)
+            return label, _pm_project_status(history)
+    except (OSError, ValueError, RecursionError):
+        return "", "不明"
+    return "", "不明"
+
+
+def _pm_project_labels(info: dict[str, tuple[str, str]]) -> dict[str, str]:
+    labels = {path: label or "無題のプロジェクト" for path, (label, _) in info.items()}
+    groups: dict[str, list[str]] = {}
+    for path, label in labels.items():
+        groups.setdefault(label, []).append(path)
+    used = set(groups)
+    for label, paths in groups.items():
+        if len(paths) < 2:
+            continue
+        number = 1
+        for path in sorted(paths):
+            while f"{label} ({number})" in used:
+                number += 1
+            labels[path] = f"{label} ({number})"
+            used.add(labels[path])
+            number += 1
+    return labels
 
 
 def _json_response(handler: BaseHTTPRequestHandler, payload: object, status: int = 200) -> None:
@@ -2697,7 +2849,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             roots = pm_project_roots(self.server.root)
             if route == "/api/pm-projects":
-                _json_response(self, {"projects": list(roots)})
+                mtimes = {key: _pm_project_mtime_ns(root) for key, root in roots.items()}
+                projects = sorted(roots, key=lambda key: _pm_project_order(key, mtimes[key]))
+                info = {key: _pm_project_info(root) for key, root in roots.items()}
+                _json_response(self, {
+                    "projects": projects,
+                    "labels": _pm_project_labels(info),
+                    "statuses": {key: info[key][1] for key in projects},
+                    "updated_at": {key: _pm_project_updated_at(mtimes[key]) for key in projects},
+                })
                 return
             keys = query.get("project", [])
             root = roots.get(keys[0]) if len(keys) == 1 else None

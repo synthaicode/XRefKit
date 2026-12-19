@@ -19,6 +19,7 @@ from .contribution_adoption import (
     CanonicalAdoptionTransport,
     HumanApprovalVerifier,
     LocalCanonicalAdoptionTransport,
+    publish_file_once,
 )
 from .ownership import Ownership, load_ownership
 from .repository import first_xid
@@ -1023,7 +1024,7 @@ def _write_json_once(path: Path, payload: dict[str, Any]) -> None:
             json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         )
         try:
-            os.link(temp, path)
+            publish_file_once(temp, path)
         except FileExistsError as exc:
             raise ValueError(f"immutable event already exists: {path.name}") from exc
     finally:

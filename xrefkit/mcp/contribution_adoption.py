@@ -113,6 +113,16 @@ def issue_hmac_approval_assertion(
     return f"{_base64url_encode(payload)}.{_base64url_encode(signature)}"
 
 
+def publish_file_once(source: Path, target: Path) -> str:
+    """Publish a closed, synced file atomically without replacing a racing writer."""
+    if os.name == "nt":
+        # Windows rename fails on an existing destination. POSIX rename replaces it.
+        os.rename(source, target)
+        return "destination_absent"
+    os.link(source, target)
+    return "exclusive_hard_link"
+
+
 class LocalCanonicalAdoptionTransport:
     """Filesystem equivalent of a conditional WebDAV MOVE."""
 
@@ -151,12 +161,12 @@ class LocalCanonicalAdoptionTransport:
                 _write_fsynced(staged_file, files[0].content)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    os.link(staged_file, target)
+                    precondition = publish_file_once(staged_file, target)
                 except FileExistsError as exc:
                     raise FileExistsError(f"canonical target already exists: {target_path}") from exc
                 return {
                     "transport": self.name,
-                    "precondition": "exclusive_hard_link",
+                    "precondition": precondition,
                     "source_etag": files[0].content_hash,
                     "target_paths": [target_path],
                     "recovered": False,
