@@ -96,13 +96,15 @@ jobs:
           python tools/site_build.py --output .generated-site --json
           python tools/site_build.py --output site --check --json
 
-      - name: Render current stable release
+      - name: Render latest stable Core release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_REPOSITORY: ${{ github.repository }}
         run: |
-          gh api "repos/$RELEASE_REPOSITORY/releases/latest" > "$RUNNER_TEMP/site-release.json"
-          python tools/site_release_metadata.py --site .generated-site --release-json "$RUNNER_TEMP/site-release.json" --repository "$RELEASE_REPOSITORY"
+          set -euo pipefail
+          # A Skill pack can own GitHub's Latest badge. Rank Core tags across all pages.
+          gh api --paginate --slurp "repos/$RELEASE_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/site-releases.json"
+          python tools/site_release_metadata.py --site .generated-site --release-pages-json "$RUNNER_TEMP/site-releases.json" --repository "$RELEASE_REPOSITORY"
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
