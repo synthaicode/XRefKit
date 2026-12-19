@@ -26,6 +26,31 @@ if find_spec("xrefkit_skills_project_management.desktop_continuity") is None:
         assert version("xrefkit-skills-project-management") == "0.1.15"
         assert hashlib.sha256(source).hexdigest() == published
 
+    def test_published_pm_requires_approval_for_schedule_baseline(tmp_path):
+        from xrefkit_skills_project_management import schedule
+
+        plan = {
+            "schema_version": 1, "plan_id": "delivery", "kind": "execution",
+            "start": "2026-12-03", "rules_ref": "rules/1",
+            "calendar": {"working_weekdays": [0, 1, 2, 3, 4], "holidays": []},
+            "tasks": [{"id": "build", "label": "Build", "duration": 2, "depends_on": [],
+                       "requirement_xids": [], "evidence_refs": [], "decision_refs": [],
+                       "hold_refs": [], "work_ref": "work/build"}],
+        }
+        metadata = {
+            "created_at": "2026-12-03T10:00:00+09:00", "reason": "initial",
+            "requirement_xids": [], "evidence_refs": [], "decision_refs": [], "judgment": "reviewed",
+            "approval": {"status": "proposed", "actor": None, "record_ref": None},
+        }
+        with pytest.raises(ValueError, match="baseline requires approved"):
+            schedule.save(tmp_path, plan, metadata, baseline=True)
+        assert schedule.read_history(tmp_path)["entries"] == []
+
+        metadata["approval"] = {"status": "approved", "actor": "owner", "record_ref": "decisions/detail"}
+        revision = schedule.save(tmp_path, plan, metadata, baseline=True)
+        assert revision["baseline"] is True
+        assert schedule.read_history(tmp_path)["entries"] == [revision]
+
 else:
     from xrefkit_skills_project_management.desktop_continuity import active, finish, submit
     from xrefkit_skills_project_management.desktop_permissions import revoke, run
@@ -177,6 +202,30 @@ else:
         with pytest.raises(INVALID):
             invoke(repo, db)
         assert callbacks.mock_calls == ([call.confirm()] if timing == "during_confirmation" else [])
+
+    def test_failed_turn_revalidation_requires_fresh_confirmation(host):
+        repo, db, _, ticket, invoke, callbacks = host
+        run_id = ticket["run"]
+        original, = db.execute("SELECT revision FROM project_turns WHERE run=?", (run_id,)).fetchone()
+
+        def set_revision(revision):
+            updated = db.execute("UPDATE project_turns SET revision=? WHERE run=?", (revision, run_id))
+            assert updated.rowcount == 1
+
+        def invalidate_and_confirm():
+            set_revision("0" * 64)
+            return True
+
+        callbacks.confirm.side_effect = invalidate_and_confirm
+        with pytest.raises(INVALID):
+            invoke(repo, db)
+        assert callbacks.mock_calls == [call.confirm()]
+
+        # Restore only the turn so a premature grant would survive the repair.
+        set_revision(original)
+        callbacks.confirm.side_effect = None
+        assert invoke(repo, db) is callbacks.execute.return_value
+        assert callbacks.mock_calls == [call.confirm(), call.confirm(), call.execute()]
 
     @pytest.mark.parametrize("change", ["review", "rules"])
     def test_extension_after_acceptance_or_rules_change_requires_approval(host, change):
