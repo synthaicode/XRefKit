@@ -9,11 +9,21 @@ a string with indexed session scopes and returns JSON with action and index
 (zero-based for extend/resume, null for new/clarify). On NeedsDecision hold
 for clarification. The first independent request needs no router.
 
+Omit project_id for session-local routing. Only after explicit user selection
+in the trusted host, pass project_id=selected_ticket["project"] to continue
+that project in another conversation. Never extract it from prompt or router
+text. The router must still choose extend or resume at index zero.
+
 Keep the returned ticket intact and private. Call active before work, then
 finish once with an evidence reference and optionally a blocking reason.
 Evidence is opaque. Read progress_screen.project_snapshot(root)["stages"]
 as lists of nodes with pm_status and evidence_refs. Acceptance stays human.
 SQLite savepoints respect caller transactions. Commit before handing off.
+On first creation of desktop_bindings, the trusted host's project_turns
+registry supplies legacy single-session membership. The opening session
+remains the owner, so existing grants retain their keys. Ambiguous projects
+stay unbound. Never drop the table to repair assignments, since its absence
+signals a legacy database and later turn assignments can change.
 If persistence fails, reconcile native records before retrying. Filesystem
 history is append-only and cannot participate in a SQLite rollback.
 """
@@ -83,20 +93,95 @@ def _histories(root):
                 schedule=_checksum(root / "gantt-history.json"))
 
 
-def _cases(db, repo, sid):
-    rows = db.execute("""SELECT project, revision FROM project_turns
-                         WHERE rowid IN (SELECT max(rowid) FROM project_turns
-                                         WHERE session=? GROUP BY project)
-                         ORDER BY rowid DESC""", (sid,))
+def _migrate_bindings(db):
+    """Validate whole histories before copying turns in local activity order."""
+    rows = db.execute("""SELECT run, session, project, action, revision
+                         FROM project_turns ORDER BY rowid""").fetchall()
+    owners = {}
+    rejected = set()
+    for run, session, project, action, revision in rows:
+        try:
+            _key(run)
+            _key(session)
+            _key(project)
+        except ValueError:
+            rejected.add(project)
+            continue
+        if not isinstance(revision, str) or not revision.strip() or revision == "pending":
+            rejected.add(project)
+        if project not in owners:
+            if action != "new" or run != project:
+                rejected.add(project)
+            owners[project] = session
+        elif session != owners[project] or action not in ("extend", "resume") or run == project:
+            rejected.add(project)
+
+    db.executemany("""INSERT INTO desktop_bindings(run, session, project, owner)
+                      VALUES (?, ?, ?, ?)""",
+                   ((run, session, project, owners[project])
+                    for run, session, project, _, _ in rows if project not in rejected))
+
+
+def _ensure_bindings(db):
+    db.execute("SAVEPOINT desktop_schema")
+    try:
+        # Keep the schema check in the same snapshot. A competing creator
+        # must cause a write conflict, never a second import into its table.
+        tables = {row[0] for row in db.execute(
+            "SELECT lower(name) FROM sqlite_master WHERE type='table'")}
+        if "desktop_bindings" not in tables:
+            db.execute("""CREATE TABLE desktop_bindings(
+                run TEXT PRIMARY KEY NOT NULL, session TEXT NOT NULL,
+                project TEXT NOT NULL, owner TEXT NOT NULL)""")
+            if "project_turns" in tables:
+                _migrate_bindings(db)
+        _guard_bindings(db)
+        db.execute("RELEASE desktop_schema")
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK TO desktop_schema")
+            db.execute("RELEASE desktop_schema")
+        raise
+
+
+def _guard_bindings(db):
+    for op in ("UPDATE", "DELETE", "INSERT"):
+        guard = ("WHEN EXISTS (SELECT 1 FROM desktop_bindings WHERE run=NEW.run)"
+                 if op == "INSERT" else "")
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS immutable_binding_{op}
+            BEFORE {op} ON desktop_bindings {guard}
+            BEGIN SELECT RAISE(ABORT, 'immutable Desktop binding'); END""")
+
+
+def _routes(db, session, project_id, pending):
+    # Order by local activity, but always continue the project's latest turn.
+    rows = db.execute("""
+        WITH visible AS (
+            SELECT project, max(rowid) AS recent FROM desktop_bindings
+            WHERE (? IS NULL AND session=?) OR project=? GROUP BY project
+        )
+        SELECT t.project, t.revision, t.run, t.session, b.owner
+        FROM visible v JOIN project_turns t ON t.rowid=(
+            SELECT max(rowid) FROM project_turns WHERE project=v.project AND run<>?)
+        LEFT JOIN desktop_bindings b ON b.run=t.run AND b.session=t.session
+                                    AND b.project=t.project
+        ORDER BY v.recent DESC""", (project_id, session, project_id, pending))
+    routes = [tuple(row) for row in rows]
+    _require(project_id is None or len(routes) == 1, "unknown project")
+    _require(all(row[4] for row in routes), "unregistered project assignment")
+    return routes
+
+
+def _cases(repo, routes):
     results = []
-    for project, revision in rows.fetchall():
+    for project, revision, run, session, owner in routes:
         root = _directory(repo, project)
         stamps = _histories(root)
         state = process.current(root)
         plan = state["plan"]
         _require(plan["project"] == "desktop-" + project and state["plan_hash"] == revision,
                 "stale session project")
-        results.append(dict(id=project, revision=revision, stamps=stamps,
+        results.append(dict(id=project, revision=revision, stamps=stamps, owner=owner,
                             goal=plan["goal"][:220], last=plan["requirements"][-1]["text"][:220],
                             blocked=any(t["status"] == "blocked" for t in state["executions"].values())))
     return results
@@ -288,12 +373,14 @@ def _begin(repo, run, ref, scope, action, item, rules_ref, rules_sha256):
 
 
 def submit(repo: Path, db: sqlite3.Connection, *, session, run, pm_ref, prompt, scope,
-           rules_ref, rules_sha256, ask) -> dict:
+           rules_ref, rules_sha256, ask, project_id=None) -> dict:
     """Route one authorized intake and return its outstanding native dispatch."""
     repo = Path(repo).resolve(strict=True)
     _key(session)
     _key(run)
     _key(pm_ref)
+    if project_id is not None:
+        _key(project_id)
     _require(isinstance(prompt, str) and isinstance(scope, str) and scope.strip(), "invalid intake")
     _check(repo, rules_ref, rules_sha256)
     db.execute("""CREATE TABLE IF NOT EXISTS project_turns(
@@ -301,8 +388,12 @@ def submit(repo: Path, db: sqlite3.Connection, *, session, run, pm_ref, prompt, 
         action TEXT NOT NULL, revision TEXT NOT NULL)""")
     _require(not db.execute("SELECT 1 FROM project_turns WHERE run=?", (run,)).fetchone(),
             "duplicate intake")
-    items = _cases(db, repo, session)
+    _ensure_bindings(db)
+    routes = _routes(db, session, project_id, run)
+    items = _cases(repo, routes)
     action, item = _choose(items, prompt, scope, ask)
+    if project_id is not None and item is None:
+        raise NeedsDecision("Selected project requires extend or resume")
     project = item["id"] if item else run
 
     # Reserve the unique run before any native writes. Keep the router outside
@@ -312,12 +403,11 @@ def submit(repo: Path, db: sqlite3.Connection, *, session, run, pm_ref, prompt, 
         db.execute("""INSERT INTO project_turns(run, session, project, action, revision)
                       VALUES (?, ?, ?, ?, ?)""",
                    (run, session, project, action, "pending"))
-        latest = db.execute("""SELECT project, revision FROM project_turns WHERE rowid IN
-                               (SELECT max(rowid) FROM project_turns
-                                WHERE session=? AND run<>? GROUP BY project)
-                               ORDER BY rowid DESC""", (session, run))
-        _require([tuple(row) for row in latest] == [(i["id"], i["revision"]) for i in items],
+        _require(_routes(db, session, project_id, run) == routes,
                 "session changed during routing")
+        db.execute("""INSERT INTO desktop_bindings(run, session, project, owner)
+                      VALUES (?, ?, ?, ?)""",
+                   (run, session, project, item["owner"] if item else session))
         ticket = _begin(repo, run, pm_ref, scope, action, item, rules_ref, rules_sha256)
         db.execute("UPDATE project_turns SET revision=? WHERE run=?", (ticket["plan"], run))
         db.execute("RELEASE desktop_submit")
