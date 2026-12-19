@@ -167,7 +167,7 @@ def _task_nodes(root, plan, master, rows, latest, products, reviews, schedules):
                               pm_status=status, goal=task.get("goal"), criteria=[], reviewers=[],
                               prior_confirmations=_confirmation_rows(plan, [group.get("from")], master),
                               run_phase=_run_phase(evidence[0]) if evidence else None,
-                              evidence_refs=run.get("evidence_refs", []),
+                              evidence_refs=(row if status == "done" and not dispatch else run).get("evidence_refs", []),
                               reasons=reasons, inputs=inputs, outputs=task.get("outputs", []),
                               received_inputs=[i for i in inputs if i in products], dispatch_id=dispatch,
                               run_id=evidence[1] if evidence else None, log_available=bool(evidence),
