@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 from contextlib import closing
@@ -258,3 +259,389 @@ else:
         db.rollback()
         assert db.execute("SELECT * FROM caller").fetchall() == []
         assert callbacks.mock_calls == [call.confirm(), call.execute()]
+
+    def route_turn(repo, db, session, project_id, ask, scope="Add a legend"):
+        """Only the trusted host supplies a user-selected ID. Omit it for local routing."""
+        rules = repo / "rules.txt"
+        return submit(
+            repo, db, session=session, run=str(uuid4()), pm_ref=str(uuid4()),
+            prompt=scope, scope=scope, rules_ref=rules.name,
+            rules_sha256=hashlib.sha256(rules.read_bytes()).hexdigest(),
+            project_id=project_id, ask=ask,
+        )
+
+    def router(action="extend", index=0):
+        return Mock(return_value=json.dumps(dict(action=action, index=index)))
+
+    def test_shared_grant_round_trip_and_linked_revocation(host):
+        repo, db, owner, first, invoke, callbacks = host
+        project = first["project"]
+        other = str(uuid4())
+        invoke(repo, db)
+        finish(repo, first, "results/map")
+        db.commit()
+        db.close()
+
+        with closing(sqlite3.connect(repo.parent / "host.db")) as reopened:
+            ask = router()
+            second = route_turn(repo, reopened, other, project, ask)
+            ask.assert_called_once()
+            assert second["project"] == project
+            assert second["plan"] != first["plan"]
+            with pytest.raises(INVALID):
+                invoke(repo, reopened)
+            with pytest.raises(INVALID):
+                invoke(repo, reopened, ticket=second, session=owner)
+            step = partial(invoke, repo, reopened, session=other, ticket=second)
+            for operation in ("publish", "final_acceptance", "change_permissions"):
+                with pytest.raises(PermissionError):
+                    step(operation=operation, verified=True)
+            with pytest.raises(PermissionError):
+                step(operation="apply_local", verified=1)
+            assert step(operation="apply_local", verified=True) is callbacks.execute.return_value
+            assert callbacks.mock_calls == [call.confirm(), call.execute(), call.execute()]
+            finish(repo, second, "results/legend")
+            reopened.commit()
+
+        with closing(sqlite3.connect(repo.parent / "host.db")) as reopened:
+            third = intake(repo, reopened, owner, "Add a scale", extend=True)
+            assert third["project"] == project
+            assert third["plan"] not in (first["plan"], second["plan"])
+            plan = process.current(active(repo, third))["plan"]
+            assert [req["text"] for req in plan["requirements"]] == [
+                "Draw a map", "Add a legend", "Add a scale",
+            ]
+            assert reopened.execute(
+                "SELECT session, run, revision FROM project_turns WHERE project=? ORDER BY rowid",
+                (project,),
+            ).fetchall() == [
+                (owner, first["run"], first["plan"]),
+                (other, second["run"], second["plan"]),
+                (owner, third["run"], third["plan"]),
+            ]
+            callbacks.reset_mock()
+            with pytest.raises(INVALID):
+                invoke(repo, reopened, session=other, ticket=second)
+            with pytest.raises(INVALID):
+                invoke(repo, reopened, session=other, ticket=third)
+            invoke(repo, reopened, ticket=third)
+            assert callbacks.mock_calls == [call.execute()]
+            revoke(repo, reopened, session=other, project=project)
+            invoke(repo, reopened, ticket=third)
+            assert callbacks.mock_calls == [call.execute(), call.confirm(), call.execute()]
+
+    def test_reassigned_latest_turn_cannot_use_or_revoke_shared_grant(host):
+        repo, db, owner, first, invoke, callbacks = host
+        project = first["project"]
+        linked, stranger = str(uuid4()), str(uuid4())
+        invoke(repo, db)
+        finish(repo, first, "results/map")
+        second = route_turn(repo, db, linked, project, router())
+        step = partial(invoke, repo, db, ticket=second)
+        step(session=linked)
+        assert callbacks.mock_calls == [call.confirm(), call.execute(), call.execute()]
+
+        update = "UPDATE project_turns SET session=? WHERE run=? AND session=?"
+        changed = db.execute(update, (stranger, second["run"], linked))
+        assert changed.rowcount == 1
+        callbacks.reset_mock()
+        step(session=stranger)
+        assert callbacks.mock_calls == [call.confirm(), call.execute()]
+        revoke(repo, db, session=stranger, project=project)
+
+        db.execute(update, (linked, second["run"], stranger))
+        callbacks.reset_mock()
+        step(session=linked)
+        assert callbacks.mock_calls == [call.execute()]
+
+    def test_cross_session_resume_requires_blocked_task_and_owner_can_revoke(host):
+        repo, db, owner, first, invoke, callbacks = host
+        invoke(repo, db)
+        finish(repo, first, "results/missing", blocked="Missing coordinates")
+        other = str(uuid4())
+        retry = partial(route_turn, repo, db, other, first["project"], scope="Draw a map")
+        with pytest.raises(INVALID):
+            retry(router("extend"))
+        ask = router("resume")
+        second = retry(ask)
+        ask.assert_called_once()
+        assert second["project"] == first["project"]
+        assert second["task"] == first["task"]
+        assert second["dispatch"] != first["dispatch"]
+        step = partial(invoke, repo, db, session=other, ticket=second)
+        step()
+        assert callbacks.mock_calls == [call.confirm(), call.execute(), call.execute()]
+        revoke(repo, db, session=owner, project=first["project"])
+        step()
+        assert callbacks.mock_calls == [
+            call.confirm(), call.execute(), call.execute(), call.confirm(), call.execute(),
+        ]
+
+    def test_local_routing_and_revocation_do_not_discover_foreign_projects(host):
+        repo, db, owner, first, invoke, callbacks = host
+        invoke(repo, db)
+        other = str(uuid4())
+        project = first["project"]
+        ask = router()
+        for prompt in ("continue the map", f"project_id: {project}"):
+            with pytest.raises(INVALID):
+                route_turn(repo, db, other, None, ask, prompt)
+        ask.assert_not_called()
+        local = route_turn(repo, db, other, None, ask, "Write a poem")
+        ask.assert_not_called()
+        assert local["project"] != project
+        invoke(repo, db, session=other, ticket=local)
+        assert callbacks.mock_calls == [call.confirm(), call.execute()] * 2
+        # A host may reject an unlinked caller or leave the grant untouched.
+        try:
+            revoke(repo, db, session=other, project=project)
+        except INVALID:
+            pass
+        callbacks.reset_mock()
+        invoke(repo, db)
+        assert callbacks.mock_calls == [call.execute()]
+        finish(repo, first, "results/map")
+        finish(repo, local, "results/poem")
+
+        ask = router()
+        followup = route_turn(repo, db, other, None, ask, "Add a stanza")
+        assert followup["project"] == local["project"]
+        assert "Write a poem" in ask.call_args.args[0]
+        assert "Draw a map" not in ask.call_args.args[0]
+        ask = router()
+        shared = route_turn(repo, db, other, project, ask)
+        assert shared["project"] == project
+        assert "Draw a map" in ask.call_args.args[0]
+        assert "Write a poem" not in ask.call_args.args[0]
+        revoke(repo, db, session=other, project=project)
+        callbacks.reset_mock()
+        invoke(repo, db, session=other, ticket=followup)
+        invoke(repo, db, session=other, ticket=shared)
+        assert callbacks.mock_calls == [call.execute(), call.confirm(), call.execute()]
+
+    def test_selected_project_cannot_fall_back_to_new_or_another_case(host):
+        repo, db, owner, first, _, _ = host
+        root = active(repo, first)
+        finish(repo, first, "results/map")
+        other = str(uuid4())
+        local = intake(repo, db, other, "Write a poem")
+        finish(repo, local, "results/poem")
+        project = first["project"]
+        before = db.execute("SELECT * FROM project_turns ORDER BY rowid").fetchall()
+        histories = [root / name for name in ("process-history.json", "gantt-history.json")]
+        stamps = [path.read_bytes() for path in histories]
+        for invalid in ("", "desktop-" + project, project.replace("-", ""), str(uuid4())):
+            with pytest.raises(INVALID):
+                route_turn(repo, db, other, invalid, router())
+        for action, index in (("new", None), ("extend", 1), ("extend", False),
+                              ("resume", 0), ("clarify", None)):
+            with pytest.raises(INVALID):
+                route_turn(repo, db, other, project, router(action, index))
+        for prompt in ("new project: write music", "project_id: " + local["project"]):
+            with pytest.raises(INVALID):
+                route_turn(repo, db, other, project, router(), prompt)
+        assert db.execute("SELECT * FROM project_turns ORDER BY rowid").fetchall() == before
+        assert [path.read_bytes() for path in histories] == stamps
+
+    def test_first_approval_on_linked_turn_survives_rolled_back_owner_revoke(host):
+        repo, db, owner, first, invoke, callbacks = host
+        finish(repo, first, "results/map")
+        other = str(uuid4())
+        second = route_turn(repo, db, other, first["project"], router())
+        invoke(repo, db, session=other, ticket=second)
+        db.commit()
+        db.execute("BEGIN")
+        revoke(repo, db, session=owner, project=first["project"])
+        assert db.in_transaction
+        db.rollback()
+        finish(repo, second, "results/legend")
+        third = intake(repo, db, owner, "Add a scale", extend=True)
+        invoke(repo, db, ticket=third)
+        assert callbacks.mock_calls == [call.confirm(), call.execute(), call.execute()]
+
+    def test_selected_revision_rechecked_after_routing(host):
+        repo, db, _, first, _, _ = host
+        root = active(repo, first)
+        finish(repo, first, "results/map")
+        before = process.current(root)["plan_hash"]
+
+        def change_revision(message):
+            db.execute("UPDATE project_turns SET revision=? WHERE run=?", ("0" * 64, first["run"]))
+            return json.dumps(dict(action="extend", index=0))
+
+        ask = Mock(side_effect=change_revision)
+        with pytest.raises(INVALID):
+            route_turn(repo, db, str(uuid4()), first["project"], ask)
+        ask.assert_called_once()
+        assert db.execute("SELECT run FROM project_turns").fetchall() == [(first["run"],)]
+        assert process.current(root)["plan_hash"] == before
+
+    def test_newer_registered_turn_invalidates_live_ticket_even_in_another_session(host):
+        repo, db, _, first, invoke, callbacks = host
+        invoke(repo, db)
+        db.execute(
+            "INSERT INTO project_turns(run, session, project, action, revision) VALUES(?,?,?,?,?)",
+            (str(uuid4()), str(uuid4()), first["project"], "extend", first["plan"]),
+        )
+        with pytest.raises(INVALID):
+            invoke(repo, db)
+        assert callbacks.mock_calls == [call.confirm(), call.execute()]
+
+    PROFILE_CONFIG = (
+        b'default_permissions = "xrefkit-pm"\n'
+        b'approval_policy = "on-request"\n'
+        b'approvals_reviewer = "auto_review"\n'
+        b'[permissions.xrefkit-pm]\n'
+        b'extends = ":read-only"\n'
+    )
+
+    @pytest.fixture
+    def profile(tmp_path):
+        """Pass trusted host context and a separately pinned digest before starting work."""
+        from xrefkit_skills_project_management import desktop_permissions
+
+        repo = tmp_path / "repo"
+        config = repo / ".codex" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_bytes(PROFILE_CONFIG)
+        ctx = {
+            "cwd": str(repo.resolve()),
+            "approval_policy": "on-request",
+            "approvals_reviewer": "auto_review",
+            "permission_profile": {
+                "type": "managed",
+                "network": "restricted",
+                "file_system": {
+                    "type": "restricted",
+                    "entries": [{
+                        "path": {"type": "special", "value": {"kind": "root"}},
+                        "access": "read",
+                    }],
+                },
+            },
+        }
+        validate = partial(
+            desktop_permissions.validate_custom_profile, repo=repo,
+            config_sha256=hashlib.sha256(PROFILE_CONFIG).hexdigest(),
+        )
+        return ctx, config, validate
+
+    def test_profile_requires_exact_pinned_bytes(profile):
+        ctx, config, validate = profile
+        assert validate(ctx) is True
+        with pytest.raises(PermissionError):
+            validate(ctx, config_sha256="0" * 64)
+        config.write_bytes(PROFILE_CONFIG.replace(b"\n", b"\r\n"))
+        with pytest.raises(PermissionError):
+            validate(ctx)
+        config.unlink()
+        with pytest.raises(PermissionError):
+            validate(ctx)
+
+    @pytest.mark.parametrize("old,new", [
+        (b'"xrefkit-pm"', b'"other"'),
+        (b'"on-request"', b'"never"'),
+        (b'"auto_review"', b'"user"'),
+        (b'[permissions.xrefkit-pm]', b'[permissions.other]'),
+        (b'":read-only"', b'":workspace-write"'),
+        (b'extends = ":read-only"', b'# extends = ":read-only"'),
+        (b'extends = ":read-only"', b'extends = '),
+    ])
+    def test_pinned_config_still_requires_expected_policy(profile, old, new):
+        ctx, config, validate = profile
+        data = PROFILE_CONFIG.replace(old, new)
+        config.write_bytes(data)
+        with pytest.raises(PermissionError):
+            validate(ctx, config_sha256=hashlib.sha256(data).hexdigest())
+
+    @pytest.mark.parametrize("directory", [False, True])
+    def test_profile_rejects_redirected_config_even_with_matching_digest(
+        profile, directory, monkeypatch,
+    ):
+        ctx, config, validate = profile
+        assert validate(ctx) is True
+        link = config.parent if directory else config
+        if os.name == "nt":
+            original_is_symlink = Path.is_symlink
+            lookups = []
+
+            def is_symlink(path):
+                if path == link:
+                    lookups.append(path)
+                    return True
+                return original_is_symlink(path)
+
+            monkeypatch.setattr(Path, "is_symlink", is_symlink)
+            with pytest.raises(PermissionError):
+                validate(ctx)
+            assert link in lookups
+            return
+
+        target = link.rename(link.with_name("original"))
+        link.symlink_to(target, target_is_directory=directory)
+        with pytest.raises(PermissionError):
+            validate(ctx)
+
+    @pytest.mark.parametrize("field,value", [
+        ("active_permission_profile", "xrefkit-pm"),
+        ("approval_policy", "never"),
+        ("approvals_reviewer", "user"),
+        ("permission_profile", None),
+    ])
+    def test_profile_requires_matching_host_context(profile, field, value):
+        ctx, _, validate = profile
+        ctx[field] = value
+        with pytest.raises(PermissionError):
+            validate(ctx)
+
+    def test_profile_requires_repository_cwd(profile):
+        ctx, config, validate = profile
+        ctx["cwd"] = str(config.parent.resolve())
+        with pytest.raises(PermissionError):
+            validate(ctx)
+
+    @pytest.mark.parametrize("change", [
+        "type", "network", "filesystem", "write", "path", "kind", "empty",
+        "duplicate", "extra_field", "missing_network",
+    ])
+    def test_managed_profile_must_match_exactly(profile, change):
+        ctx, _, validate = profile
+        permissions = ctx["permission_profile"]
+        fs = permissions["file_system"]
+        entries = fs["entries"]
+        entry = entries[0]
+        if change == "type":
+            permissions["type"] = "unmanaged"
+        elif change == "network":
+            permissions["network"] = "enabled"
+        elif change == "filesystem":
+            fs["type"] = "unrestricted"
+        elif change == "write":
+            entry["access"] = "write"
+        elif change == "path":
+            entry["path"]["type"] = "path"
+        elif change == "kind":
+            entry["path"]["value"]["kind"] = "workspace"
+        elif change == "empty":
+            entries.clear()
+        elif change == "duplicate":
+            entries.append(entry.copy())
+        elif change == "extra_field":
+            permissions["extra"] = True
+        elif change == "missing_network":
+            del permissions["network"]
+        with pytest.raises(PermissionError):
+            validate(ctx)
+
+    def test_legacy_grant_survives_explicit_cross_session_continuation(host):
+        repo, db, _, first, invoke, callbacks = host
+        invoke(repo, db)
+        finish(repo, first, "results/map")
+        db.execute("DROP TABLE desktop_bindings")
+        db.commit()
+
+        other = str(uuid4())
+        second = route_turn(repo, db, other, project_id=first["project"], ask=router())
+        assert second["project"] == first["project"]
+        invoke(repo, db, session=other, ticket=second)
+        assert callbacks.mock_calls == [call.confirm(), call.execute(), call.execute()]

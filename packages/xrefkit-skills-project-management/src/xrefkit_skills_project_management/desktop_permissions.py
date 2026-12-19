@@ -6,6 +6,10 @@ the operation and binds a zero-argument runner to that exact local action.
 Never derive approval, verification or executable commands from a prompt,
 model response or client arguments. Only explicit human approval of all four
 operations for this repository and case may make confirm() return True.
+Explain that linked conversations share this approval. Always supply the
+actual caller session. Any registered participant may revoke the shared grant.
+Before intake, call validate_custom_profile(ctx, repo=repo, config_sha256=pin)
+with trusted host context and a separately approved SHA256 hex digest.
 
 For example, Codex calls an MCP start_work tool once. Inside the server the
 host obtains a desktop_continuity.submit ticket and routes each step through
@@ -27,16 +31,55 @@ Call revoke on external case closure. Commit any outer transaction before
 handoff. Rolling back SQLite cannot undo runner effects.
 """
 
+import hashlib
 import sqlite3
+import tomllib
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from . import desktop_continuity, process, schedule
 
-__all__ = ["run", "revoke"]
+__all__ = ["run", "revoke", "validate_custom_profile"]
 
 _OPERATIONS = ("investigate", "edit", "test", "apply_local")
 _POLICY = ("desktop-v1", _OPERATIONS, "verified-apply-only")
+_PROFILE = {
+    "type": "managed", "network": "restricted",
+    "file_system": {
+        "type": "restricted",
+        "entries": [{"path": {"type": "special", "value": {"kind": "root"}},
+                     "access": "read"}],
+    },
+}
+
+
+def validate_custom_profile(ctx, *, repo, config_sha256):
+    """Check the pinned repository config and effective Desktop permissions."""
+    try:
+        root = Path(repo)
+        if root.is_symlink():
+            raise PermissionError("Redirected repository")
+        root = root.resolve(strict=True)
+        path = root / ".codex" / "config.toml"
+        if (path.parent.is_symlink() or path.is_symlink()
+                or path.resolve(strict=True) != path or not path.is_file()):
+            raise PermissionError("Redirected or missing Desktop config")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != config_sha256:
+            raise PermissionError("Unpinned Desktop config")
+        config = tomllib.loads(data.decode("utf-8"))
+        cwd = Path(ctx["cwd"])
+        if (cwd.is_absolute() and cwd.resolve(strict=True) == root
+                and "active_permission_profile" not in ctx
+                and ctx["permission_profile"] == _PROFILE
+                and ctx["approval_policy"] == config["approval_policy"] == "on-request"
+                and ctx["approvals_reviewer"] == config["approvals_reviewer"] == "auto_review"
+                and config["default_permissions"] == "xrefkit-pm"
+                and config["permissions"]["xrefkit-pm"]["extends"] == ":read-only"):
+            return True
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
+        raise PermissionError("Invalid Desktop profile") from exc
+    raise PermissionError("Unexpected Desktop profile")
 
 
 def _scope(repo, session, project):
@@ -56,14 +99,18 @@ def _validate(repo, db, session, ticket):
     try:
         key, identity = _scope(repo, session, ticket["project"])
         root = desktop_continuity.active(Path(key[0]), ticket)
+        desktop_continuity._ensure_bindings(db)
         turn = db.execute(
-            """SELECT run, revision FROM project_turns
-               WHERE session=? AND project=? ORDER BY rowid DESC LIMIT 1""",
-            (session, ticket["project"]),
+            """SELECT t.run, t.revision, t.session, b.owner FROM project_turns t
+               LEFT JOIN desktop_bindings b USING(run, session, project)
+               WHERE t.project=? ORDER BY t.rowid DESC LIMIT 1""",
+            (ticket["project"],),
         ).fetchone()
-        if turn is None or tuple(turn) != (ticket["run"], ticket["plan"]):
+        if turn is None or tuple(turn)[:3] != (ticket["run"], ticket["plan"], session):
             raise ValueError("Stale or unrelated Desktop turn")
-        return key, identity, root
+        # Even reassignment to the owner must not select the shared key.
+        principal = turn[3] or f"independent:{session}"
+        return (key[0], principal, key[2]), identity, root
     except sqlite3.OperationalError as exc:
         if "no such table: project_turns" in str(exc):
             raise ValueError("Missing Desktop turn registry") from exc
@@ -117,16 +164,25 @@ def _store(db, key, grant, generation=None):
 
 
 def revoke(repo, db, *, session, project):
-    """Withdraw permission for this repository path, session and project."""
+    """Revoke linked project permission and the caller's independent grants."""
     key, _ = _scope(repo, session, project)
+    desktop_continuity._ensure_bindings(db)
     _ensure_table(db)
     with _savepoint(db):
-        _store(db, key, (None, None, None))
+        linked = db.execute("""SELECT owner FROM desktop_bindings
+                               WHERE session=? AND project=? LIMIT 1""",
+                            (session, project)).fetchone()
+        if linked:
+            _store(db, (key[0], linked[0], project), (None, None, None))
+        # Retain a generation even if the first confirmation is still pending.
+        _store(db, (key[0], f"independent:{session}", project), (None, None, None))
 
 
 def _digest(key, identity, ticket, events, entries):
     binding = (_POLICY, key, identity, ticket["rules_ref"], ticket["rules_sha256"].lower(),
                events, entries)
+    if key[1].startswith("independent:"):
+        binding += (ticket["run"],)
     return process._hash(process._bytes(binding))
 
 
