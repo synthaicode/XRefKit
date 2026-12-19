@@ -212,10 +212,6 @@ footer {
     gap: 12px;
     font-size: 14px;
   }
-  nav a:nth-child(2),
-  nav a:nth-child(3) {
-    display: none;
-  }
   .logo {
     font-size: 21px;
   }
@@ -495,20 +491,11 @@ html:lang(ja) h2 {
     font-size: 16px;
   }
 }
-@media (max-width: 760px) {
-  nav a:nth-child(2),
-  nav a:nth-child(3) {
-    display: none;
-  }
-}
 @media (max-width: 620px) {
   nav {
     font-size: 13px;
     padding-block: 16px;
     gap: 12px;
-  }
-  nav a:nth-child(4) {
-    display: none;
   }
   button {
     font-size: 13px;
@@ -824,4 +811,44 @@ html:lang(ja) body main h1 {
 #current h2 {
   font-size: 28px;
   margin: 0;
+}
+
+@media (max-width: 760px) {
+  body:not(.site-interior) nav {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: 8px 16px;
+    padding-block: 14px 6px;
+  }
+  body:not(.site-interior) nav a:nth-child(n + 2):nth-child(-n + 4) {
+    grid-row: 2;
+    line-height: 36px;
+    font-size: 14px;
+  }
+  body:not(.site-interior) nav a:nth-child(4) {
+    justify-self: end;
+  }
+  main .row,
+  .example article .row {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+}
+.example + .example {
+  padding-top: 0;
+}
+.example dd a {
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+.example > div > small::before,
+#model > small::before,
+#getting-started > small::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 36px;
+  height: 28px;
+  margin-right: 10px;
+  background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 28' fill='none' stroke='%23192e50' stroke-width='1.7' stroke-linejoin='round'%3E%3Cpath fill='%23a3e635' d='M2 8 13 3 24 8 13 13Z'/%3E%3Cpath d='m2 13 11 5 11-5M2 18l11 5 11-5M26 21C37 21 36 6 28 6m3-3-3 3 3 3'/%3E%3C/svg%3E");
 }

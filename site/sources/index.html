@@ -28,7 +28,8 @@
           and decide whether to accept the result or request changes.
         </p>
         <div class="row">
-          <a class="cta" href="#getting-started">Install XRefKit ↓</a><a href="#demo">See example ↓</a>
+          <a class="cta" href="#demo">See examples ↓</a>
+          <a href="#getting-started">Install XRefKit ↓</a>
         </div>
       </div>
       <figure>
@@ -215,7 +216,9 @@
         <small>01 / C# review</small>
         <h2>Follow the evidence.</h2>
         <p>
-          See what the AI found, what still needs testing and why the product owner requests changes.
+          A pull request shows the change. CI shows which tests ran. XRefKit records the Knowledge
+          used in the review by its identifier (XID), so you can trace a decision back to the rule
+          that prompted it.
         </p>
       </div>
       <article>
@@ -223,6 +226,10 @@
         <h3>An empty cart can trigger a division by zero.</h3>
         <code><span>Cart.cs · 42</span><br />return total / <mark>items.Count</mark>;</code>
         <dl>
+          <div>
+            <dt>References</dt>
+            <dd><a href="https://github.com/synthaicode/XRefKit/blob/main/knowledge/packs/constraint-derivation/140_logic_constraint_derivation_catalog.md#xid-4E5B8923C912" data-ja="ゼロ除算時の動作 · XID 4E5B8923C912">Division by zero · XID 4E5B8923C912</a></dd>
+          </div>
           <div>
             <dt>Evidence</dt>
             <dd>The item count can be zero. The method has no guard for an empty cart.</dd>
@@ -241,6 +248,38 @@
         <a href="./skills/#csharp-example">Explore the C# review Skill ↗</a>
       </article>
     </section>
+    <section id="agreement" class="example">
+      <div>
+        <small data-ja="02 / 関係者の合意">02 / Stakeholder agreement</small>
+        <h2 data-ja="公開日は確定した？">Is the launch date confirmed?</h2>
+        <p data-ja="AIが議事録から告知案を作成しました。公開日を確定するには、営業とサポートの両部門の合意が必要です。">
+          AI drafted an announcement from meeting notes. Both Sales and Support must agree
+          on the date before the team can announce it.
+        </p>
+      </div>
+      <article>
+        <div class="row"><small data-ja="プロジェクト管理">Project management</small><span data-ja="架空の例">Illustrative example</span></div>
+        <h3 data-ja="告知案には「金曜公開」とあります。">The draft promises a Friday launch.</h3>
+        <dl>
+          <div>
+            <dt data-ja="参照先">References</dt>
+            <dd><a href="https://github.com/synthaicode/XRefKit/blob/main/skills/packs/project-management/stakeholder_agreement_point_design/SKILL.v1.md" data-ja="合意事項の設計スキル · XID A7C51E9B2D64">Stakeholder agreement Skill · XID A7C51E9B2D64</a></dd>
+          </div>
+          <div>
+            <dt data-ja="根拠">Evidence</dt>
+            <dd data-ja="営業は金曜に同意しました。サポートの回答は「当番表を確認します」でした。">Sales agreed to Friday. Support said, “We’ll check the rota.”</dd>
+          </div>
+          <div>
+            <dt data-ja="検証">Check</dt>
+            <dd data-ja="議事録にサポートの同意は記録されていません。">The minutes contain no confirmation from Support.</dd>
+          </div>
+          <div>
+            <dt data-ja="判断">Decision</dt>
+            <dd data-ja="プロジェクト責任者は告知を保留し、担当者にサポートの回答を記録してから再提出するよう求めます。">The project lead holds the announcement and asks the author to record Support’s answer before resubmitting.</dd>
+          </div>
+        </dl>
+      </article>
+    </section>
     <section id="model">
       <small>Operating model</small>
       <h2>Who decides what?</h2>
@@ -254,8 +293,7 @@
           used.
         </div>
         <div>
-          <small>03 / Controls</small><b>Verify the work</b>Check the record and review output quality
-          when required.
+          <small>03 / Checker</small><b>Verify the work</b>Independently check the work record and assess quality when required.
         </div>
         <div>
           <small>04 / Stakeholder</small><b>Accept or return</b>Compare the result with the agreed
@@ -264,7 +302,7 @@
       </div>
     </section>
     <section id="getting-started">
-      <small>Python 3.11+</small>
+      <small data-ja="開発者向け / Python 3.11+">For developers / Python 3.11+</small>
       <h2>Install XRefKit</h2>
       <span class="instructions">In your target workspace, run</span>
       <p>
@@ -300,7 +338,7 @@
       </div>
     </section>
     <footer>
-      <a href="./en/">English deck catalog</a><a href="./ja/">Japanese translation catalog</a
+      <a href="./en/">English deck catalog</a><a href="./ja/">Japanese deck catalog</a
       ><a href="https://github.com/synthaicode/XRefKit/releases">Releases ↗</a
       ><a href="https://github.com/synthaicode/XRefKit">GitHub ↗</a>
     </footer>
