@@ -11,12 +11,41 @@ import re
 from urllib.parse import quote
 
 
+CORE_TAG = re.compile(r"v([0-9]+)\.([0-9]+)\.([0-9]+)")
+
+
+def select_core_release(pages: list) -> dict:
+    """Return the highest stable core release across all GitHub release pages."""
+    if not isinstance(pages, list):
+        raise ValueError("expected an array of release pages")
+    winner = None
+    best_version = ()
+    for page in pages:
+        if not isinstance(page, list):
+            raise ValueError("expected an array of releases on each page")
+        for release in page:
+            if not isinstance(release, dict):
+                raise ValueError("expected a GitHub release object")
+            if release.get("draft") is not False or release.get("prerelease") is not False:
+                continue
+            tag = release.get("tag_name")
+            match = CORE_TAG.fullmatch(tag) if isinstance(tag, str) else None
+            if match:
+                version = tuple(map(int, match.groups()))
+                if version > best_version:
+                    best_version = version
+                    winner = release
+    if winner is None:
+        raise ValueError("no stable core release found")
+    return winner
+
+
 def render_release(site: Path, release: dict, repository: str) -> None:
     """Fail before writing if the release or expected page markers are invalid."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("invalid repository")
     tag = release.get("tag_name", "")
-    if not isinstance(tag, str) or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+    if not isinstance(tag, str) or not CORE_TAG.fullmatch(tag):
         raise ValueError("expected a stable XRefKit version tag")
     if release.get("draft") is not False or release.get("prerelease") is not False:
         raise ValueError("release must be published and stable")
@@ -56,12 +85,17 @@ def render_release(site: Path, release: dict, repository: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", type=Path, required=True)
-    parser.add_argument("--release-json", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--release-json", type=Path)
+    source.add_argument("--release-pages-json", type=Path)
     parser.add_argument("--repository", required=True)
     args = parser.parse_args()
     try:
-        release = json.loads(args.release_json.read_text(encoding="utf-8-sig"))
-        if not isinstance(release, dict):
+        path = args.release_pages_json or args.release_json
+        release = json.loads(path.read_text(encoding="utf-8-sig"))
+        if args.release_pages_json is not None:
+            release = select_core_release(release)
+        elif not isinstance(release, dict):
             raise ValueError("expected one GitHub release object")
         render_release(args.site, release, args.repository)
     except (OSError, ValueError, TypeError) as exc:
