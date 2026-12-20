@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from copy import deepcopy
 
-from .ledger import digest, encode, select
+from .ledger import OPEN_CALLS, digest, encode, select
 from .policy import budget_errors, configured, held, quantity
 
 
@@ -19,7 +19,7 @@ class Knowledge:
         now, actor = self.clock(), self._actor()
         if not actor or not source or not event["event_id"] or not quantity(seq) or not seq:
             return held("event")
-        if kind in ("probe", "criterion", "usage", "invalidated", "collection_complete") and actor not in (
+        if kind in ("probe", "criterion", "usage", "invalidated", "collection_complete", "violation") and actor not in (
                 "controller", "monitor", "adapter"):
             return held("authority")
         eid = encode([source, event["event_id"]])
@@ -304,8 +304,34 @@ class Knowledge:
         if c["stage"] != "analysis":
             return
         for unit, expected in j.get("validity", {}).get("evidence", {}).items():
-            if unit in c.get("scope", []) and j["artifacts"].get(unit) != expected:
+            if unit in c.get("scope", []) and c["result"].get("artifacts", {}).get(unit) != expected:
                 self._incident(s, j, "evidence_mismatch", now)
+
+    @staticmethod
+    def _analysis_complete(s, j):
+        """Only the authorized analysis can supply its investigation outputs."""
+        plan = j.get("analysis")
+        if not plan:
+            # Pre-upgrade snapshots already persisted the authorized scope
+            # on the physical permit. Create-only dispatches have no such plan.
+            prior = next((c for c in reversed(s.related(j))
+                          if c["stage"] == "analysis" and "investigate" in c.get("permit", {})), None)
+            if prior is None:
+                return True
+            plan = dict(call_id=prior["call_id"], generation=prior["generation"],
+                        required=prior["permit"]["investigate"])
+        if plan["generation"] != j["generation"]:
+            return False
+        if not plan["required"]:
+            return True
+        call = s.calls.get(plan["call_id"])
+        if (not call or call["key"] != j["key"] or call["generation"] != j["generation"]
+                or call["status"] != "completed" or call["stage"] != "analysis"
+                or call["result"]["outcome"] != "success"):
+            return False
+        outputs = call["result"].get("artifacts", {})
+        return all(isinstance(outputs.get(unit), str) and outputs[unit].strip()
+                   and outputs[unit] == j["artifacts"].get(unit) for unit in plan["required"])
 
     def _scope(self, j, physical):
         k = j["request"]["knowledge"]
@@ -328,6 +354,8 @@ class Knowledge:
 
     def check_acceptance(self, key):
         """Return eligibility only. Final artifact acceptance stays with PM."""
+        if self._actor() not in ("controller", "pm"):
+            return held("authority")
         self._validate(key, "acceptance")
         with self.transaction("acceptance") as s:
             j = s.jobs[encode(key)]
@@ -337,8 +365,11 @@ class Knowledge:
                 reasons.add("superseded")
             if j.get("result", {}).get("outcome") in ("interrupted", "unknown", "stopped"):
                 reasons.add("outcome")
-            if j["status"] != "completed" or w["unresolved"] or w["gaps"]:
+            if (j["status"] != "completed" or w["unresolved"] or w["gaps"]
+                    or any(c["status"] in OPEN_CALLS for c in w["calls"])):
                 reasons.add("reconciliation")
+            if not self._analysis_complete(s, j):
+                reasons.add("analysis")
             if w["missing"] or w["pending_delivery"]:
                 reasons.add("collection")
             if j["remaining_stages"]:

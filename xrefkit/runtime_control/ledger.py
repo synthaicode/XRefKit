@@ -14,6 +14,26 @@ from pathlib import Path
 from .policy import evaluate, configured, held, quantity
 
 
+OPEN_CALLS = {"reserved", "running", "unknown", "stop_requested", "metering"}
+TERMINAL_OUTCOMES = {"success", "failure", "failed", "blocked", "interrupted", "stopped",
+                     "cancelled", "canceled", "incomplete"}
+
+
+def matches_call(call, reply):
+    """Check every supplied identity before consuming an adapter response."""
+    if not isinstance(reply, dict):
+        return False
+    pm = reply.get("pm_result")
+    if pm is not None and (not isinstance(pm, dict)
+                           or pm.get("dispatch_id", call["key"][1]) != call["key"][1]):
+        return False
+    return all(
+        name not in reply or reply[name] == call[name]
+        for name in ("call_id", "attempt_id", "generation", "external_id", "physical_attempt_id")
+        if name in call
+    )
+
+
 def encode(value):
     return json.dumps(value, separators=(",", ":"), sort_keys=True, allow_nan=False)
 
@@ -67,6 +87,14 @@ class State:
 
     def related(self, job):
         return [c for c in self.calls.values() if c["key"] == job["key"]]
+
+    def owns_external_id(self, call):
+        """Fail closed for ambiguous bindings in an older snapshot."""
+        external = call.get("external_id")
+        return bool(external) and not any(
+            other is not call and other.get("external_id") == external
+            for other in self.calls.values()
+        )
 
 
 class Ledger:
@@ -145,7 +173,14 @@ class Ledger:
         """Lookup is always independent of admission and retry budgets."""
         with self.transaction() as s:
             j = s.jobs.get(encode(key))
-            return self._status(j) if j else {"status": "absent"}
+            if not j:
+                return {"status": "absent"}
+            reply = self._status(j)
+            # PM recovery polls unknown outcomes. Keep the actual running lease
+            # in the ledger and return it directly to the original starter.
+            if reply["status"] == "running" and j.get("pm_dispatch"):
+                reply["status"] = "unknown"
+            return reply
 
     @staticmethod
     def _status(j):
@@ -160,6 +195,8 @@ class Ledger:
 
     def submit(self, request):
         """Bind a case-local dispatch to immutable inputs before consulting readers."""
+        if self._actor() not in ("controller", "pm"):
+            return held("authority")
         req = select(request, "case_id work_id dispatch_id plan_rev input_rev rules_rev objective "
                      "criteria route required declared knowledge deadline thread turn owner independent runner")
         req.setdefault("knowledge", {})
@@ -169,7 +206,6 @@ class Ledger:
             return held("request")
         key = [req["case_id"], req["dispatch_id"]]
         now = self.clock()
-        health = self._health()
         try:
             with self.transaction("submit") as s:
                 old = s.jobs.get(encode(key))
@@ -178,8 +214,6 @@ class Ledger:
                         s.log(key, "denied", now, held("dispatch_conflict"))
                         return held("dispatch_conflict")
                     return self._status(old)
-                if s.health["last_good"] is None and health.get("down") == []:
-                    s.health["last_good"] = now
                 knowledge = req.get("knowledge") or {}
                 holds = []
                 if not configured(self.policy):
@@ -192,6 +226,8 @@ class Ledger:
                 if pending:
                     holds.append("validating")
                 j = dict(key=key, request=req, binding=digest(req), execution_id=self.ids("execution"),
+                         pm_dispatch=bool(req.get("runner") == "pm" or
+                                          (request.get("plan_hash") and request.get("input_hash"))),
                          generation="g1", status="held" if holds else "pending", holds=holds,
                          created=now, omitted=[], artifacts={}, replacement_evidence={},
                          remaining_stages=[], streams=deepcopy(s.bucket("probes").get(key[1], {})),
@@ -306,9 +342,11 @@ class Ledger:
         if not callable(self.ports.get("pm_runner")):
             return held("runner")
         saved = self.submit(dict(request, runner="pm"))
-        if saved["status"] != "pending":
+        if saved["status"] not in ("running", "unknown", "stop_requested", "pending"):
             return saved
         key = [request["case_id"], request["dispatch_id"]]
+        if saved["status"] != "pending":
+            return self.reconcile(key)
         permit = self.reserve(key, call)
         if permit["status"] != "allowed":
             return permit
@@ -316,21 +354,26 @@ class Ledger:
 
     def reserve(self, key, call):
         """Atomically charge both scopes and issue a single-use permit."""
+        if self._actor() not in ("controller", "pm"):
+            return held("authority")
         now, health = self.clock(), self._health()
         with self.transaction("reserve") as s:
             j = s.jobs.get(encode(key))
             if not j or not all(call.get(k) for k in ("call_id", "attempt_id", "stage")):
                 return held("request")
             cid = call["call_id"]
-            old = s.calls.get(cid)
-            if old:
-                if old["key"] == key and old["binding"] == digest(call) and old["status"] == "reserved":
-                    if "text" in call:
-                        self._inputs[cid] = call["text"]
-                    return old["permit"]
+            if cid in s.calls:
                 return held("call_conflict")
             physical = select(call, "call_id attempt_id stage hypothesis delta expected scope quote model external_id request_id")
             physical.setdefault("external_id", cid)
+            external = physical["external_id"]
+            if (not isinstance(external, str) or not external.strip()
+                    or any(c.get("external_id") == external for c in s.calls.values())):
+                s.log(key, "denied", now, held("external_id_conflict"))
+                return held("external_id_conflict")
+            if any(c["key"][0] == key[0] and c["work_id"] == j["request"]["work_id"]
+                   and c["status"] in OPEN_CALLS for c in s.calls.values()):
+                return held("reconciliation")
             scope = self._scope(j, physical)
             decision = self._decision(s, j, now, health, physical)
             if decision["status"] != "allowed":
@@ -341,6 +384,8 @@ class Ledger:
                           expires_at=decision["next_at"], **scope)
             permit.update(select(j["request"], "thread turn owner independent required"))
             if scope:
+                j["analysis"] = dict(generation=j["generation"], call_id=cid,
+                                     required=scope["investigate"])
                 j.update(omitted=scope["reuse"], remaining_stages=["review", "test", "approval"])
                 j["replacement_evidence"] = {k: j["validity"]["evidence"][k] for k in j["omitted"]}
                 j["artifacts"].update(j["replacement_evidence"])
@@ -348,12 +393,15 @@ class Ledger:
                     s.log(key, "omitted", now, permit)
                     return permit
             s.calls[cid] = dict(physical, key=key, binding=digest(call), status="reserved",
+                                principal=health["principal"],
                                 permit=permit, work_id=j["request"]["work_id"], reserved_at=now,
                                 generation=j["generation"], lookups=0)
             if "text" in call:
                 self._inputs[cid] = call["text"]
                 s.calls[cid]["needs_text"] = True
             j.update(status="reserved", expires_at=permit["expires_at"])
+            for field in ("result", "pm_result", "external_id", "physical_attempt_id"):
+                j.pop(field, None)
             s.log(key, "reserved", now, dict(permit, case=physical["quote"], work=physical["quote"],
                                               capabilities=health["capabilities"]))
             return permit
@@ -369,6 +417,8 @@ class Ledger:
 
     def start(self, call_id, generation):
         """Fence competing starters by committing unknown before adapter entry."""
+        if self._actor() not in ("controller", "pm"):
+            return held("authority")
         with self.transaction() as s:
             c = s.calls.get(call_id)
             if not c or c["status"] != "reserved" or generation != c["generation"]:
@@ -380,6 +430,8 @@ class Ledger:
             c, j = s.calls[call_id], s.jobs[encode(key)]
             if c["status"] != "reserved" or generation != j["generation"]:
                 return held("generation")
+            if not s.owns_external_id(c):
+                return held("external_id_conflict")
             if c.get("needs_text") and call_id not in self._inputs:
                 return held("input_required")
             d = self._decision(s, j, now, health)
@@ -402,9 +454,11 @@ class Ledger:
             c, j = s.calls[call_id], s.jobs[encode(key)]
             if c["status"] != "unknown":
                 return self._status(j)
+            if not matches_call(c, reply):
+                return held("identity")
             if reply.get("settlement") == "unsent":
                 return self._release(s, c, reply.get("reasons"))
-            c.update(select(reply, "external_id physical_attempt_id"))
+            c.update(select(reply, "physical_attempt_id"))
             j.update(select(c, "external_id physical_attempt_id"))
             if reply.get("status") == "running":
                 c["status"] = j["status"] = "running"
@@ -415,7 +469,7 @@ class Ledger:
                 status = reply["pm_result"].get("status")
             outcome = "success" if status in ("done", "success", "completed", "succeeded") else status
             return self.record_result(call_id, generation, {"outcome": outcome} | reply)
-        return self.get_status(key)
+        return self._status(j)
 
     @staticmethod
     def _progress(j, evidence, now):
@@ -426,31 +480,54 @@ class Ledger:
 
     def record_result(self, call_id, generation, result):
         """Settle once against the original generation, including after cancellation."""
+        actor = self._actor()
+        if actor not in ("controller", "pm"):
+            return held("authority")
+        return self._settle(call_id, generation, result, actor=actor)
+
+    def _settle(self, call_id, generation, result, *, actor=None):
+        """Apply a trusted submission or a receipt retrieved from the bound port."""
         now = self.clock()
         with self.transaction("result") as s:
             c = s.calls.get(call_id)
             if not c or generation != c["generation"] or "started" not in c or c["status"] == "unsent":
                 return held("generation")
+            if actor == "pm" and c.get("principal") != actor:
+                return held("authority")
             j = s.jobs[encode(c["key"])]
+            if not s.owns_external_id(c) or not matches_call(c, result):
+                return held("identity")
+            if result.get("status") == "unknown":
+                result = dict(result, outcome="unknown")
             usage = result.get("usage")
             if usage is None:
                 usage = {}
                 result = dict(result, usage=usage)
             if (not isinstance(usage, dict) or not all(map(quantity, usage.values()))
-                    or result.get("external_id", c["external_id"]) != c["external_id"]
-                    or not result.get("outcome")):
+                    or not isinstance(result.get("artifacts", {}), dict)
+                    or not isinstance(result.get("outcome"), str) or not result["outcome"]):
                 return held("result")
             if "result" in c:
                 if digest(result) == c["result_hash"]:
                     return self._status(j)
-                # Permit only a monotone extension of incomplete metering.
+                # A final outcome may arrive separately from the bill. Preserve
+                # every measured unit and reject changes to an established bill.
                 saved = c["result"]
                 prior = saved.get("usage", {})
-                if (set(c["quote"]) <= prior.keys() or not prior.keys() < usage.keys()
-                        or any(usage[k] != v for k, v in prior.items())
-                        or any(result.get(k, v) != v for k, v in saved.items() if k != "usage")):
+                if any(usage.get(k, v) != v for k, v in prior.items()):
                     return held("result_conflict")
-                result = saved | result
+                if saved["outcome"] in TERMINAL_OUTCOMES:
+                    if (set(c["quote"]) <= prior.keys() or not usage.keys() - prior.keys()
+                            or any(result.get(k, v) != v for k, v in saved.items() if k != "usage")):
+                        return held("result_conflict")
+                    result = saved | result
+                else:
+                    binding = select(saved, "external_id receipt_id physical_attempt_id")
+                    if any(result.get(k, v) != v for k, v in binding.items()):
+                        return held("result_conflict")
+                    result = binding | result
+                usage = prior | usage
+                result["usage"] = usage
             if result.get("receipt_id"):
                 receipts = s.bucket("billing")
                 rid = result["receipt_id"]
@@ -460,15 +537,22 @@ class Ledger:
             data = select(result, "outcome external_id receipt_id usage evidence_refs verified "
                           "artifacts storage_needed pm_result physical_attempt_id")
             c.update(result=data, result_hash=digest(result))
-            c.setdefault("ended", now)
+            if data.get("physical_attempt_id"):
+                c["physical_attempt_id"] = data["physical_attempt_id"]
+            terminal = data["outcome"] in TERMINAL_OUTCOMES
+            if terminal:
+                c.setdefault("ended", now)
             stopping = c["status"] in ("stop_requested", "stopped")
             if data["outcome"] == "stopped":
                 c["status"] = "stopped"
             elif not stopping:
-                c["status"] = "completed" if set(c["quote"]) <= usage.keys() else "unknown"
-            if j["generation"] == generation:
+                c["status"] = "completed" if terminal and set(c["quote"]) <= usage.keys() else "unknown"
+            if (j["generation"] == generation
+                    and j["status"] in ("running", "unknown", "stop_requested", "stopped")
+                    and not any(other is not c and other["status"] in OPEN_CALLS
+                                for other in s.related(j))):
                 j.update(result=data, status=c["status"])
-                if not stopping:
+                if not stopping and c["status"] == "completed":
                     self._progress(j, data.get("verified", {}), now)
                     j["artifacts"].update(data.get("artifacts", {}))
                     self._compare(s, j, c, now)
@@ -481,6 +565,8 @@ class Ledger:
 
     def renew(self, call_id, generation):
         """Extend a running lease only with current health and authority."""
+        if self._actor() not in ("controller", "pm"):
+            return held("authority")
         now, health = self.clock(), self._health()
         with self.transaction("renew") as s:
             c = s.calls.get(call_id)
@@ -497,6 +583,8 @@ class Ledger:
 
     def reconcile(self, key):
         """Claim bounded read-only lookups without issuing replacement sends."""
+        if self._actor() not in ("controller", "pm", "monitor"):
+            return held("authority")
         pending = []
         with self.transaction("reconcile") as s:
             j = s.jobs.get(encode(key))
@@ -504,31 +592,41 @@ class Ledger:
                 return {"status": "absent"}
             if s.health.get("watermark", 0) > s.health.get("blind_mark", 0):
                 j["holds"] = [r for r in j["holds"] if r != "blind"]
+            adapter = self.ports.get("pm_runner" if j["request"].get("runner") == "pm" else "executor")
+            lookup = getattr(adapter, "lookup", None)
             for c in s.related(j):
-                if c["status"] in ("unknown", "stop_requested") and c["lookups"] < self.policy.get("retries", 0):
+                if (callable(lookup) and c["status"] in ("running", "unknown", "stop_requested")
+                        and s.owns_external_id(c)
+                        and c["lookups"] < self.policy.get("retries", 0)):
                     c["lookups"] += 1
                     pending.append(c)
                     s.log(key, "lookup", self.clock(), select(c, "call_id external_id lookups"))
         for c in pending:
             try:
-                adapter = self.ports["pm_runner" if j["request"].get("runner") == "pm" else "executor"]
-                reply = adapter.lookup(c["external_id"])
+                reply = lookup(c["external_id"])
             except (OSError, AttributeError, KeyError):
                 continue
-            if reply.get("external_id", c["external_id"]) != c["external_id"]:
+            if not matches_call(c, reply):
                 continue
-            if "outcome" not in reply and isinstance(reply.get("usage"), dict):
+            if "outcome" not in reply and (isinstance(reply.get("usage"), dict)
+                                            or reply.get("status") in ("completed", "succeeded", "done")):
                 reply = dict(reply, outcome="success" if reply.get("status") in
                              ("completed", "succeeded", "done") else reply.get("status"))
             if "outcome" in reply:
-                self.record_result(c["call_id"], c["generation"], reply)
+                self._settle(c["call_id"], c["generation"], reply)
             if reply.get("status") == "stopped" or reply.get("outcome") == "stopped":
                 with self.transaction("stopped") as s:
                     current = s.calls[c["call_id"]]
+                    # A delayed lookup must not overwrite a newer stage's result.
+                    if current["status"] not in ("running", "unknown", "stop_requested", "stopped"):
+                        continue
                     current["status"] = "stopped"
                     current.setdefault("ended", self.clock())
                     j = s.jobs[encode(key)]
-                    if j["generation"] == c["generation"]:
+                    if (j["generation"] == c["generation"]
+                            and j["status"] in ("running", "unknown", "stop_requested")
+                            and not any(other is not current and other["status"] in OPEN_CALLS
+                                        for other in s.related(j))):
                         j["status"] = "stopped"
                     s.log(key, "stopped", self.clock(), select(reply, "external_id evidence_refs"))
         return self.get_status(key)

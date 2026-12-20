@@ -28,6 +28,7 @@ class Monitor:
         p = self.policy
         iid = iid or self.ids("incident")
         item = dict(incident_id=iid, scope=j["key"], owner=p.get("owner"), version=1,
+                    receipt_deadline=now + p.get("delegate_at", 0),
                     first_at=now, decide_at=now + p.get("decide_at", 0), reasons=[rule],
                     rule=rule, evidence_refs=refs or [], acknowledged=False, sent=[],
                     resume_conditions=["resolution", "settlement", "admission"],
@@ -46,12 +47,13 @@ class Monitor:
                 if i.get("closed") or i.get("decision_id"):
                     continue
                 age = now - i["first_at"]
+                deadline = i.setdefault("receipt_deadline", i["first_at"] + p["delegate_at"])
                 schedule = []
                 if not i["acknowledged"]:
-                    if not i.get("delivered") and age < p["delegate_at"]:
+                    if not i.get("delivered") and now < deadline:
                         due = [t for t in [0] + p["retry_at"] if t <= age]
                         schedule.append((str(max(due)), i["owner"], i["rule"]))
-                    elif age >= p["delegate_at"]:
+                    elif now >= deadline:
                         schedule.append(("delegate", p["delegate"], "unacknowledged"))
                         if not i["sent"]:
                             schedule.append(("initial", i["owner"], i["rule"]))
@@ -81,7 +83,7 @@ class Monitor:
             if c["status"] == "reserved":
                 self._release(s, c, [reason])
             elif c["status"] in ("running", "unknown", "stop_requested"):
-                if c["status"] != "stop_requested":
+                if c["status"] != "stop_requested" and s.owns_external_id(c):
                     port = "pm_runner" if j["request"].get("runner") == "pm" else "executor"
                     cancels.append((port, c["external_id"]))
                 c.setdefault("ended", now)
@@ -98,6 +100,9 @@ class Monitor:
 
     def stop(self, key, reason):
         """Request cancellation immediately. Confirmation requires reconciliation."""
+        actor = self._actor()
+        if not actor or actor not in ("controller", "monitor", "pm", self.policy.get("owner")):
+            return held("authority")
         with self.transaction("stop") as s:
             j = s.jobs[encode(key)]
             targets = self._stop(s, j, reason, self.clock())
@@ -109,10 +114,13 @@ class Monitor:
         if component == "updater":
             return self._update()
         if component == "delivery":
+            actor = self._actor()
+            if not actor or actor not in ("controller", "delivery", self.policy.get("owner")):
+                return held("authority")
             self._deliver()
             self._notify()
             return {"status": "processed"}
-        if self._actor() not in ("controller", component):
+        if self._actor() != component:
             return held("authority")
         if component not in ("monitor", "controller") or not configured(self.policy):
             return held("configuration")
@@ -199,6 +207,8 @@ class Monitor:
 
     def resume(self, key, decision_id):
         """Recheck authority, knowledge and settlement before rotating generation."""
+        if self._actor() not in ("controller", "pm"):
+            return held("authority")
         self._validate(key, "resume")
         now, health = self.clock(), self._health()
         with self.transaction("resume") as s:

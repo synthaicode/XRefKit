@@ -432,7 +432,10 @@ class ManagedDesktop:
         if (view != receipt or not _valid_evidence(evidence, receipt["outcome"])
                 or self._bridge.status(external_id, origin=self._origin) != receipt):
             return {"status": "unknown"}
-        result = {key: receipt[key] for key in ("external_id", "receipt_id", "usage", "outcome")}
+        result = {key: receipt[key] for key in (
+            "call_id", "attempt_id", "generation", "physical_attempt_id",
+            "external_id", "receipt_id", "usage", "outcome"
+        )}
         return result | evidence
 
     def cancel(self, external_id: str) -> dict:
