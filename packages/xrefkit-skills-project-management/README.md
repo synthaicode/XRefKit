@@ -208,3 +208,52 @@ Use `xrefkit-pm criteria ROOT PLAN_ID REVISION CRITERION_ID ...` to resolve the 
 A plan using structured criteria identifies its evaluation lifecycle through `evaluation_target`. Before saving a proposal, use that target's checklist and start operations (or record why initial generation was late). The stage is `overall_plan` for a process and `individual_plan` for a detail schedule. Freeze the exact candidate JSON with the process plan hash or schedule revision number, then evaluate it. Approval verifies the independently evaluated content, plan identity, stage, revision and passing mandatory coverage of each plan criterion. Existing plans with legacy acceptance use their existing flow.
 
 A criterion declares `criterion_id`, `requirement_id`, `target`, `statement`, `reason`, `verification`, `authority`, `required_stages`, and `required_targets`. Each required target has a stage and target_id; revision, sha256 and checklist_sha256 can pin narrower expectations. A detail criterion also supplies its parent reference. A linked requirement's display text is generated from its criteria. In Issue adapters set `PMState.criterion_refs` to the canonical work scope, and pass the trusted project history directory as `criteria_root` for projection, delivery, and reconciliation. Current readback regenerates Issue acceptance and reports edits or stale references.
+
+## Desktop chat intake (host integration)
+
+Use `chat_intake.select` with the authorized cases and current conversation
+bindings. An explicit project ID can select a case from another conversation
+only within the authorized set. Resolve ambiguous references before writing.
+A chat interview can supply the request evidence without an attached file.
+Record work without an approved schedule with `awaiting_detail=True`. The board
+shows the request and the hold until a decision has been authenticated.
+For text assignments, `chat_intake.analysis` provides callbacks for the normal
+PM intake and planning pipeline. The host supplies a verified schedule and
+plain-text model adapter. Technical operations require their own executor.
+
+The trusted host calls `desktop_continuity.submit_document` on a dedicated
+SQLite connection per turn. Keep the database and native project directory
+together. Bind the session, receipt UUID, selected project UUID, rules file
+and SHA-256 to the authenticated host context. The host owns the access
+check for each intent. Provide only disclosure-safe text and excerpts.
+
+* Use `new` only for an explicitly independent deliverable. Unselected
+  continuations return candidates. Use `status` for a read, `note` for
+  in-scope evidence, `answer` for clarification and `change` for revised
+  requirements. Never infer selection, intent or authority from a document.
+* Resolve an opaque attachment through `read_authorized(session, run, handle)`.
+  Return name, content (UTF-8 bytes), sections (verbatim excerpts),
+  repository and branch. Provide analysis_sources, quality_model, title and
+  text. The analyzer must reference already approved schedule revisions.
+  Missing evidence or clarification keeps the same case open.
+* Check the returned stop and project. Show the plan hash, change and
+  reuse_dispatches to the decision owner. Use a fresh receipt for a decision.
+  The host must authenticate the complete decision, including the previous
+  hash and any reused dispatches, and authorize each assignment. Changes
+  hold new dispatches until resolved. After outstanding results settle, call
+  `replan` with a fresh receipt and the original analysis inputs when the
+  proposal has become stale. Approval and rejection never start execution.
+* Call `advance_document` with the approved revision and an authorized runner.
+  Its callbacks receive the exact project, version and assignment. Reconcile
+  unexpected outcomes against the original dispatch before resuming. Retain
+  the original receipt UUID for identical retries. Never feed document
+  cases through the legacy immediate-execution path.
+* Set `XREFKIT_PM_OPEN_PROGRESS=0` for unattended CLI workers. Reusing an
+  existing Desktop monitor opens another tab only when the caller explicitly
+  sets `XREFKIT_PM_REOPEN_PROGRESS=1`. Disable new assignments for rollback,
+  retaining both histories and the receipt database for read and reconciliation.
+
+The package does not replace a machine's private Desktop host or grant access.
+Browser integration tests accept a local `XREFKIT_TEST_DOCUMENT` fixture and
+an existing `XREFKIT_PM_CAPTURE` output directory. The test host simulates
+analysis, stakeholder decisions and Skill Run verification.

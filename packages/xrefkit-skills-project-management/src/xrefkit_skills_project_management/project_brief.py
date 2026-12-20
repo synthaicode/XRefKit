@@ -22,6 +22,19 @@ def _local_path(root, name):
     return path
 
 
+def replace_record(tmp, path):
+    """Retry only Windows file-sharing conflicts. Never mutate the old record in place."""
+    import time
+    for attempt in range(7):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 6:
+                raise
+            time.sleep(0.005 * (2 ** attempt))
+
+
 def _save(path, data):
     # Readers can inspect a previous complete snapshot while the next one is written.
     tmp = None
@@ -31,7 +44,7 @@ def _save(path, data):
             stream.write(_bytes(data))
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, path)
+        replace_record(tmp, path)
     finally:
         if tmp:
             tmp.unlink(missing_ok=True)

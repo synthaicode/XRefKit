@@ -28,6 +28,8 @@ def pm_project_roots(root: Path) -> dict[str, Path]:
         for candidate in candidates:
             location = candidate.resolve()
             history = location / "process-history.json"
+            if not history.exists() and location.name.startswith("desktop-pm-"):
+                history = location / "desktop-intake.json"
             if (location.is_relative_to(workspace) and history.is_file()
                     and history.resolve().is_relative_to(location)):
                 projects[location.relative_to(root).as_posix()] = location

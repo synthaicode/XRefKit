@@ -52,7 +52,7 @@ def read_run_log(project_root, plan_hash, dispatch_id, run_id=None):
             evidence = _log(root, dispatch_id, {}, task)
             if evidence and evidence[1] == run_id:
                 return evidence[0]
-    if not run or run["plan_hash"] != current:
+    if not run or run.get("effective_revision", run["plan_hash"]) != current:
         raise ValueError("対象の計画版と実行を照合できません")
     task = tasks[run["detail_plan"], run["task"]]
     evidence = _log(root, dispatch_id, run, task)
@@ -153,6 +153,12 @@ def _task_nodes(root, plan, master, rows, latest, products, reviews, schedules):
             reasons = list(row.get("reasons", []))
             if excluded or (dormant and not dispatch):
                 state, label = "excluded", "対象外"
+            elif run.get("incomplete_save"):
+                state, label = "blocked", "未完了・Executorへ差し戻し"
+                reasons.append(run["reason"])
+            elif status == "blocked" and run.get("reason", "").startswith("未完了・差し戻し上限"):
+                state, label = "blocked", "未完了・差し戻し上限"
+                reasons.append(run["reason"])
             elif run.get("reason"):
                 reasons.append(run["reason"])
                 if status == "running":
@@ -254,15 +260,119 @@ def _milestone_rows(plan, master, nodes, stages, products, excluded_products, re
     return milestones
 
 
+def _desktop_snapshot(root, events, state):
+    plans, current, _, runs = process._replay(events)
+    pending = state.get("proposal")
+    if current or pending:
+        result = _snapshot(root, events)
+        plan = plans[result["plan_hash"]]
+        result["completion"] = list(dict.fromkeys(c for m in plan["milestones"] for c in m["criteria"]))
+        for stage in result["stages"]:
+            for node in stage:
+                if not current:
+                    node["label"] = "計画案"
+                elif node["pm_status"] == "ready" and (state["pending"] or state.get("inflight") or state["stop"]=="receiving_change"):
+                    reason = "改訂案の承認待ち" if pending else "変更内容の確認待ち"
+                    if pending and state.get("basis") != process._hash(process._bytes(events)):
+                        reason = "実績更新・再提案が必要"
+                    node.update(state="waiting", label="着手保留", reasons=[reason, *node["reasons"]])
+                elif node["pm_status"] == "running" and node["state"] == "unknown":
+                    node.update(state="running", label="委任中・担当の報告待ち")
+        if not current:
+            for milestone in result["milestones"]:
+                milestone.update(label="計画案", state="planned")
+    else:
+        result = dict(project=state["title"], approved=False, plan_hash=None, stages=[], milestones=[],
+                      project_goal=state.get("request_summary", ""),
+                      project_summary="\n".join(r["text"] for r in state.get("requests", []))
+                      if state.get("request_summary") else "", completion=[])
+    labels = {"technical_hold":"技術対応待ち", "receiving_change":"変更受付中", "awaiting_plan_approval": "改訂案の承認待ち" if current else "初回承認待ち",
+              "needs_clarification": "確認待ち", "requirements_analysis": "要件整理中",
+              "approved": "承認済み", "rejected": "変更却下" if current else "再提案待ち"}
+    status = labels.get(state["stop"], state["stop"])
+    active = [r for r in runs.values() if r["status"] == "running"]
+    if any(r["status"] == "blocked" and r["plan_hash"] == current for r in runs.values()):
+        status = "停止・" + status
+    if any(r.get("reason") for r in active):
+        status = "要照合・" + status
+    if any(not r.get("reason") for r in active):
+        status = "委任中・" + status
+    if state.get("inflight") and state["stop"] != "requirements_analysis":
+        status = "受付照合中"
+    changes = []
+    if pending and current and pending != current:
+        before = process_blocks._tasks(plans[current])
+        after = process_blocks._tasks(plans[pending])
+        for key in dict.fromkeys([*before, *after]):
+            kind = ("追加" if key not in before else "廃止" if key not in after else
+                    "変更" if before[key] != after[key] else "維持")
+            if kind == "維持":
+                from .desktop_documents import same_conditions
+                if not same_conditions(plans[current],plans[pending],before[key],after[key]):
+                    kind = "条件変更"
+                elif any(r["status"] == "done" and (r["detail_plan"], r["task"]) == key
+                         and r.get("effective_revision", r["plan_hash"]) == current
+                         and dispatch not in state.get("reuse", []) for dispatch, r in runs.items()):
+                    kind = "再検証"
+            changes.append(dict(kind=kind, task=key[1], title=(after.get(key) or before[key])["purpose"],
+                                goal=after.get(key, {}).get("goal")))
+    if current and not pending and not active and result["stages"] and all(
+        node["state"] in ("done", "excluded") for stage in result["stages"] for node in stage
+    ) and any(m["state"] != "done" for m in result["milestones"]):
+        status = "成果物受領済み・確認待ち"
+    if pending and state.get("basis") != process._hash(process._bytes(events)):
+        status = "実績更新・再提案が必要"
+    if current:
+        runs.update(process._current(root, events)["executions"])
+        if any(r["status"]=="blocked" and r.get("reason", "").startswith("未完了・差し戻し上限") and r["plan_hash"] == current
+               for r in runs.values()):
+            status = "未完了・差し戻し上限"
+        damaged = [r for r in runs.values() if r.get("incomplete_save")]
+        if damaged:
+            status = "未完了・保存ファイル要復旧"
+            pending = None
+            state = dict(state, questions=[r["task"] + "：" + r["reason"] for r in damaged])
+    if state.get("phase") and state.get("inflight"):
+        status=state["phase"]
+    if state.get("pending") and not state.get("proposal") and not active and not state.get("inflight") and state["stop"]=="needs_clarification":
+        status=labels.get(state["stop"],state["stop"])
+    method=state.get("approach")
+    result.update(approach=method,notes=state.get("notes",[]),
+                  pending_requests=[r["text"] for r in state.get("requests",[]) if r["receipt"] in state["pending"]],
+                  desktop_status=status, questions=state.get("questions", []), proposal=pending,
+                  proposal_reason=plans[pending].get("change_reason") if pending else None,
+                  changes=changes, revisions=list(plans), project_id=state["project"],
+                  sources=[{k: v for k, v in row.items() if k != "sections"} for row in state["sources"]],
+                  attempts=[dict(dispatch_id=k, task=r["task"], plan_hash=r["plan_hash"],
+                                 status=r["status"], reason=r.get("reason")) for k, r in runs.items()])
+    from .desktop_status import present
+    result["event_count"]=len(events)
+    result["proposal_tasks"] = [t["purpose"] for g in plans[pending]["work_groups"] for t in g["tasks"]] if pending else []
+    present(root, result, state, runs, process_blocks._tasks(plans[current]) if current else {})
+    return result
+
+
 def project_snapshot(project_root):
     root = Path(project_root).resolve()
     for name in ("process-history.json", "gantt-history.json"):
         if not (root / name).resolve().is_relative_to(root):
             raise ValueError("履歴ファイルがプロジェクトの範囲外です")
+    from .desktop_documents import read, saved_problem
+    problem = saved_problem(root)
+    if problem:
+        stamp = datetime.now(timezone.utc).isoformat()
+        return dict(project=root.name, project_id=root.name.removeprefix("desktop-pm-"),
+                    approved=False, plan_hash=None, proposal=None, project_goal="", project_summary="",
+                    stages=[], milestones=[], completion=[], attempts=[], changes=[], sources=[], revisions=[],
+                    desktop_status="未完了・保存ファイル要復旧", questions=[problem],
+                    pm_observed_at=stamp, fetched_at=stamp)
     for _ in range(3):
         events = process._events(root)
-        result = _snapshot(root, events)
-        if events == process._events(root):
+        state = read(root)
+        result = _desktop_snapshot(root, events, state) if state else _snapshot(root, events)
+        if state == read(root) and events == process._events(root):
+            if state and result["snapshot_id"] != _desktop_snapshot(root,events,state)["snapshot_id"]:
+                continue
             result["pm_observed_at"] = datetime.now(timezone.utc).isoformat()
             result["fetched_at"] = datetime.now(timezone.utc).isoformat()
             return result

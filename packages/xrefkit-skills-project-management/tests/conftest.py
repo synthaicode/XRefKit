@@ -1,8 +1,13 @@
 """Collect tests for APIs present in the installed PM package version."""
 
+import os
 from importlib.metadata import version
 
 from packaging.version import Version
+
+
+# Also inherited by CLI workers and subprocesses spawned during collection.
+os.environ["XREFKIT_PM_OPEN_PROGRESS"] = "0"
 
 
 def pytest_ignore_collect(collection_path, config):

@@ -1186,7 +1186,7 @@ def _pm_label_text(value: object, *, goal: bool = False) -> str:
 
 def _pm_project_mtime_ns(root: Path) -> int | None:
     mtimes = []
-    for name in ("process-history.json", "gantt-history.json"):
+    for name in ("process-history.json", "gantt-history.json", "desktop-intake.json"):
         try:
             info = (root / name).lstat()
         except OSError:
@@ -1265,9 +1265,35 @@ def _pm_project_status(history: dict, root: Path | None = None) -> str:
         return "不明"
 
 
-def _pm_project_info(root: Path) -> tuple[str, str]:
+def _pm_catalog(root: Path) -> str:
+    """Render revision identities from replay, independent of file timestamps."""
+    rows = []
+    for key, directory in pm_project_roots(root).items():
+        try:
+            from xrefkit_skills_project_management import process
+            plans, current, _, _ = process._replay(process._events(directory))
+            title, status = _pm_project_info(directory)
+            versions = [digest for digest in plans if digest != current]
+            label = html.escape(title or key)
+            value = current[:12] if current else "承認版なし"
+            history = "".join(f"<li>{digest[:12]}　{html.escape(plans[digest].get('change_reason', '初回案'))}</li>"
+                              for digest in versions)
+            rows.append(f"<details><summary>{label}　{value}　{html.escape(status)}</summary>"
+                        f"<p>{html.escape(key)}</p><ul>{history}</ul></details>")
+        except (ImportError, OSError, KeyError, TypeError, ValueError):
+            rows.append(f"<p>{html.escape(key)}　要照合</p>")
+    return "".join(rows)
+
+
+def _pm_project_info(root: Path, revisions=None) -> tuple[str, str]:
     limit = 2 * 1024 * 1024
     try:
+        if (root / "desktop-intake.json").is_file():
+            from xrefkit_skills_project_management.progress_screen import project_snapshot
+            snapshot = project_snapshot(root)
+            if revisions is not None:
+                revisions[root] = snapshot.get("snapshot_id")
+            return _pm_label_text(snapshot["project"]), snapshot["desktop_status"]
         with (root / "process-history.json").open("rb") as stream:
             raw = stream.read(limit + 1)
         if len(raw) > limit:
@@ -1294,7 +1320,7 @@ def _pm_project_info(root: Path) -> tuple[str, str]:
                     continue
             label = _pm_label_text(plan.get("project")) or _pm_label_text(plan.get("goal"), goal=True)
             return label, _pm_project_status(history, root)
-    except (OSError, ValueError, RecursionError):
+    except (ImportError, KeyError, TypeError, OSError, ValueError, RecursionError):
         return "", "不明"
     return "", "不明"
 
@@ -2060,6 +2086,7 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
       <h2 id="runtime-title">Skill Run Observation Dashboard</h2></div></div>
     <nav class="tabs" aria-label="Dashboard categories">
       <button class="tab active" data-panel="plans">Plans</button>
+      <button class="tab" data-panel="plan-list">計画一覧</button>
       <button class="tab" data-panel="overview">Overview</button>
       <button class="tab" data-panel="flows">Prompt Flows</button>
       <button class="tab" data-panel="recovery">Recovery</button>
@@ -2089,12 +2116,16 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
     {audit_warning}
     <section id="plans" class="panel active">
       <pm-progress-board></pm-progress-board>
-      <h2>計画Skillの計画ファイル</h2>
+    </section>
+    <section id="plan-list" class="panel">
+      <h2>計画一覧</h2>
+      <div id="pm-catalog">{_pm_catalog(Path(str(payload["root"])))}</div>
+      <details><summary>計画Skillの計画ファイル</summary>
       <p class="category-note">計画成果物 → 工程の詳細 → 実行モニタ。工程状態・プロセス進行・品質・承認は別の記録です。この画面は実行や再試行を起動しません。</p>
       <button id="refresh-plans" class="refresh-button" type="button">計画を更新</button>
       <label>作業領域 <select id="workspace-select">{workspace_options}</select></label>
       <p class="category-note">最終観測: {html.escape(str(payload.get("observed_at", "未記録")))}。計画は各ファイルの一貫したsnapshot、Runは別の観測です。{workspace_issues}</p>
-      {plans_html}
+      {plans_html}</details>
     </section>
     <section id="overview" class="panel">
       <section class="metrics">{cards}</section>
@@ -2193,7 +2224,7 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
       const issue = document.getElementById("navigation-issue");
       let problems = [];
       document.getElementById("workspace-select").value = selectedWorkspace || "";
-      const individualPlans = Array.from(document.querySelectorAll("#plans .plan-card, #plans .plan-error"));
+      const individualPlans = Array.from(document.querySelectorAll("#plan-list .plan-card, #plan-list .plan-error"));
       individualPlans.forEach(card => card.hidden = selectedWorkspace !== null && card.dataset.workspaceId !== selectedWorkspace);
       document.getElementById("individual-plan-empty").hidden = individualPlans.some(card => !card.hidden);
       if (selectedWorkspace !== null && !Array.from(document.querySelectorAll("#workspace-select option")).some(option => option.value === selectedWorkspace)) problems.push("指定された作業領域が利用できません（未登録・競合）。");
@@ -2221,7 +2252,7 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
       back.hidden = !requestedRunId || !selectedPlan || !selectedRevision || !selectedStep;
       const backUrl = new URL(window.location.href);
       backUrl.searchParams.delete("run_id");
-      backUrl.searchParams.set("panel", "plans");
+      backUrl.searchParams.set("panel", "plan-list");
       back.querySelector("a").href = backUrl.pathname + backUrl.search;
     }}
 
@@ -2864,10 +2895,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if route == "/api/pm-projects":
                 mtimes = {key: _pm_project_mtime_ns(root) for key, root in roots.items()}
                 projects = sorted(roots, key=lambda key: _pm_project_order(key, mtimes[key]))
-                info = {key: _pm_project_info(root) for key, root in roots.items()}
+                revisions = {}
+                info = {key: _pm_project_info(root, revisions) for key, root in roots.items()}
                 _json_response(self, {
                     "projects": projects,
                     "labels": _pm_project_labels(info),
+                    "snapshot_ids": {key: revisions[root] for key, root in roots.items() if root in revisions},
                     "statuses": {key: info[key][1] for key in projects},
                     "updated_at": {key: _pm_project_updated_at(mtimes[key]) for key in projects},
                 })

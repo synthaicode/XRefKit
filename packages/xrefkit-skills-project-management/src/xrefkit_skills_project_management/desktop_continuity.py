@@ -395,6 +395,8 @@ def submit(repo: Path, db: sqlite3.Connection, *, session, run, pm_ref, prompt, 
     if project_id is not None and item is None:
         raise NeedsDecision("Selected project requires extend or resume")
     project = item["id"] if item else run
+    if (_directory(repo, project) / "desktop-intake.json").exists():
+        raise NeedsDecision("Use the document intake for this project")
 
     # Reserve the unique run before any native writes. Keep the router outside
     # the writer transaction and recheck its input after acquiring the lock.
@@ -454,3 +456,90 @@ def finish(repo, ticket, evidence, blocked=None):
     else:
         result.update(status="done", finished_on=datetime.now().astimezone().date().isoformat())
     process.reconcile(root, result)
+
+
+def document_turn(repo, db, *, session, run, project_id, intent, access, **fields):
+    """Opt-in host entry. The host classifies intent and checks access for each turn.
+
+    Use a dedicated SQLite connection. No implicit new project on failed routing.
+    """
+    from . import desktop_documents as documents
+    repo = Path(repo).resolve(strict=True)
+    _key(session)
+    _key(run)
+    _require(not db.in_transaction, "document intake needs its own transaction")
+    _require(intent in {"new", "status", "answer", "note", "change", "approve", "reject", "replan"},
+             "unknown document intent")
+    if intent == "new":
+        _require(project_id in (None, run), "new project cannot replace another project")
+        project_id = run
+    if not project_id and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='document_receipts'").fetchone():
+        existing = db.execute("SELECT project FROM document_receipts WHERE run=?", (run,)).fetchone()
+        if existing:
+            project_id = existing[0]
+    if not project_id:
+        return {"stop": "select_project", "candidates": documents.candidates(repo, db, session, access)}
+    project = _key(project_id)
+    _require(access(session, project, intent) is True, "project access denied")
+    root = _directory(repo, project)
+    if intent == "status":
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='desktop_bindings'").fetchone():
+            return {"stop": "select_project", "candidates": []}
+        row = db.execute("""SELECT b.project FROM desktop_bindings b JOIN project_turns t
+                          ON b.run=t.run AND b.session=t.session AND b.project=t.project
+                          WHERE b.project=? AND b.run=?""", (project, project)).fetchone()
+        _require(row, "unknown project binding")
+        problem = documents.saved_problem(root)
+        if problem:
+            return documents.incomplete(project, problem)
+        if not documents.read(root):
+            from .progress_screen import project_snapshot
+            return dict(project=project, legacy=True, progress=project_snapshot(root))
+        return documents.status(root, project)
+    problem = documents.saved_problem(root)
+    if problem:
+        return documents.incomplete(project, problem)
+    return documents.receive(root, db, session, run, project, intent, fields)
+
+
+def submit_document(repo, db, *, session, run, project_id, intent, access, rules_ref, rules_sha256,
+                    attachment=None, read_authorized=None, **fields):
+    """Host adapter for an authenticated turn and an opaque attachment handle.
+
+    Only the trusted host resolves handles and chooses excerpts. Never treat path
+    strings in the request as permission to open a file. Pass disclosure-safe text.
+    """
+    repo = Path(repo).resolve(strict=True)
+    _check(repo, rules_ref, rules_sha256)
+    _key(session)
+    _key(run)
+    if project_id:
+        _key(project_id)
+    if attachment is not None:
+        _require(intent in ("new", "answer", "change"), "attachment requires an analysis turn")
+        _require(access(session, project_id or run, intent) is True, "project access denied")
+        try:
+            from .desktop_documents import source
+            doc = read_authorized(session, run, attachment)
+            source(doc)
+            fields["document"] = doc
+        except (OSError, UnicodeError, ValueError):
+            fields["document_error"] = "資料確認待ち。読取権限、文字コードと対象の節を確認してください。"
+    return document_turn(repo, db, session=session, run=run, project_id=project_id,
+                         intent=intent, access=access, **fields)
+
+
+def advance_document(repo, *, session, project, revision, day, access, authorize, execute):
+    """Keep the native claim and result protocol. An approval alone never calls this."""
+    from .desktop_documents import Assignment, read, saved_problem, incomplete
+    root = _directory(Path(repo).resolve(strict=True), _key(project))
+    _require(access(_key(session), project, "advance") is True, "project access denied")
+    problem = saved_problem(root)
+    if problem:
+        return incomplete(project, problem)
+    state = read(root)
+    _require(state and state["project"] == project, "unknown document project")
+    _require(process.current(root)["plan_hash"] == revision, "stale revision")
+    return process.advance(root, day, Assignment(project, revision, authorize, execute),
+                           expected_revision=revision)

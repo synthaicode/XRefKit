@@ -19,6 +19,10 @@ class ScheduleError(ValueError):
     """Invalid or unsupported scheduling input; do not guess a schedule."""
 
 
+class HistoryFailure(ScheduleError):
+    """Persistence failure, never a business question."""
+
+
 def _require(condition, message):
     if not condition:
         raise ScheduleError(message)
@@ -335,12 +339,31 @@ def _hash(value):
 
 @contextmanager
 def _lock(root):
+    """Queue only Desktop history commits, never hold this lease around the worker."""
+    if not (root / "desktop-intake.json").is_file():
+        with _history_file_lock(root):
+            yield
+        return
+    import sqlite3
+    from contextlib import closing
+    path = root / ".desktop-history.sqlite"
+    _require(path.resolve() == path, "redirected history lease")
+    # Separate from the intake and permit leases. Keep the original lock for
+    # compatibility and fail closed if an unowned legacy lock remains.
+    with closing(sqlite3.connect(path, timeout=5)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        with _history_file_lock(root):
+            yield
+
+
+@contextmanager
+def _history_file_lock(root):
     root.mkdir(parents=True, exist_ok=True)
     lock = root / ".schedule.lock"
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError as exc:
-        raise ScheduleError("history locked; inspect owner before recovering a stale lock") from exc
+        raise HistoryFailure("history locked; inspect owner before recovering a stale lock") from exc
     os.close(fd)
     try:
         yield
@@ -461,13 +484,22 @@ def save(root, plan, metadata, *, snapshot=None, baseline=False):
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, root / "gantt-history.json")
-        except BaseException:
-            for path in created:
-                path.unlink()
-            raise
+        except BaseException as error:
+            # Atomic publication may have succeeded before the caller lost its reply.
+            # Never roll back files already referenced by the committed index.
+            index = root / "gantt-history.json"
+            if index.exists() and index.read_bytes() == _bytes(history):
+                if not isinstance(error, OSError):
+                    raise
+            else:
+                for path in created:
+                    path.unlink()
+                raise
         finally:
             if temporary is not None and temporary.exists():
                 temporary.unlink()
+        if read_history(root) != history:
+            raise HistoryFailure("schedule history commit not reflected")
         return entry
 
 

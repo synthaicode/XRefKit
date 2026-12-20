@@ -74,7 +74,7 @@ def finish(root, log, products, check, evidence):
 
     executor = skillrun._assigned_role(text, "executor")
     update("workitem", skillrun.update_work_item, "--item", "delivery", "--text", "Deliver assigned products",
-           "--completion-criterion", "Declared outputs produced and independently reviewed",
+           "--completion-criterion", "Declared outputs produced and independently reviewed; review-sha256=" + check["sha256"],
            "--role", executor, "--status", "done")
     for key, ref in products.items():
         artifact(key, "output", ref, executor)

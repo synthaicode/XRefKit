@@ -201,7 +201,9 @@ def serve(root: Path, *, idle_seconds: float = 180) -> None:
             state = directory / _repository_id(repo).hex()
             with _desktop_lock(state, port):
                 if _existing_port(state, repo, port) is not None:
-                    _open(port, project)
+                    # The existing board polls. Repeated runner launches must not open tabs.
+                    if os.environ.get("XREFKIT_PM_REOPEN_PROGRESS") == "1":
+                        _open(port, project)
                     return
                 # Binding is the ownership check. Propagate a busy port
                 # without replacing the owner's record or opening a tab.
