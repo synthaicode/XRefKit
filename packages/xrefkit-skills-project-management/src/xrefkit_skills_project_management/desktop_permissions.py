@@ -222,3 +222,10 @@ def run(repo, db, *, session, ticket, operation, confirm, execute, verified=Fals
         if _validate(repo, db, session, ticket) != (key, identity, root):
             raise PermissionError("Repository changed")
     return execute()
+
+
+def check_assignment(authorize, project, revision, task, dispatch_id=None):
+    """The host supplies a capability check before approval and again at dispatch."""
+    if not callable(authorize) or authorize(project, revision, task["detail_plan"],
+                                            task["id"], task["skill"], dispatch_id) is not True:
+        raise PermissionError(f"担当または権限がありません {task['id']} / {task['skill']}")

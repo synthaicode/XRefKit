@@ -229,7 +229,7 @@ def _check_details(root, plan, *, schedules=None, criteria_holds=None):
 
 
 def _approval(plan, approval):
-    _fields(approval, ("plan_hash", "previous", "decisions", "reason"))
+    _fields(approval, ("plan_hash", "previous", "decisions", "reason"), ("reuse_dispatches",))
     _text(approval["reason"], "approval reason")
     approvers = {row["id"] for row in plan["stakeholders"] if row["approve_plan"]}
     decisions = _index(approval["decisions"], ("record_ref",))
@@ -320,6 +320,15 @@ def _replay(events):
             _require(not any(item["status"] == "running" for item in executions.values()),
                      "reconcile outstanding task dispatch before changing the master")
             _approval(plans[digest], value)
+            if "reuse_dispatches" in value:
+                from .desktop_documents import reusable
+                _require(current and plans[current]["schema_version"] == plans[digest]["schema_version"] == 2,
+                         "reuse requires two schema 2 revisions")
+                active = {k: v for k, v in executions.items() if v.get("effective_revision", v["plan_hash"]) == current}
+                _require(value["reuse_dispatches"] == reusable(plans[current], plans[digest], active),
+                         "unverified dispatch reuse")
+                for key in value["reuse_dispatches"]:
+                    executions[key]["effective_revision"] = digest
             current = digest
             approved.add(digest)
             reviews.clear()
@@ -339,13 +348,30 @@ def _replay(events):
                      "review must target the current approved revision")
             _review(plans[current], value, reviews)
             reviews.append(value)
+        elif operation == "retry_authorized":
+            _fields(value,("plan_hash","prior","evidence_digest","decision_ref"))
+            prior=executions.get(value["prior"])
+            _require(prior and prior["status"]=="blocked" and prior["plan_hash"]==current==value["plan_hash"]
+                     and prior.get("reason","").startswith("未完了・差し戻し上限")
+                     and "retry" not in prior,"not eligible for a bounded retry")
+            _text(value["decision_ref"],"decision")
+            _require(len(value["evidence_digest"])==64 and not any(
+                x.get("exception",{}).get("decision_ref")==value["decision_ref"] for x in executions.values()),
+                "invalid or reused retry authorization")
+            prior.update(status="retry_authorized",exception=value)
         elif operation == "dispatch":
-            _fields(value, ("plan_hash", "detail_plan", "task", "as_of"), ("confirmation_inputs", "routed_items"))
+            _fields(value, ("plan_hash", "detail_plan", "task", "as_of"), ("confirmation_inputs", "routed_items", "retry"))
             _date(value["as_of"])
             _require(current is not None and value["plan_hash"] == current,
                      "dispatch must bind the current master")
             _require(plans[current]["schema_version"] == 2 or not any(item["status"] == "running" for item in executions.values()),
                      "another task dispatch is outstanding")
+            if "retry" in value:
+                prior=executions.get(value["retry"]["prior"])
+                _require(prior and prior["status"]=="retry_authorized" and prior["exception"]==value["retry"]
+                         and all(prior[k]==value[k] for k in ("task","detail_plan","plan_hash")),
+                         "unbound retry")
+                prior["status"]="retried"
             dispatch_id = _hash(_bytes(value))
             _require(dispatch_id not in executions, "task dispatch already recorded")
             executions[dispatch_id] = {**value, "status": "running"}
@@ -357,7 +383,7 @@ def _replay(events):
             _task_result(value)
             if plans[dispatch["plan_hash"]]["schema_version"] == 2 and value["status"] == "done":
                 from . import process_blocks
-                process_blocks.validate_receipt(plans[current], dispatch, value)
+                process_blocks.validate_receipt(plans[dispatch["plan_hash"]], dispatch, value)
                 dispatch.update(products=value["products"], skill_run=value["skill_run"])
             dispatch.update(status=value["status"], evidence_refs=value["evidence_refs"])
             if "reason" in value:
@@ -406,9 +432,19 @@ def _recovery_state(events):
             "analysis": analysis, "recovery_basis": basis, "proposals": proposals}
 
 
+def _intake_recovery(root, events):
+    # A new Desktop change has its own source and basis. Preserve old, explicitly
+    # recorded analyses for replay without creating an analysis from a refusal.
+    pending = _recovery_state(events)
+    if pending and not pending["recovery_basis"] and (root / "desktop-intake.json").exists():
+        return None
+    return pending
+
+
 def record(root, operation, value, *, analysis_basis=None, source_ref=None, confirmation=None):
     """Update local records atomically while holding the scheduler's writer lock."""
     root = Path(root).resolve()
+    _require(operation!="retry_authorized","authenticated retry required")
     if operation == "propose":
         validate(value)
         value = public_binding.prepare(value)
@@ -417,13 +453,37 @@ def record(root, operation, value, *, analysis_basis=None, source_ref=None, conf
         if analysis_basis is not None:
             _require(_hash(_bytes(events)) == analysis_basis,
                      "project records changed during requirements analysis; analyze the input again")
+        if operation == "task_result" and (root / "desktop-intake.json").exists():
+            key = value.get("dispatch_id")
+            prior = next((e["value"] for e in events if e["operation"] == "task_result"
+                          and e["value"]["dispatch_id"] == key), None)
+            if prior:
+                _, current, _, runs = _replay(events)
+                if prior != value:
+                    if value.get("status") == "done":
+                        from . import process_blocks
+                        plans, _, _, _ = _replay(events)
+                        process_blocks.validate_receipt(plans[runs[key]["plan_hash"]], runs[key], value)
+                    path = root / ("result-conflict-" + key + ".json")
+                    if not path.exists():
+                        with path.open("xb") as stream:
+                            stream.write(_bytes(dict(dispatch=key, existing=_hash(_bytes(prior)),
+                                                     incoming=_hash(_bytes(value)))))
+                    raise ValueError("result conflict: reconciliation required")
+                return dict(current=current, plan_hash=runs[key]["plan_hash"], receipt=prior)
         event = {"operation": operation, "value": value}
         if not any(item["operation"] == operation and item["value"] == value for item in events):
-            recovery = _recovery_state(events)
+            recovery = _intake_recovery(root, events)
             if operation == "propose" and value.get("evaluation_target"):
                 from .plan_criteria import check_plan_start
                 check_plan_start(root, value)
             if operation == "approve":
+                if (root / "desktop-intake.json").exists():
+                    from .desktop_documents import read
+                    state = read(root)
+                    _require(state.get("inflight") and source_ref == "desktop/" + state["inflight"]
+                             and state.get("proposal") == value["plan_hash"] and state.get("basis") == analysis_basis,
+                             "use authenticated Desktop decision")
                 plans, previous, _, _ = _replay(events)
                 candidate = plans.get(value.get("plan_hash"), {})
                 if plans.get(previous, {}).get("evaluation_target") or candidate.get("evaluation_target"):
@@ -449,6 +509,9 @@ def record(root, operation, value, *, analysis_basis=None, source_ref=None, conf
                     from . import process_blocks
                     plan = plans[dispatch["plan_hash"]]
                     task = process_blocks._tasks(plan)[dispatch["detail_plan"], dispatch["task"]]
+                    if (root / "desktop-intake.json").exists():
+                        process_blocks.validate_receipt(plan, dispatch, value)
+                        process_blocks.verify_saved(root, value["dispatch_id"], dict(value, plan_hash=dispatch["plan_hash"]))
                     if "public_skill_lock" in task:
                         process_blocks.validate_receipt(plan, dispatch, value)
                         process_blocks.verify_run(root, value["dispatch_id"], task, value)
@@ -468,6 +531,8 @@ def record(root, operation, value, *, analysis_basis=None, source_ref=None, conf
         if operation == "approve" and current == value["plan_hash"]:
             _check_details(root, plans[current])
         _save_events(root, events)
+        if _events(root) != events:
+            raise HistoryFailure("unconfirmed process history commit")
     result = {"current": current, "plan_hash": _hash(_bytes(value)) if operation == "propose"
               else value.get("plan_hash", current)}
     if operation == "propose":
@@ -478,6 +543,9 @@ def record(root, operation, value, *, analysis_basis=None, source_ref=None, conf
     return result
 
 
+from .schedule import HistoryFailure
+
+
 def _save_events(root, events):
     temporary = None
     try:
@@ -486,7 +554,9 @@ def _save_events(root, events):
             stream.write(_bytes({"schema_version": 1, "events": events}))
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, root / "process-history.json")
+        project_brief.replace_record(temporary, root / "process-history.json")
+        if _events(root) != events:
+            raise HistoryFailure("process history write not reflected")
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -506,9 +576,11 @@ def _current(root, events, *, schedules=None, actuals=None):
     if actuals is not None:
         actuals.update(observations)
     active_executions = {key: item for key, item in executions.items()
-                         if item["plan_hash"] == digest}
+                         if item.get("effective_revision", item["plan_hash"]) == digest and item["status"] not in ("retry_authorized","retried")}
     if plan["schema_version"] == 2:
         from . import process_blocks
+        if (root / "desktop-intake.json").exists():
+            process_blocks.check_saved_work(root, active_executions)
         tasks_by_key = process_blocks._tasks(plan)
         for key, execution in active_executions.items():
             if execution["status"] == "running":
@@ -844,7 +916,7 @@ def _interpret(root, submission, as_of, analyzer, runner, *, continue_plan=False
     root = Path(root).resolve()
     events = _events(root)
     plans, digest, reviews, executions = _replay(events)
-    recovery = _recovery_state(events)
+    recovery = _intake_recovery(root, events)
     if expected_recovery is not None and (
         recovery != expected_recovery or any(item["status"] == "running" for item in executions.values())
     ):

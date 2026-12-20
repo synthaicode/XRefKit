@@ -61,8 +61,8 @@ header{display:block}.clock{margin-top:10px;font-size:12px}.clock br{display:non
 #mode:hover{background:#eff5fc}
 :host([compact]) .hero{padding:16px 18px}
 :host([compact]) .hero header{display:flex;gap:8px 14px}
-:host([compact]) .hero small,:host([compact]) #version,:host([compact]) #project-intro,:host([compact]) .scroll+small,:host([compact]) .map svg,:host([compact]) .map .gate,:host([compact]) .node>*{display:none}
-:host([compact]) h2{font-size:19px;white-space:nowrap}
+:host([compact]) .hero small,:host([compact]) .scroll+small,:host([compact]) .map svg,:host([compact]) .map .gate,:host([compact]) .node>*{display:none}
+:host([compact]) h2{font-size:19px;overflow-wrap:anywhere}
 :host([compact]) .tools{flex:1 1 320px;justify-content:flex-end;margin:0}
 :host([compact]) .tools label{width:min(100%,560px)}
 :host([compact]) select{width:100%;max-width:100%;font-size:14px;padding:5px 7px;text-overflow:ellipsis}
@@ -155,17 +155,25 @@ header{display:block}.clock{margin-top:10px;font-size:12px}.clock br{display:non
 :host([compact]) .keys{gap:5px}
 :host([compact]) .key{font-size:11px}
 }
+ :host([compact]) #count{display:inline;color:#485870}
+:host([compact]) .map{grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr))!important}
+:host([compact]) .node:not(.gate){display:flex;flex-direction:column;align-items:start;justify-content:start;padding:11px;background:white;color:#142742;border:1px solid #ccd6e1;border-top:5px solid var(--solid);text-align:left;gap:6px}
+:host([compact]) .node:not(.gate):before{display:none}
+:host([compact]) .node>b,:host([compact]) .node>.badge,:host([compact]) .node>.cause{display:block;white-space:normal;overflow-wrap:anywhere}
+:host([compact]) .scroll{max-height:none}
+#decision:not(:empty){background:#fff5dd;border-left:4px solid #b46a0a;padding:12px;margin:12px 0;white-space:pre-line}
+#sources{white-space:pre-line;overflow-wrap:anywhere}
 </style>
 <section class="hero"><header>
-<div><small>Project Management</small><h2>作業進捗</h2></div>
+<div><small>Project Management</small><h2 id="case-title">作業進捗</h2></div>
 <div class="tools"><label><select id="project" aria-label="プロジェクト"></select></label><span class="muted" id="version">PM計画 未取得</span></div>
 <div class="clock">最終取得　<b id="clock">—</b><br>15秒ごとに更新</div></header>
 <div class="project-intro" id="project-intro" hidden><p id="summary"></p></div>
 <div class="metrics" id="metrics" hidden>
-<div class="metric"><div>完了タスク<strong id="task-count"></strong></div><progress id="task-meter" aria-label="完了タスク"></progress></div>
+<div class="metric"><div><span id="task-caption">完了タスク</span><strong id="task-count"></strong></div><progress id="task-meter" aria-label="完了タスク"></progress></div>
 <div class="metric"><div>確認点の通過数<strong id="gate-count"></strong></div><progress id="gate-meter" aria-label="確認点の通過数"></progress></div>
 </div></section>
-<p class="notice" id="warning" role="status"></p>
+<div id="decision" role="status"></div><p class="notice" id="warning" role="status"></p>
 <section id="alerts" hidden>
 <button id="lead" type="button" aria-label="優先する工程の詳細"></button>
 <button id="filter" type="button" aria-pressed="false" aria-controls="actions"></button>
@@ -184,6 +192,7 @@ header{display:block}.clock{margin-top:10px;font-size:12px}.clock br{display:non
 <details><summary>開始条件<small>　PM計画・受領</small></summary><div id="conditions"></div></details>
 <details><summary>成果物・状態の根拠</summary><div id="products"></div></details>
 <details id="proof"><summary>状態の根拠を見る</summary><pre id="identity"></pre><a id="log" target="_blank" rel="noopener">この実行のログを開く</a></details></div></article><article><details id="successors" open hidden><summary id="targetLabel">合流先・後続工程</summary><div id="next"></div></details></article></div>
+<details id="audit" hidden><summary>変更履歴・根拠資料・試行</summary><p id="sources"></p></details>
 </template>
 <script>
 (() => {
@@ -439,7 +448,11 @@ class ProgressBoard extends HTMLElement {
     this.$("alerts").hidden=this.$("actions").hidden=true;
     this.shadowRoot.querySelector(".frame").hidden=false;
     this.$("metrics").hidden = true; this.$("project-intro").hidden = true;
+    this.$("case-title").textContent="作業進捗";
     this.$("summary").textContent = "";
+    this.$("decision").replaceChildren();
+    this.$("audit").hidden=true;
+    this.$("sources").replaceChildren();
     for (const id of ["map","selection","next","count","identity","version","warning","spotlight"]) this.$(id).replaceChildren();
     for (const id of ["section-tools","detail","successors"]) this.$(id).hidden = true;
     this.$("version").textContent = "PM計画 未取得";
@@ -451,11 +464,13 @@ class ProgressBoard extends HTMLElement {
     try {
       const {projects,labels,updated_at,statuses} = await get("/api/pm-projects",{},ctl.signal);
       if (ctl.signal.aborted) return;
-      this.project ||= projects[0] || "";
+      if (!this.project && projects.length === 1) this.project = projects[0];
       const select = this.$("project");
       const choices = [...projects];
+      if(!this.project && choices.length) choices.unshift("");
       if (this.project && !choices.includes(this.project)) choices.unshift(this.project);
       const options = choices.map(path => {
+        if(!path)return ["案件を選択してください","",""];
         const label = labels?.[path];
         const status = statuses?.[path];
         const prefix = projectDatePrefix(updated_at?.[path]) +
@@ -474,17 +489,26 @@ class ProgressBoard extends HTMLElement {
       }
       select.value = this.project;
       select.title = select.selectedOptions[0]?.text || "";
-      if (!this.project) { this.clear(); this.$("warning").textContent = "閲覧範囲にPMプロジェクトがありません。"; return; }
+      if (!this.project) { this.clear(); this.$("warning").textContent = projects.length ? "案件を選択してください。" : "閲覧範囲にPMプロジェクトがありません。"; return; }
       const data = await get("/api/pm-progress",{project:this.project},ctl.signal);
       if (ctl.signal.aborted) return;
       this.$("warning").textContent = "";
+      if(ctl!==this.controller) return;
+      if(data.project_id && this.project.includes("desktop-pm-") && !this.project.endsWith("desktop-pm-"+data.project_id)) throw Error("案件不一致");
+      if(data.project_id && data.project_id===this.snapshot?.project_id && data.event_count<this.snapshot.event_count) throw Error("旧版応答");
       this.snapshot = data;
+      this.lastSuccess=new Date().toLocaleTimeString("ja-JP");
+      if(data.project_id && select.selectedOptions[0]){
+        const item=select.selectedOptions[0];
+        item.text=item.title=select.title="【"+data.desktop_status+"】 "+data.project;
+        this.dataset.snapshot=data.snapshot_id||"";
+      }
       this.render();
     } catch (error) {
       if (!ctl.signal.aborted) this.$("warning").textContent = "取得失敗　" + error.message +
-        (this.snapshot ? "　最後に取得した状態を表示しています。" : "");
+        (this.snapshot ? "　更新停止・最終取得 "+this.lastSuccess+"　最後に取得した状態を表示しています。" : "");
     } finally {
-      if (!ctl.signal.aborted && this.active) this.timer = setTimeout(() => this.refresh(),15000);
+      if (!ctl.signal.aborted && this.active) this.timer = setTimeout(() => this.refresh(),this.snapshot?.project_id ? 1800 : 15000);
     }
   }
   render() {
@@ -495,8 +519,38 @@ class ProgressBoard extends HTMLElement {
     if (this.project === "." && data.project && selected?.dataset.dotPrefix !== undefined) {
       selected.text = selected.title = select.title = selected.dataset.dotPrefix + data.project;
     }
-    this.$("summary").textContent = data.project_summary || "";
-    this.$("project-intro").hidden = !data.project_summary;
+    if(!data.plan_hash) this.clear();
+    this.$("case-title").textContent=data.project_id ? data.project : "作業進捗";
+    const summary = [data.project_summary || data.project_goal,
+      data.overview?.deliverables?.length && "成果物　"+data.overview.deliverables.join("、"),
+      data.overview?.exclusions?.length && "対象外　"+data.overview.exclusions.join("。"),
+      (data.plan_hash || data.project_goal) && data.approach && "進め方　"+data.approach.name+"　"+data.approach.reason,
+      ...(data.notes||[]).map(n=>"補足　"+n.text),
+      data.completion?.length && "完了条件　"+data.completion.join("、")].filter(Boolean).join("\n");
+    this.$("summary").textContent = summary;
+    this.$("project-intro").hidden = !summary;
+    const revising = data.approved && data.proposal;
+    this.$("task-caption").textContent = revising ? "現行版の完了タスク" : "完了タスク";
+    const changed = (data.changes || []).filter(c => c.kind !== "維持");
+    const current = data.stages.flat().filter(t=>t.pm_status==="running");
+    this.$("decision").textContent = [data.desktop_status,data.snapshot_id?"更新番号 "+data.snapshot_id.slice(0,12):"",...(data.actions||[]),
+      current.length && "現在地　"+current.map(t=>t.title+"（"+t.skill+"）").join("、"),
+      ...(data.handoff?.decisions||[]).map(d=>d.code+"　"+d.owner+"　"+d.action+"　解除条件　"+d.resume+(d.due?"　期限 "+d.due:"")),
+      !data.approved && data.proposal && "現行なし・提案"+data.stages.flat().length+"工程",
+      data.approved && data.proposal && "現行 "+data.handoff.received+" / "+data.handoff.total+"件・提案"+data.handoff.proposed.length+"工程",
+      data.approved && !data.proposal && (data.pending_requests||[]).length && "未反映　"+data.pending_requests.join("／"),
+      revising && changed.length && "改訂案で変更・再確認する工程　"+changed.map(c => c.title).join("、")+"（現行版の完了数には旧条件の成果を含みます）",...(data.questions||[]),
+      data.approved && data.proposal && "改訂案 "+data.proposal.slice(0,10)+"　"+(data.proposal_reason||""),
+      ...(data.changes||[]).filter(c=>c.kind!=="維持").map(c=>c.kind+"　"+c.title+"　"+(c.goal||""))].filter(Boolean).join("\n");
+    this.$("audit").hidden = !data.project_id;
+    this.$("sources").textContent = [data.project_id,...(data.revisions||[]),
+      ...(data.sources||[]).map(s=>[s.name,...(s.headings||[]),s.repository,s.branch,s.sha256].join("　")),
+      ...(data.attempts||[]).map(r=>[r.task,r.status,r.reason,r.dispatch_id,r.plan_hash,...(r.records||[]).map(a=>"作成"+a.attempt+" "+(a.at||"")+" "+(a.reason||a.action||""))].join("　"))].join("\n");
+    if(!data.plan_hash){
+      this.$("version").textContent="計画作成前　タスク数 未確定";
+      this.$("clock").textContent=dateText(data.fetched_at);
+      return;
+    }
     this.$("metrics").hidden = false;
     for (const [id,items] of [["task",data.stages.flat()],["gate",data.milestones]]) {
       const done = items.filter(item => item.state === "done").length;
@@ -510,8 +564,10 @@ class ProgressBoard extends HTMLElement {
     data.stages.forEach((stage,i) => columns.push(stage,gates(i)));
     this.columns = columns.filter(col => col.length);
     this.nodes = this.columns.flat();
+    if (this.selection && this.selection.plan!==data.plan_hash) this.selection=null;
     if (!this.selection && this.nodes.length) {
-      this.select(this.nodes.find(n => !n.task && n.state==="waiting") ||
+      this.select(this.nodes.find(n => n.task && n.state==="running") ||
+        this.nodes.find(n => !n.task && n.state==="waiting") ||
         this.nodes.find(n => n.state==="blocked") ||
         this.nodes.find(n => ["running","waiting","unknown"].includes(n.state)) ||
         this.nodes.find(n => n.state !== "done" && n.state !== "excluded") || this.nodes[0]);
@@ -543,7 +599,9 @@ class ProgressBoard extends HTMLElement {
         b.title=n.title+"　"+n.label;
         b.setAttribute("aria-label",[b.title,n.editor_runs?.length?"VS Code "+editorState(n.editor_runs[0]):"",n.task?reportNote(n,data.fetched_at):""].filter(Boolean).join("　"));
         b.dataset.node = keyOf(n); b.dataset.state = n.state;
-        b.append(el("b",n.title),el("span",n.label,"badge"));
+        const number = n.task ? (data.stages.findIndex(stage=>stage.includes(n))+1)+"．" : "";
+        b.append(el("b",number+n.title),el("span",n.label,"badge"));
+        if(n.reasons?.length && ["blocked","unknown"].includes(n.state)) b.append(el("small",n.reasons.join(" / "),"cause"));
         if (n.editor_runs?.length) b.append(el("small","VS Code　"+editorState(n.editor_runs[0]),"muted"));
         const note = reportNote(n,data.fetched_at);
         if (note) b.append(el("small",note,"muted"));
@@ -559,7 +617,7 @@ class ProgressBoard extends HTMLElement {
     map.replaceChildren(svg,...fragments);
     this.$("clock").textContent = dateText(data.fetched_at);
     this.$("version").textContent = (data.approved ? "承認済み計画 " : "計画案 ") + data.plan_hash.slice(0,10);
-    this.$("count").textContent = data.stages.flat().length + "タスク・" + data.milestones.length + "確認点";
+    this.$("count").textContent = data.stages.length+"工程・"+data.stages.flat().length + "タスク・" + data.milestones.length + "確認点";
     this.details();
     this.alerts();
     if (focused) Array.from(map.querySelectorAll("button")).find(b=>b.dataset.node===focused)?.focus({preventScroll:true});
@@ -651,10 +709,15 @@ class ProgressBoard extends HTMLElement {
   details() {
     const data=this.snapshot, s=this.selection;
     let n=this.nodes.find(item=>s && keyOf(item)===s.key);
-    if (n && (data.plan_hash!==s.plan || (s.dispatch && n.dispatch_id!==s.dispatch) || (s.run && n.run_id!==s.run))) n=null;
+    if (n && data.plan_hash!==s.plan) n=null;
+    if(n && (s.dispatch!==n.dispatch_id || s.run!==n.run_id)){
+      s.dispatch=n.dispatch_id; s.run=n.run_id;
+      this.$("identity").replaceChildren();
+    }
     const headingArea=this.$("selection"), next=this.$("next");
     const previousEditor=headingArea.querySelector("details");
     const keepEditor = n && headingArea.dataset.key===keyOf(n) ? previousEditor?.open : undefined;
+    headingArea.dataset.snapshot=data.snapshot_id||"";
     headingArea.dataset.key=n?keyOf(n):"";
     headingArea.replaceChildren(); next.replaceChildren();
     for (const id of ["section-tools","detail","successors"]) this.$(id).hidden=!n;
@@ -667,7 +730,11 @@ class ProgressBoard extends HTMLElement {
     for (const id of ["current-work","times","history","phases","runs"]) {
       this.$(id).parentElement.hidden = !n.task || (id==="phases" && !n.phase_history?.length);
     }
-    facts(this.$("purpose"),[["目的",n.goal || "未記録"]]);
+    const issue=data.handoff?.issues.find(row=>row.task===n.task);
+    const context=[["目的",n.goal || "未記録"]];
+    if(issue) context.push(["再開条件",issue.holds.map(h=>h.owner+"　"+h.resume).join("。")]);
+    if(n.metrics) context.push(["実績","呼出し "+n.metrics.calls+"、本文 "+n.metrics.bodies+"、差し戻し "+n.metrics.returns+"、復旧 "+n.metrics.restores+"、再審査 "+n.metrics.rereviews+"、受領 "+n.metrics.receipts]);
+    facts(this.$("purpose"),context);
     if(n.reasons?.length && ["blocked","waiting","unknown"].includes(n.state)) {
       const note=el("p",combined(n.reasons),"reason");
       note.dataset.state=n.state;
@@ -682,7 +749,7 @@ class ProgressBoard extends HTMLElement {
     facts(this.$("products"),[
       ["引き渡す予定の成果物",n.task ? combined(n.outputs) : "対象外（確認点）"],
       ["PM実行・受領",n.pm_status || n.label],["Runゲート",n.task ? n.run_phase || "未記録" : "対象外（確認点）"],
-      ["状態の理由",combined(n.reasons)]
+      ["計画時の成立条件",n.readiness||"未記録"],["必要能力",n.ability||"未記録"],["工程の方法",n.method ? n.method.name+"　"+n.method.reason : "未記録"],["状態の理由",combined(n.reasons)]
     ]);
     this.$("identity").textContent = ["計画版　"+data.plan_hash,"詳細計画　"+(n.detail_plan || "—"),"工程　"+(n.task || n.id),"配信　"+(n.dispatch_id || "未配信"),"Run　"+(n.run_id || "未確認")].join("\n");
     const log=this.$("log"); log.hidden=!(n.log_available && n.run_id); log.removeAttribute("href");
