@@ -39,12 +39,25 @@ if not PUBLISHED_LEGACY:
             if invalid=="timeout":
                 raise TimeoutError()
             return suggestion("REFRESH") if invalid=="bad_postcondition" else invalid
+        def refresh():
+            calls.append("refresh")
+            return "refreshed"
+
+        def verify(result):
+            calls.append(("verify", result))
+            return False
+
+        expected = ["AI"]
+        if invalid == "bad_postcondition":
+            expected.extend(["refresh", ("verify", "refreshed")])
         for _ in range(2):
             result=inc.recover(tmp_path,incident(),analyze=analyze,inspect=inspect,
-                               procedures={"REFRESH":lambda:calls.append("refresh")},verify=lambda _:False)
-            assert result["code"]=="H06"
-        assert calls.count("AI")==1 and calls.count("refresh")<=1
-        assert len(inc.outstanding(tmp_path))==1
+                               procedures={"REFRESH":refresh},verify=verify)
+            assert calls == expected
+            assert (result["status"], result["code"]) == ("hold", "H06")
+            ticket, = inc.outstanding(tmp_path)
+            assert (ticket["code"], ticket["target"]) == ("H06", "task")
+            assert len(ticket["events"]) == 1
 
 
     def test_recovery_limits_and_severe(tmp_path):
