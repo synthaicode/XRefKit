@@ -45,6 +45,15 @@ class McpProfileIntegrationTests(unittest.TestCase):
         reader_tools, reader_profile = anyio.run(tool_names, "reader")
         admin_tools, admin_profile = anyio.run(tool_names, "admin")
 
+        for name in ("resolve_knowledge_identity", "check_knowledge_validity"):
+            self.assertIn(name, reader_tools)
+            self.assertIn(name, admin_tools)
+        for name in ("stage_knowledge", "stage_knowledge_revision", "get_knowledge_operation"):
+            self.assertNotIn(name, reader_tools)
+            self.assertIn(name, admin_tools)
+        for name in ("record_discovery", "get_discovery"):
+            self.assertNotIn(name, reader_tools)
+            self.assertNotIn(name, admin_tools)
         self.assertNotIn("prepare_skill_edit", reader_tools)
         self.assertNotIn("create_local_knowledge", reader_tools)
         self.assertNotIn("create_contribution_upload_session", reader_tools)

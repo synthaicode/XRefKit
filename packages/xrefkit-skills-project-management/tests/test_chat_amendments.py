@@ -79,7 +79,8 @@ if not PUBLISHED_LEGACY:
         assert len(schedule.read_history(h.root)["entries"])==3
 
 
-    def test_mid_run_insert_remove_with_skill_logs(tmp_path,monkeypatch):
+    @pytest.mark.parametrize("invalidate", [False, True], ids=["ordinary", "H05"])
+    def test_mid_run_insert_remove_with_skill_logs(tmp_path,monkeypatch,invalidate):
         """Only Responses text and human decisions are simulated. Use real PM task and Skill logs."""
         from datetime import date
         from xrefkit_skills_project_management import task_runner, desktop_documents
@@ -109,7 +110,37 @@ if not PUBLISHED_LEGACY:
         approve(proposal,None)
         calls=[]
         snapshots=[]
+        claims = []
+
         def execute(job):
+            if invalidate:
+                from xrefkit_skills_project_management.runtime_bridge import PMBridge
+
+                class History:
+                    invalid = True
+                    answer = None
+
+                    def get_status(self, key):
+                        if key[1] == job["dispatch_id"]:
+                            return dict(status="succeeded", result=self.answer)
+                        reasons = ["invalidated"] if self.invalid and key[1] == claims[0]["dispatch_id"] else []
+                        return dict(status="succeeded", reasons=reasons)
+
+                    def check_acceptance(self, key):
+                        return dict(status="eligible")
+
+                    def submit(self, request):
+                        pytest.fail("no new dispatch while an input is invalidated")
+
+                control = History()
+                bridge = PMBridge(control, host.root)
+                if claims:
+                    with pytest.raises(OSError, match="not current"):
+                        bridge.runner(claims[-1])
+                    with pytest.raises(OSError, match="revalidation"):
+                        bridge.runner(job)
+                    control.invalid = False
+                claims.append(deepcopy(job))
             calls.append(job["work"]["skill"])
             if len(calls)<=2:
                 extra="③引継事項の整理、④" if len(calls)==1 else "③"
@@ -127,7 +158,11 @@ if not PUBLISHED_LEGACY:
                 assert (inquiry["handoff"]["received"],inquiry["handoff"]["total"])==(len(calls)-1,2+len(calls))
                 assert len(inquiry["handoff"]["proposed"])==5-len(calls)
                 snapshots.append((change,board))
-            return task_runner.run(host.root,"responses",job)
+            result = task_runner.run(host.root, "responses", job)
+            if invalidate:
+                control.answer = result
+                return bridge.runner(job)
+            return result
         for n in (1,2,3):
             rev=proposal["plan_hash"]
             driver=desktop_documents.Assignment(host.project,rev,lambda *a:True,execute)

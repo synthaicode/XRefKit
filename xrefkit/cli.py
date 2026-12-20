@@ -14,6 +14,7 @@ def _print_help() -> None:
     print(
         "usage: xrefkit <command> ...\n\n"
         "commands:\n"
+        "  help       show settings for API access, MCP and runtime controls\n"
         "  init       initialize or validate an XRefKit instance\n"
         "  xref       manage XIDs and references\n"
         "  wbs        validate and summarize a Markdown WBS\n"
@@ -38,7 +39,11 @@ def _print_help() -> None:
         "  mcp        start the MCP server or initialize a client Prompt Flow\n"
         "  skills     synchronize released Skill and Knowledge bundles\n"
         "  package    inspect installed Skill packages\n"
-        "  show       show effective Skill bundles"
+        "  show       show effective Skill bundles\n\n"
+        "settings (offline):\n"
+        "  xrefkit help api     OpenAI PM: OPENAI_API_KEY and XREFKIT_PM_RUNNER=responses\n"
+        "  xrefkit help azure   Azure agent: AZURE_OPENAI_API_KEY and agent profile\n"
+        "  xrefkit help --json  list topics and commands for machine-readable settings help"
     )
 
 
@@ -49,6 +54,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     command = args[0]
+    if command == "help":
+        from .settings_help import main as settings_help_main
+
+        return settings_help_main(args[1:])
     if command == "evaluation":
         from .evaluation_cli import main as evaluation_main
 

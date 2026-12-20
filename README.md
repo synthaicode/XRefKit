@@ -142,6 +142,15 @@ xrefkit init
 xrefkit --help
 ```
 
+Run `xrefkit help` for the settings index or `xrefkit help api` for OpenAI
+credentials and PM runner selection. Azure Agent Runtime has a separate
+`xrefkit help azure` topic. Help runs offline and does not inspect secrets.
+
+AI clients can read `xrefkit help --json`, select a topic by ID and request
+`xrefkit help <id> --json`. Check the prerequisites, verification and rollback
+fields before suggesting a change. Examples describe configuration, not the
+current machine state or permission to start an API call.
+
 Initialization creates the local XRefKit configuration and missing AI startup
 files while preserving existing startup files. See the
 [installation and Skill Package guide](docs/guides/089_xrefkit_package_first_registration.md#xid-4F8C2A7D1E90)

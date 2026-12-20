@@ -351,3 +351,284 @@ def test_cli_reserves_evidence_before_application_and_reports_partial_save_failu
     assert main(argv) == 3
     assert (root / "knowledge/item.md").exists()
     assert "application completed but reflection evidence save failed" in capsys.readouterr().out
+
+
+def _overlay_credentials(root, xid, packet):
+    host = HmacHumanApprovalVerifier(HOST_KEY)
+    receipt = dispatch(root, packet, lambda frozen: host_receipt(root, frozen), host)
+    assertion = issue_hmac_approval_assertion(HUMAN_KEY, {
+        "action": "activate_governed_overlay", "endpoint": packet["payload"]["endpoint"],
+        "identity": xid, "packet_hash": packet["packet_hash"],
+        "result_hash": digest(receipt["event"]["result"]),
+    })
+    return dict(receipt=receipt, host_verifier=host,
+                approval_verifier=HmacHumanApprovalVerifier(HUMAN_KEY), approval_assertion=assertion)
+
+
+def test_H03_revision_keeps_active_until_separate_approval(case):
+    from test_skill_edits import _repo
+    from xrefkit.mcp.catalog import XRefCatalog
+    from xrefkit.mcp.knowledge_edits import load_registry, stage_local_knowledge
+
+    root, _, request = case
+    _repo(root)
+    catalog = XRefCatalog.build(root)
+    xid = "AA1234567890"
+    metadata = dict(manifest={"a": "1"}, conditions={"rules_rev": "r"}, links=[], evidence={"a": "ref1"})
+    original = f"<!-- xid: {xid} -->\n# Original\n"
+    revised = original.replace("Original", "Revised")
+
+    def stage(content, expected, **changes):
+        return stage_local_knowledge(root, xid=xid, content=content, expected_revision=expected,
+                                     metadata=metadata | changes)
+
+    def authorize():
+        packet = catalog.prepare_update_gate("knowledge", xid, log="work/run.md",
+            binding_request=request, specialist_evidence=["work/specialist.md"])["packet"]
+        return dict(packet=packet, **_overlay_credentials(root, xid, packet))
+
+    first = stage(original, None)
+    assert xid not in {row["xid"] for row in catalog.list_knowledge_catalog()}
+    old = authorize()
+    catalog.activate_local_knowledge(xid, **old)
+    assert catalog.expand_knowledge(xid)["content"] == original
+    with pytest.raises(ValueError):
+        stage(revised, "stale")
+    second = stage(revised, first["revision"])
+    assert second["revision"] != first["revision"]
+    assert stage(revised, first["revision"])["revision"] == second["revision"]
+    with pytest.raises(ValueError):
+        stage(revised, first["revision"], evidence={"a": "other"})
+    assert catalog.expand_knowledge(xid)["content"] == original
+    new = authorize()
+    with pytest.raises(ValueError):
+        catalog.activate_local_knowledge(xid, **(new | {"approval_assertion": old["approval_assertion"]}))
+    assert catalog.expand_knowledge(xid)["content"] == original
+    catalog.activate_local_knowledge(xid, **new)
+    assert (root / first["path"]).read_bytes() == original.encode()
+    assert XRefCatalog.build(root).expand_knowledge(xid)["content"] == revised
+    active = load_registry(root)[xid]
+    assert active["revision"] == second["revision"] and "pending_revision" not in active
+    assert active["metadata"] == metadata
+    with pytest.raises(ValueError):
+        stage(original, first["revision"])
+
+
+def test_H03_standard_ports_activation_and_reuse(case):
+    from test_skill_edits import _repo
+    from xrefkit.mcp.catalog import XRefCatalog
+    from xrefkit.mcp.knowledge_runtime import KnowledgeReader, KnowledgeUpdater
+    from xrefkit.runtime_control.ledger import digest as request_digest
+
+    root, _, request = case
+    _repo(root)
+    catalog = XRefCatalog.build(root)
+    trusted = dict(input_rev="i", rules_rev="r", manifest={"a": "1"})
+    reader = KnowledgeReader(catalog, inputs=lambda query: trusted)
+    admin = KnowledgeUpdater(catalog, authorize=lambda proposal: True,
+        gate_request=lambda proposal: dict(log="work/run.md", binding_request=request,
+                                           specialist_evidence=["work/specialist.md"]),
+        approval=lambda packet: _overlay_credentials(root, xid, packet))
+    candidate = dict(key="K", content="# Text", scope=["a"], manifest={"a": "1"},
+                     conditions={"rules_rev": "r"}, links=[], evidence={"a": "ref1"})
+    proposal = dict(operation_id="s", request_hash=request_digest(candidate),
+                    candidate=candidate, expected_revision=None)
+    assert reader.resolve_knowledge_identity({"key": "K"})["status"] == "absent"
+    staged = admin.stage_knowledge(proposal)
+    xid, revision = staged["xid"], staged["revision"]
+    assert xid not in {row["xid"] for row in catalog.list_knowledge_catalog()}
+    gate_request = dict(proposal, xid=xid, revision=revision, operation_id="g")
+    gate = admin.prepare_update_gate(gate_request)
+    activate = dict(gate_request, gate_id=gate["gate_id"], operation_id="a")
+    result = admin.activate_local_knowledge(activate)
+    assert result["status"] == "applied"
+    assert admin.get_knowledge_operation("a")["revision"] == revision
+    assert reader.resolve_knowledge_identity({"key": "K"})["xid"] == xid
+    current = reader.readback(xid)
+    assert current["revision"] == revision and current["xid"] == xid
+    for field in ("manifest", "links", "conditions"):
+        assert current[field] == candidate[field]
+    query = dict(xid=xid, scope=["a"], rules_rev="r", input_rev="i", evaluated_at=1)
+    fresh = KnowledgeReader(XRefCatalog.build(root), inputs=lambda q: trusted)
+    verdict = fresh.check_knowledge_validity(query)
+    assert verdict["verdict"] == "reusable" and verdict["reuse"] == ["a"]
+    assert verdict["pins"][0]["revision"] == revision
+
+
+def test_H04_real_reader_omission(case):
+    from test_runtime_control import F, KEY, Lab, call, denied, knowledge, result
+    from test_skill_edits import _repo
+    from xrefkit.mcp.catalog import XRefCatalog
+    from xrefkit.mcp.knowledge_runtime import KnowledgeReader, KnowledgeUpdater
+    from xrefkit.runtime_control.ledger import digest as request_digest
+
+    root, _, request = case
+    _repo(root)
+    admin = KnowledgeUpdater(XRefCatalog.build(root), authorize=lambda proposal: True,
+        gate_request=lambda proposal: dict(log="work/run.md", binding_request=request,
+                                           specialist_evidence=["work/specialist.md"]),
+        approval=lambda packet: _overlay_credentials(root, xid, packet))
+    def analyze(inputs, units):
+        # E models the service-to-queue edge. Its result depends on both endpoints.
+        dependencies = {"A": ("A",), "B": ("B",), "E": ("A", "B", "E")}
+        return {unit: request_digest([inputs[key] for key in dependencies[unit]]) for unit in units}
+
+    manifest = dict(A="orders", B="queue1", E="subscribes")
+    changed = dict(manifest, B="queue2")
+    candidate = dict(key="graph", content="# Graph", scope=F, manifest=manifest,
+                     conditions={"rules_rev": "r1"}, links=[], evidence=analyze(manifest, F))
+    proposal = dict(operation_id="s", request_hash=request_digest(candidate),
+                    candidate=candidate, expected_revision=None)
+    staged = admin.stage_knowledge(proposal)
+    xid, revision = staged["xid"], staged["revision"]
+    packet = dict(proposal, xid=xid, revision=revision, operation_id="g")
+    gate = admin.prepare_update_gate(packet)
+    assert admin.activate_local_knowledge(dict(packet, gate_id=gate["gate_id"], operation_id="a"))["status"] == "applied"
+    outputs = {}
+    for mode, inputs, scope, cost in (("all", changed, F, 9), ("same", manifest, [], 0),
+                                      ("delta", changed, ["B", "E"], 5)):
+        folder = root / mode
+        folder.mkdir()
+        h = Lab(folder, omission=[] if mode == "all" else ["Graph"])
+        try:
+            trusted = dict(input_rev="i1", rules_rev="r1", verified_evidence=[], boundary={"B": ["E"]},
+                           manifest=inputs)
+            h.c.ports["reader"] = KnowledgeReader(XRefCatalog.build(root), inputs=lambda query: trusted)
+            h.submit(knowledge=knowledge(keys=["graph"], manifest=manifest))
+            permit = h.c.reserve(KEY, call(stage="analysis", quote={"tokens": 9}))
+            assert permit["status"] == "allowed"
+            if scope:
+                h.c.start("c1", permit["generation"])
+            else:
+                denied(h.c.start("c1", permit["generation"]))
+                assert not h.events("reserved")
+            assert [entry["scope"] for entry in h.provider.starts] == ([scope] if scope else [])
+            assert h.totals(1, "tokens")["reserved"] == cost
+            if scope:
+                h.c.record_result("c1", permit["generation"], result(
+                    usage={"tokens": cost}, artifacts=analyze(inputs, h.provider.starts[0]["scope"])))
+            outputs[mode] = h.work()["artifacts"]
+            assert h.work()["omitted"] == sorted(set(F) - set(scope))
+        finally:
+            h.c.close()
+    assert outputs["same"] == analyze(manifest, F)
+    assert outputs["all"] == outputs["delta"] == analyze(changed, F)
+    assert {k for k in F if outputs["delta"][k] != outputs["same"][k]} == {"B", "E"}
+
+
+def test_H02_H03_control_to_local_publication(case, tmp_path_factory):
+    from shutil import copytree
+    from contextlib import closing
+    from test_runtime_control import Lab, prepare as collect
+    from test_skill_edits import _repo
+    from xrefkit.knowledge_ports import DiscoveryStore
+    from xrefkit.mcp.catalog import XRefCatalog
+    from xrefkit.mcp.knowledge_runtime import KnowledgeReader, KnowledgeUpdater
+    from xrefkit.runtime_control.ledger import digest as request_digest
+
+    root, _, request = case
+    _repo(root)
+    catalog = XRefCatalog.build(root)
+    reader = KnowledgeReader(catalog, inputs=lambda q: None)
+    store = DiscoveryStore(root / "work/discovery.db", evidence=lambda ref: ref.encode())
+    admin = KnowledgeUpdater(catalog, authorize=lambda proposal: True,
+        gate_request=lambda proposal: dict(log="work/run.md", binding_request=request,
+                                           specialist_evidence=["work/specialist.md"]),
+        approval=lambda packet: _overlay_credentials(root, xid, packet))
+    h = Lab(root / "work", updates=True)
+    with closing(h.c), closing(h.connect("updater")) as updater:
+        h.c.ports.update(core=store, reader=reader)
+        updater.ports.update(reader=reader, updater=admin)
+        collect(h, type="Note")
+        receipt = store.get_discovery("S", "O1")
+        assert receipt["status"] == "stored"
+        candidate = dict(key="graph", content="# New note", scope=["A"], manifest={"A": "1"},
+                         conditions={"rules_rev": "r1"}, links=[], evidence={"A": receipt["receipt_id"]})
+        proposal = dict(operation_id="stage", request_hash=request_digest(candidate),
+                        candidate=candidate, expected_revision=None, receipt_id=receipt["receipt_id"])
+        assert h.event("candidate", proposal)["status"] == "queued"
+        updater.tick("updater")
+        with h.c.transaction() as state:
+            review = state.bucket("review")["stage"]
+            assert review["status"] == "prepared", review
+            xid = review["xid"]
+            binding = dict(gate_id=review["gate_id"], revision=review["revision"],
+                           request_hash=proposal["request_hash"])
+        assert xid not in {row["xid"] for row in catalog.list_knowledge_catalog()}
+        h.actor = "host"
+        assert h.event("host_verification", dict(binding, verified=True))["status"] == "recorded"
+        h.actor = "owner"
+        decision = dict(proposal | binding, operation_id="apply", approved=True,
+                        host_verified=True, review_id="test-review")
+        assert h.event("review", decision)["status"] == "approved"
+        h.actor = "controller"
+        updater.tick("updater")
+        assert admin.get_knowledge_operation("apply")["status"] == "applied"
+        assert reader.readback(xid)["revision"] == binding["revision"]
+        assert h.work()["review"]["status"] == "published"
+
+    # Cold snapshot after closing both Control connections. Reopen only a restored copy.
+    area = tmp_path_factory.mktemp("cold")
+    snapshot = copytree(root, area / "backup")
+    restored = copytree(snapshot, area / "restored")
+    resumed = Lab(restored / "work", updates=False, omission=[])
+    with closing(resumed.c):
+        catalog2 = XRefCatalog.build(restored)
+        reader2 = KnowledgeReader(catalog2)
+        admin2 = KnowledgeUpdater(catalog2, authorize=lambda p: False,
+                                  gate_request=pytest.fail, approval=pytest.fail)
+        store2 = DiscoveryStore(restored / "work/discovery.db", evidence=pytest.fail)
+        resumed.c.ports.update(core=store2, reader=reader2)
+        assert store2.get_discovery("S", "O1") == receipt
+        assert admin2.get_knowledge_operation("apply") == admin.get_knowledge_operation("apply")
+        assert reader2.readback(xid) == reader.readback(xid)
+        assert reader2.readback(xid)["evidence"]["A"] == receipt["receipt_id"]
+        with resumed.c.transaction() as state:
+            recovered = state.bucket("review")["stage"]
+            assert recovered["status"] == "published" and recovered["xid"] == xid
+            assert recovered["origins"] == [receipt["receipt_id"]]
+            assert all(recovered[k] == binding[k] for k in ("revision", "gate_id"))
+
+
+def test_H03_concurrent_identity_and_pending_conflict(case):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from test_skill_edits import _repo
+    from xrefkit.mcp.catalog import XRefCatalog
+    from xrefkit.mcp.knowledge_edits import load_registry
+    from xrefkit.mcp.knowledge_runtime import KnowledgeUpdater
+    from xrefkit.runtime_control.ledger import digest as request_digest
+
+    root, _, _ = case
+    _repo(root)
+    admins = [KnowledgeUpdater(XRefCatalog.build(root), authorize=lambda p: True,
+                               gate_request=pytest.fail, approval=pytest.fail) for _ in range(2)]
+    candidate = dict(key="orders", content="# Orders", scope=["a"], manifest={"a": "1"},
+                     conditions={"rules_rev": "r"}, links=[], evidence={"a": "ref1"})
+
+    def proposal(operation, **changes):
+        value = candidate | changes
+        return dict(operation_id=operation, request_hash=request_digest(value),
+                    candidate=value, expected_revision=None)
+
+    ready = Barrier(2)
+
+    def stage(index):
+        ready.wait(timeout=10)
+        return admins[index].stage_knowledge(proposal(str(index)))
+
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(stage, (0, 1))
+    assert first["status"] == second["status"] == "staged"
+    assert first["xid"] == second["xid"] and first["revision"] == second["revision"]
+    pending = load_registry(root)
+    assert set(pending) == {first["xid"]} and not pending[first["xid"]]["active"]
+    with pytest.raises(ValueError):
+        admins[0].stage_knowledge(proposal("conflict", content="# Other"))
+    with pytest.raises(ValueError):
+        admins[1].stage_knowledge(dict(proposal("foreign", key="other"), xid=first["xid"]))
+    with pytest.raises(ValueError):
+        admins[0].stage_knowledge(dict(proposal("forced"), xid="ABC012345678"))
+    with pytest.raises(ValueError):
+        admins[1].stage_knowledge(dict(proposal("invalid"), request_hash="wrong"))
+    assert load_registry(root) == pending

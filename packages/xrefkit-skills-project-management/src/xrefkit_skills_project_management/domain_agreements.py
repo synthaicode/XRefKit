@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from datetime import datetime, timezone
 
+from xrefkit.knowledge_ports import knowledge_xid
 from xrefkit.mcp import knowledge_edits
 from xrefkit.mcp.audit import _process_lock
 from xrefkit.skillrun import _atomic_write_text
@@ -193,7 +194,7 @@ def extract_agreements(root, domain, request, analyzer):
             if basis == "conflicting":
                 _require(len({(p["source"], p["quote"]) for p in evidence}) >= 2,
                          "conflicting agreement requires both passages")
-            xid = _hash(_bytes([namespace, row["key"]]))[:12].upper()
+            xid = knowledge_xid(namespace, row["key"])
             _require(xid not in prepared, "duplicate logical agreement key")
             body = _body(xid, {**row, "domain": domain, "basis": basis, "evidence": evidence})
             prepared[xid] = ({"xid": xid, "content_hash": _hash(body.encode())}, body)
