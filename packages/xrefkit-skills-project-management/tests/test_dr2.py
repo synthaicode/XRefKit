@@ -11,6 +11,7 @@ if not PUBLISHED_LEGACY:
     import sqlite3
     import pytest
     from .test_desktop_documents import Host, uid, project_snapshot
+    from xrefkit_skills_project_management.desktop_continuity import advance_document
     from xrefkit_skills_project_management import (
         chat_intake as chat,
         delivery as d,
@@ -123,6 +124,100 @@ if not PUBLISHED_LEGACY:
         return dispatch
 
 
+    def test_advance_access_denied(approved_host):
+        host, revision, _ = approved_host
+        access_checks, grants, workers = [], [], []
+
+        def deny(*args):
+            access_checks.append(args)
+            return False
+
+        def authorize(*args):
+            grants.append(args)
+            return True
+
+        with d.permission_order(host.root):
+            pass
+        before = _sequence(host.root)
+        with pytest.raises(ValueError, match="project access denied"):
+            advance_document(
+                host.repo, session=host.session, project=host.project, revision=revision,
+                day="2026-12-21", access=deny, authorize=authorize, execute=workers.append,
+            )
+        assert access_checks == [(host.session, host.project, "advance")]
+        assert grants == workers == []
+        assert _sequence(host.root) == before
+        assert not process.current(host.root)["executions"]
+        assert not any(e["operation"] == "dispatch" for e in process._events(host.root))
+
+
+    @pytest.mark.parametrize("intent", ["approve", "reject"])
+    def test_authenticate_revision_with_reused_results(approved_host, monkeypatch, intent):
+        host, revision, _ = approved_host
+        monkeypatch.setattr(process_blocks, "verify_run", lambda *args: None)
+        workers = []
+
+        def worker(job):
+            key = job["task"]
+            workers.append((key, job["dispatch_id"]))
+            if key == "k2":
+                host.change = "第3工程の比較結果に差分も載せて"
+                host.turn("change")
+            path = host.root / key
+            path.write_bytes(key.encode())
+            product = dict(path=key, sha256=schedule._hash(path.read_bytes()))
+            return dict(dispatch_id=job["dispatch_id"], status="done", evidence_refs=[key],
+                        products={key: product}, skill_run=product, finished_on=job["as_of"])
+
+        outcome = advance_document(
+            host.repo, session=host.session, project=host.project, revision=revision,
+            day="2026-12-21", access=lambda *args: True, authorize=lambda *args: True,
+            execute=worker,
+        )
+        assert outcome["stop"] == "awaiting_plan_approval"
+        assert [key for key, _ in workers] == ["k1", "k2"]
+        proposal = host.turn("replan")
+        reuse = proposal["reuse_dispatches"]
+        assert sorted(reuse) == sorted(dispatch for _, dispatch in workers)
+        decision = dict(
+            plan_hash=proposal["plan_hash"], previous=revision, reuse_dispatches=deepcopy(reuse),
+            reason="review revision", decisions=[dict(id="owner", record_ref="test/decision")],
+        )
+        expected = (host.project, intent, deepcopy(decision))
+        checks = []
+
+        def authenticate(*args):
+            checks.append(deepcopy(args))
+            return args == expected
+
+        events = process._events(host.root)
+        pending = docs.read(host.root)
+        assert pending["proposal"] == decision["plan_hash"]
+        forged = deepcopy(decision)
+        forged["decisions"][0]["record_ref"] = "test/forged"
+        denied = uid()
+        with pytest.raises(ValueError, match="unauthorized decision"):
+            host.turn(intent, run=denied, decision=deepcopy(forged), authenticate=authenticate)
+        assert checks == [(host.project, intent, forged)]
+        assert process._events(host.root) == events
+        assert process.current(host.root)["plan_hash"] == revision
+        assert docs.read(host.root) == pending
+
+        fresh = uid()
+        result = host.turn(intent, run=fresh, decision=decision, authenticate=authenticate)
+        assert checks == [(host.project, intent, forged), expected]
+        assert result["receipt"] == fresh
+        assert result["stop"] == ("approved" if intent == "approve" else "rejected")
+        assert docs.read(host.root)["proposal"] is None
+        current = process.current(host.root)
+        assert current["plan_hash"] == (proposal["plan_hash"] if intent == "approve" else revision)
+        assert set(current["executions"]) == set(reuse)
+        assert all(row["status"] == "done" for row in current["executions"].values())
+        assert [e for e in process._events(host.root) if e["operation"] == "dispatch"] == [
+            e for e in events if e["operation"] == "dispatch"
+        ]
+
+
     def test_grant_revoked_at_worker_start(approved_host):
         host, revision, scope = approved_host
         checks, workers = [], []
@@ -131,8 +226,11 @@ if not PUBLISHED_LEGACY:
             checks.append(args)
             return args == (*scope, None)
 
-        runner = docs.Assignment(host.project, revision, authorize, workers.append)
-        outcome = process.advance(host.root, "2026-12-21", runner)
+        outcome = advance_document(
+            host.repo, session=host.session, project=host.project, revision=revision,
+            day="2026-12-21", access=lambda *args: args == (host.session, host.project, "advance"),
+            authorize=authorize, execute=workers.append,
+        )
         dispatch = _dispatch_id(host, revision)
         assert checks == [(*scope, None), (*scope, dispatch)]
         assert workers == []
