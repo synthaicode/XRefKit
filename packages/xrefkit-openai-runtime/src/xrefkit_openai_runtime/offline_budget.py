@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Set
 from dataclasses import astuple, dataclass, replace
 from threading import Lock
 from typing import Literal
@@ -180,6 +180,86 @@ def _contradicts_known_usage(previous: UsageObservation, current: UsageObservati
                for known, reported in zip(astuple(previous), astuple(current)))
 
 
+def _check_action(authority: Authority, action: Action) -> Decision | None:
+    if authority.cancelled or authority.now_tick >= action.deadline_tick:
+        return Decision("stop", "cancelled" if authority.cancelled else "deadline_elapsed")
+    if (
+        action.command not in authority.registry
+        or action.command not in authority.available_commands
+        or action.command not in authority.policy_commands
+        or action.command not in authority.user_commands
+        or action.effect_class != "read_only"
+    ):
+        return Decision("deny", "action_not_allowed")
+    grants = tuple(grant for grant in authority.grants
+                   if grant.action.authorization_ref == action.authorization_ref)
+    if not grants or all(grant.status == "denied" for grant in grants):
+        return Decision("deny", "grant_missing_or_denied")
+    if len(grants) != 1:
+        return Decision("hold", "grant_ambiguous")
+    grant = grants[0]
+    if (
+        grant.action != action
+        or grant.status != "allowed"
+        or authority.now_tick >= grant.expires_tick
+        or authority.binding_revision != action.binding_revision
+        or authority.policy_revision != action.policy_revision
+    ):
+        return Decision("hold", "grant_or_binding_no_longer_current")
+    if authority.confirmed_destination != action.destination:
+        return Decision("hold", "destination_unconfirmed")
+    return None
+
+
+def _totals(authority: Authority, entries: tuple[Reservation, ...], cap: int | None) -> ScopeTotals:
+    reserved = sum(entry.original_units for entry in entries if entry.state == "reserved")
+    debit = sum(entry.synthetic_debit for entry in entries if entry.synthetic_debit is not None)
+    known = (authority.ledger_available and authority.headroom_proved
+             and _quantity(cap) and not any(entry.exposure_uncertain for entry in entries))
+    return ScopeTotals(cap, reserved, debit, cap - reserved - debit if known else None)
+
+
+def _scopes(authority: Authority, action: Action, entries: tuple[Reservation, ...]) -> tuple[ScopeTotals, ScopeTotals]:
+    work_entries = tuple(entry for entry in entries if entry.action.work == action.work)
+    return (_totals(authority, work_entries, authority.work_cap),
+            _totals(authority, entries, authority.parent_cap))
+
+
+def evaluate_reservation(
+    action: Action, authority: Authority, entries: Mapping[str, Reservation],
+    attempts: Set[tuple[str, str, str]], adapter_owners: Mapping[AdapterScope, str],
+) -> Decision | Reservation:
+    """Return an obstruction or a proposed reservation without changing the supplied state."""
+    obstruction = _check_action(authority, action)
+    if obstruction:
+        return obstruction
+    if action.reservation_id in entries or action.attempt in attempts:
+        return Decision("deny", "reservation_or_attempt_reused")
+    rate = authority.rate
+    if (rate is None or rate.revision != action.rate_revision or rate.model != action.model
+            or not all(_quantity(value) for value in (
+                rate.input_units, rate.output_units, action.input_bound, action.output_bound))):
+        return Decision("hold", "rate_or_bounds_unproved")
+    units = action.input_bound * rate.input_units + action.output_bound * rate.output_units
+    work, parent = _scopes(authority, action, tuple(entries.values()))
+    if work.headroom is None or parent.headroom is None:
+        return Decision("hold", "headroom_unproved")
+    if units > min(work.headroom, parent.headroom):
+        return Decision("stop", "cap_exhausted")
+    links = tuple(link for link in authority.adapter_links if link.action == action)
+    if len(links) > 1 or any(not link.fallback_id or not all((
+        link.scope.run_id, link.scope.work_item_id, link.scope.binding_sha256,
+        link.scope.attempt_id, link.scope.reservation_ref,
+    )) for link in links):
+        return Decision("hold", "adapter_link_unproved")
+    link = links[0] if links else None
+    if link and link.scope in adapter_owners:
+        return Decision("hold", "adapter_admission_owned_by_other_reservation")
+    return Reservation(
+        action, rate, units, authority.now_tick, link,
+    )
+
+
 class OfflineBudget:
     """One shared lock covers host updates, reservation, and the fake effect itself."""
 
@@ -196,51 +276,8 @@ class OfflineBudget:
         with self._lock:
             self._authority = authority
 
-    def _check_action(self, action: Action) -> Decision | None:
-        authority = self._authority
-        if authority.cancelled or authority.now_tick >= action.deadline_tick:
-            return Decision("stop", "cancelled" if authority.cancelled else "deadline_elapsed")
-        if (
-            action.command not in authority.registry
-            or action.command not in authority.available_commands
-            or action.command not in authority.policy_commands
-            or action.command not in authority.user_commands
-            or action.effect_class != "read_only"
-        ):
-            return Decision("deny", "action_not_allowed")
-        grants = tuple(grant for grant in authority.grants
-                       if grant.action.authorization_ref == action.authorization_ref)
-        if not grants or all(grant.status == "denied" for grant in grants):
-            return Decision("deny", "grant_missing_or_denied")
-        if len(grants) != 1:
-            return Decision("hold", "grant_ambiguous")
-        grant = grants[0]
-        if (
-            grant.action != action
-            or grant.status != "allowed"
-            or authority.now_tick >= grant.expires_tick
-            or authority.binding_revision != action.binding_revision
-            or authority.policy_revision != action.policy_revision
-        ):
-            return Decision("hold", "grant_or_binding_no_longer_current")
-        if authority.confirmed_destination != action.destination:
-            return Decision("hold", "destination_unconfirmed")
-        return None
-
-    def _totals(self, entries: tuple[Reservation, ...], cap: int | None) -> ScopeTotals:
-        reserved = sum(entry.original_units for entry in entries if entry.state == "reserved")
-        debit = sum(entry.synthetic_debit for entry in entries if entry.synthetic_debit is not None)
-        known = (self._authority.ledger_available and self._authority.headroom_proved
-                 and _quantity(cap) and not any(entry.exposure_uncertain for entry in entries))
-        return ScopeTotals(cap, reserved, debit, cap - reserved - debit if known else None)
-
-    def _scopes(self, action: Action, entries: tuple[Reservation, ...]) -> tuple[ScopeTotals, ScopeTotals]:
-        work_entries = tuple(entry for entry in entries if entry.action.work == action.work)
-        return (self._totals(work_entries, self._authority.work_cap),
-                self._totals(entries, self._authority.parent_cap))
-
     def _snapshot(self, action: Action, entries: tuple[Reservation, ...]) -> LedgerSnapshot:
-        work, parent = self._scopes(action, entries)
+        work, parent = _scopes(self._authority, action, entries)
         return LedgerSnapshot(work, parent, entries, len(self._attempts), self._fake_effects)
 
     def snapshot(self, action: Action) -> LedgerSnapshot:
@@ -260,42 +297,21 @@ class OfflineBudget:
 
     def reserve(self, action: Action) -> Decision:
         with self._lock:
-            obstruction = self._check_action(action)
-            if obstruction:
-                return obstruction
-            if action.reservation_id in self._entries or action.attempt in self._attempts:
-                return Decision("deny", "reservation_or_attempt_reused")
-            rate = self._authority.rate
-            if (rate is None or rate.revision != action.rate_revision or rate.model != action.model
-                    or not all(_quantity(value) for value in (
-                        rate.input_units, rate.output_units, action.input_bound, action.output_bound))):
-                return Decision("hold", "rate_or_bounds_unproved")
-            units = action.input_bound * rate.input_units + action.output_bound * rate.output_units
-            work, parent = self._scopes(action, tuple(self._entries.values()))
-            if work.headroom is None or parent.headroom is None:
-                return Decision("hold", "headroom_unproved")
-            if units > min(work.headroom, parent.headroom):
-                return Decision("stop", "cap_exhausted")
-            links = tuple(link for link in self._authority.adapter_links if link.action == action)
-            if len(links) > 1 or any(not link.fallback_id or not all((
-                link.scope.run_id, link.scope.work_item_id, link.scope.binding_sha256,
-                link.scope.attempt_id, link.scope.reservation_ref,
-            )) for link in links):
-                return Decision("hold", "adapter_link_unproved")
-            link = links[0] if links else None
-            if link and link.scope in self._adapter_owners:
-                return Decision("hold", "adapter_admission_owned_by_other_reservation")
-            self._entries[action.reservation_id] = Reservation(
-                action, rate, units, self._authority.now_tick, link,
+            proposal = evaluate_reservation(
+                action, self._authority, self._entries, self._attempts, self._adapter_owners,
             )
+            if isinstance(proposal, Decision):
+                return proposal
+            self._entries[action.reservation_id] = proposal
+            link = proposal.adapter_link
             if link:
                 self._adapter_owners[link.scope] = action.reservation_id
             self._attempts.add(action.attempt)
-            return Decision("reserved", "reservation_created", units)
+            return Decision("reserved", "reservation_created", proposal.original_units)
 
     def dispatch_fake(self, action: Action) -> Decision:
         with self._lock:
-            obstruction = self._check_action(action)
+            obstruction = _check_action(self._authority, action)
             if obstruction:
                 return obstruction
             entry = self._entries.get(action.reservation_id)
@@ -305,7 +321,7 @@ class OfflineBudget:
                 return Decision("deny", "permit_consumed")
             if self._authority.rate != entry.rate:
                 return Decision("hold", "rate_changed")
-            work, parent = self._scopes(action, tuple(self._entries.values()))
+            work, parent = _scopes(self._authority, action, tuple(self._entries.values()))
             if work.headroom is None or parent.headroom is None:
                 return Decision("hold", "headroom_unproved")
             if min(work.headroom, parent.headroom) < 0:

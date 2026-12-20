@@ -1,4 +1,5 @@
 """Opt-in execution control for PM dispatches and individual worker calls."""
+from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -29,16 +30,21 @@ def _identifier(value):
 class PMBridge:
     """Adapt PM's durable claims to a controller without owning PM history.
 
-    Supply trusted submit fields (policy, credentials, scope and quotes) in
-    settings. work_id_for(detail_plan, task) can map renamed tasks to stable IDs.
-    call_factory(key, stage) supplies trusted reservation fields, including any
-    adapter credentials and estimates. Use the same configuration on recovery.
+    For Control, settings must supply rules_rev, objective, criteria, route,
+    required and knowledge. plan_rev and input_rev default to PM's hashes.
+    Use a persistent case_id across project moves and work_id_for(detail_plan,
+    task) to preserve identity across renames. Reuse configuration on recovery.
+
+    Supply call_factory(key, stage) for paid calls. It provides the explicit
+    quote, model, external_id, scope, expected outputs, hypothesis and delta
+    required by the adapter. No price or usage is assumed by the bridge.
 
     By default the controller owns dispatch. For synchronous dispatch, provide
     dispatch(request, started) returning a PM receipt or an adapter result
-    with pm_result and optional actual, receipt_id, evidence_refs and verified.
-    If start launches work, dispatch must only collect its result. For a local
-    worker use an authorization-only executor. Never pass credentials to it.
+    with pm_result and optional usage (units to amounts), receipt_id,
+    evidence_refs and verified (criterion IDs to evidence hashes). Local
+    dispatch and bound prompts require an authorization-only executor.
+    Leave dispatch unset when the controller launches work itself.
     """
 
     def __init__(self, control, root, *, settings=None, case_id=None, work_id_for=None,
@@ -62,13 +68,18 @@ class PMBridge:
         # Omit prompts, worker startup material and mutable recovery annotations.
         claim = {name: request[name] for name in _CLAIM if name in request}
         detail, task = claim["detail_plan"], claim["task"]
+        # These are logical PM IDs. Revisions belong only in the submission.
         work = (self.work_id_for(detail, task) if self.work_id_for is not None
                 else _hash(_bytes([self.case_id, detail, task])))
-        return dict(self.settings, case_id=self.case_id, work_id=_identifier(work),
-                    dispatch_id=request["dispatch_id"], plan_hash=claim["plan_hash"],
-                    input_hash=_hash(_bytes(claim)))
+        submission = dict(self.settings, case_id=self.case_id, work_id=_identifier(work),
+                          dispatch_id=request["dispatch_id"], plan_hash=claim["plan_hash"],
+                          input_hash=_hash(_bytes(claim)))
+        submission.setdefault("plan_rev", submission["plan_hash"])
+        submission.setdefault("input_rev", submission["input_hash"])
+        return submission
 
     def _start(self, key, stage, *, started_calls=None):
+        self._require_local()
         attempt = _hash(_bytes(key))
         call = {"attempt_id": attempt, "call_id": _hash(_bytes([attempt, stage]))}
         if self.call_factory is not None:
@@ -86,21 +97,43 @@ class PMBridge:
         started = self.control.start(cid, generation)
         if (started.get("status") != "running" or not started.get("external_id")
                 or started.get("generation", generation) != generation
-                or started.get("replayed") or started.get("duplicate")):
+                or started.get("replayed") or started.get("duplicate")
+                or started.get("result") is not None or started.get("authorization_only") is False):
             raise OSError("PM call start unconfirmed")
         return cid, generation, started
 
     def _record(self, cid, generation, started, result):
+        """Forward trusted measurements only. Unknown usage stays unsettled."""
+        usage = result.get("usage", started.get("usage"))
+        verified = result.get("verified")
+        if not isinstance(verified, Mapping) or not all(
+            isinstance(key, str) and key.strip() and isinstance(value, str) and value.strip()
+            for key, value in verified.items()
+        ):
+            verified = {}
         receipt = {
             "outcome": "success",
-            "actual": result.get("actual", started.get("actual")),
+            "usage": dict(usage) if isinstance(usage, Mapping) and usage else None,
             "receipt_id": result.get("receipt_id", started.get("receipt_id", cid)),
             "external_id": started["external_id"],
             "evidence_refs": result.get("evidence_refs", []),
-            "verified": result.get("verified") is True,
+            "verified": dict(verified),
             "pm_result": result["pm_result"],
         }
         return self.control.record_result(cid, generation, receipt)
+
+    def _require_local(self):
+        """Refuse a second launch when Control owns the executor."""
+        ports = getattr(self.control, "ports", None)
+        if isinstance(ports, Mapping) and "executor" in ports:
+            local = getattr(ports["executor"], "authorization_only", False)
+        else:
+            executor = getattr(self.control, "executor", None)
+            local = getattr(self.control, "authorization_only", True)
+            if executor is not None:
+                local = getattr(executor, "authorization_only", False)
+        if local is not True:
+            raise OSError("local execution requires an authorization-only executor")
 
     @contextmanager
     def bind(self, key):
@@ -113,12 +146,7 @@ class PMBridge:
         case, dispatch = key
         if self._explicit_case and case != self.case_id:
             raise OSError("PM case does not match the configured case")
-        executor = getattr(self.control, "executor", None)
-        local = getattr(self.control, "authorization_only", executor is None)
-        if executor is not None:
-            local = getattr(executor, "authorization_only", False)
-        if local is not True:
-            raise OSError("local prompts require an authorization-only executor")
+        self._require_local()
         token = _binding.set((self, (_identifier(case), _identifier(dispatch)), set()))
         try:
             yield
@@ -127,8 +155,6 @@ class PMBridge:
 
     def _prompt(self, key, stage, invoke, started_calls):
         cid, generation, started = self._start(key, stage, started_calls=started_calls)
-        if started.get("result") is not None or started.get("authorization_only") is False:
-            raise OSError("controller did not authorize a local prompt")
         # A lost response must leave the started call open for reconciliation.
         reply = invoke()
         # Worker JSON may contain confidential source text and cannot attest

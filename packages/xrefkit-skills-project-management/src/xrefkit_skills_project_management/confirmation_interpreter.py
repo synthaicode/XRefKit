@@ -1,4 +1,5 @@
 """Codex CLI adapter for interpreting a confirmation against a frozen route list."""
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,20 @@ from .runtime_bridge import managed_prompt
 from .schedule import ScheduleError
 
 
+_prompt_stage = ContextVar("pm_prompt_stage", default="confirmation")
+
+
+def _run_stage(stage, prompt):
+    """Label an ephemeral call without changing the injectable CLI signature."""
+    token = _prompt_stage.set(stage)
+    try:
+        return run_json_prompt(prompt, ephemeral=True)
+    finally:
+        _prompt_stage.reset(token)
+
+
 def interpret(request, *, ephemeral=False):
+    """Interpret a confirmation using the approved routes for this plan."""
     current = request["current"]
     plan = current["plan"] if current else None
     submission = request["submission"]
@@ -65,16 +79,16 @@ def analyze_project(request):
         'If material information is missing, return {"status":"needs_clarification","questions":["..."]}. '
         + output + reference + "\nController request:\n" + json.dumps(request, ensure_ascii=False)
     )
-    return run_json_prompt(prompt, ephemeral=True, stage=stage)
+    return _run_stage(stage, prompt)
 
 
 class CodexUnavailable(ScheduleError):
     """No CLI process was started."""
 
 
-def run_json_prompt(prompt, *, schema=None, ephemeral=False, stage="confirmation"):
+def run_json_prompt(prompt, *, schema=None, ephemeral=False):
     """Run one JSON call under the current worker's optional dispatch binding."""
-    return managed_prompt(stage, lambda: _run_cli(prompt, schema, ephemeral))
+    return managed_prompt(_prompt_stage.get(), lambda: _run_cli(prompt, schema, ephemeral))
 
 
 def _run_cli(prompt, schema, ephemeral):
