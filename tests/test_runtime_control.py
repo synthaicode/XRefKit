@@ -115,22 +115,29 @@ class Core:
     def __init__(self, root):
         self.root = root
         self.trace = []
+        self.audit = []
+        self.before_validity = None
         self.identity = None
         self.valid = validity()
         self.current = dict(xid="X", revision="v1", manifest="M1", conditions=["local"],
                             links=[], service_xid="X")
         self.generations = dict(graph=2, document=2, service=2, index=2)
         self.operations = {}
+        self.read_override = {}
         self.loss = None
         self.unknown = 0
         self.pause = None
         self.barrier = None
 
+    def discovery_path(self, source, oid):
+        return self.root / digest([source, oid])
+
     def record_discovery(self, source, item):
         oid = item["observation_id"]
         self.trace.append(("record", source, oid))
-        receipt = dict(source=source, observation_id=oid, receipt_id="R" + oid[1:], hash=item["hash"])
-        with (self.root / oid).open("x") as stream:
+        rid = "R" + oid[1:] if source == "S" and oid in ("O1", "O2") else "R-" + digest([source, oid])
+        receipt = dict(source=source, observation_id=oid, receipt_id=rid, hash=item["hash"])
+        with self.discovery_path(source, oid).open("x") as stream:
             json.dump(receipt, stream)
         if self.pause:
             self.pause()
@@ -138,7 +145,7 @@ class Core:
 
     def get_discovery(self, source, oid):
         self.trace.append(("get", source, oid))
-        path = self.root / oid
+        path = self.discovery_path(source, oid)
         return json.loads(path.read_text()) if path.exists() else {"status": "absent"}
 
     def resolve_knowledge_identity(self, query):
@@ -149,6 +156,8 @@ class Core:
         return {"status": "absent"} if answer is None else dict(answer)
 
     def check_knowledge_validity(self, query):
+        if self.before_validity:
+            self.before_validity(query)
         self.trace.append(("validity", deepcopy(query)))
         if self.valid is None:
             raise TimeoutError
@@ -159,8 +168,9 @@ class Core:
         return ["X"] if (xid, revision) == ("Y", "d1") else []
 
     def readback(self, xid):
-        self.trace.append(("read", xid))
-        return deepcopy(self.current | {"generations": self.generations})
+        snapshot = deepcopy(self.current | {"generations": self.generations} | self.read_override)
+        self.trace.append(("read", xid, deepcopy(snapshot)))
+        return snapshot
 
     def stage_knowledge(self, proposal):
         self.trace.append(("reserve", deepcopy(proposal)))
@@ -239,22 +249,34 @@ class Lab:
         if self.fail == group or "db" in self.down:
             raise OSError(SECRET)
 
-    def connect(self):
-        def expose(*names):
-            return SimpleNamespace(**{name: getattr(self.core, name) for name in names})
+    def connect(self, principal=None):
+        def bind(role, name):
+            def invoke(*args, **kwargs):
+                self.core.audit.append((role, name))
+                return getattr(self.core, name)(*args, **kwargs)
+            return invoke
 
-        reader = expose("resolve_knowledge_identity", "check_knowledge_validity", "dependents")
-        reader.readback = lambda xid: self.core.readback(xid)
-        updater = expose("stage_knowledge", "stage_knowledge_revision", "prepare_update_gate",
-                         "activate_local_knowledge", "get_knowledge_operation")
-        ports = dict(executor=self.provider, core=expose("record_discovery", "get_discovery"),
+        def expose(role, *names):
+            return SimpleNamespace(**{name: bind(role, name) for name in names})
+
+        reader = expose("reader", "resolve_knowledge_identity", "check_knowledge_validity",
+                        "dependents", "readback")
+        updater = SimpleNamespace()
+        if principal == "updater":
+            updater = expose("updater", "stage_knowledge", "stage_knowledge_revision",
+                             "prepare_update_gate", "activate_local_knowledge", "get_knowledge_operation")
+        ports = dict(executor=self.provider, core=expose("delivery", "record_discovery", "get_discovery"),
                      reader=reader, updater=updater,
-                     principal=lambda: self.actor, before_commit=self.before_commit,
+                     principal=lambda: principal or self.actor, before_commit=self.before_commit,
                      health=lambda: dict(down=sorted(self.down), capabilities=self.provider.capabilities),
                      notify=self.notify, fallback=self.fallback,
                      evidence=lambda ref: ref.encode())
         return Control(self.db, clock=lambda: self.now, ids=self.new_id,
                        policy=self.policy, ports=ports)
+
+    def update(self):
+        with closing(self.connect("updater")) as updater:
+            updater.tick("updater")
 
     def reopen(self):
         self.c.close()
@@ -273,12 +295,12 @@ class Lab:
         assert reply["status"] == ("unknown" if self.provider.lost else "running")
         return gen
 
-    def event(self, kind, payload, subject="D1", source="S", seq=None):
+    def event(self, kind, payload, subject="D1", source="S", seq=None, event_id=None):
         stream = source, subject
         if seq is None:
             self.seq[stream] += 1
             seq = self.seq[stream]
-        return self.c.ingest(dict(source=source, subject=subject, seq=seq, event_id=f"e{seq}",
+        return self.c.ingest(dict(source=source, subject=subject, seq=seq, event_id=event_id or f"{subject}/e{seq}",
                                   cause_id="cause", observed_at=self.now, kind=kind, payload=payload))
 
     def at(self, second, *components):
@@ -346,49 +368,86 @@ import xrefkit.runtime_control
 
 
 def cut_worker(root, cut, reached, release):
-    h = Lab(root)
+    h = Lab(root, retries=3)
+    execution = None
 
-    def pause():
-        reached.set()
-        release.wait(60)
+    def pause(boundary):
+        reached.send((boundary, execution))
+        if not release.wait(60):
+            raise TimeoutError(boundary)
+        raise AssertionError("expected termination at " + boundary)
 
     if cut == "dispatch":
-        pause()
-        return
-    h.submit(session="old")
+        pause("dispatch")
+    execution = h.submit(session="old")
     if cut == "accepted":
-        pause()
-        return
+        pause("accepted")
     if cut == "provider":
-        h.provider.pause = pause
+        h.provider.pause = lambda: pause("provider")
     gen = h.start()
     if cut in ("observation", "receipt"):
         h.event("observation", finding())
-        if cut == "receipt":
-            h.core.pause = pause
-            h.c.tick("delivery")
-    else:
+        if cut == "observation":
+            pause("observation")
+        h.core.pause = lambda: pause("receipt")
+        h.c.tick("delivery")
+    elif cut == "result":
         h.c.record_result("c1", gen, result())
-    pause()
+        pause("result")
+    raise AssertionError("missed boundary " + cut)
+
+
+def terminate(child):
+    if child.is_alive():
+        child.terminate()
+    child.join(10)
+    if child.is_alive():
+        child.kill()
+        child.join(5)
+    assert not child.is_alive()
 
 
 def crash(root, cut):
     ctx = multiprocessing.get_context("spawn")
-    reached, release = ctx.Event(), ctx.Event()
-    child = ctx.Process(target=cut_worker, args=(root, cut, reached, release))
+    reader, sender = ctx.Pipe(duplex=False)
+    release = ctx.Event()
+    child = ctx.Process(target=cut_worker, args=(root, cut, sender, release))
     child.start()
+    sender.close()
     try:
-        assert reached.wait(20), "worker failed to reach " + cut
+        assert reader.poll(20), "worker failed to reach " + cut
+        boundary, execution = reader.recv()
+        assert boundary == cut
+        probe = Lab(root, retries=3)
+        with closing(probe.c):
+            saved = probe.c.get_status(KEY)
+            if cut == "dispatch":
+                assert execution is None and saved["status"] == "absent"
+            else:
+                assert saved["execution_id"] == execution
+            if cut in ("provider", "observation", "receipt", "result"):
+                assert len(probe.events("send_intent")) == len(probe.provider.starts) == 1
+                assert probe.provider.starts[0]["external_id"] == "ext-c1"
+            if cut == "result":
+                assert saved["result"] == result()
+            if cut in ("observation", "receipt"):
+                assert len(probe.events("observation")) == 1 and probe.work()["pending_delivery"]
+                receipt = probe.core.get_discovery("S", "O1")
+                if cut == "receipt":
+                    assert receipt["receipt_id"] == "R1" and receipt["hash"] == finding()["hash"]
+                else:
+                    assert receipt == {"status": "absent"}
+        assert child.is_alive()
+        return execution
     finally:
-        child.terminate()
-        child.join(10)
-        assert not child.is_alive()
+        reader.close()
+        terminate(child)
 
 
 @pytest.mark.parametrize("cut", ["dispatch", "accepted", "provider", "result"])
 def test_T01_recover(tmp_path, cut):
-    crash(tmp_path, cut)
-    h = Lab(tmp_path)
+    original = crash(tmp_path, cut)
+    h = Lab(tmp_path, retries=3)
     try:
         saved = h.c.get_status(KEY)
         if cut == "dispatch":
@@ -396,6 +455,7 @@ def test_T01_recover(tmp_path, cut):
             execution = h.submit(session="new")
         else:
             execution = saved["execution_id"]
+            assert execution == original
             assert h.submit(session="new") == execution
         if cut in ("accepted", "dispatch"):
             h.c.record_result("c1", h.start(), result())
@@ -405,12 +465,14 @@ def test_T01_recover(tmp_path, cut):
                 assert h.c.get_status(KEY)["status"] == "unknown"
                 h.acceptance("held")
                 h.reopen()
-            assert len(h.provider.lookups) >= 2
+            assert h.provider.lookups == ["ext-c1"] * 2
             h.provider.answers["ext-c1"] = result()
         for _ in range(2):
             h.c.reconcile(KEY)
             assert h.c.get_status(KEY)["execution_id"] == execution
             h.acceptance("eligible")
+        if cut == "provider":
+            assert h.provider.lookups == ["ext-c1"] * 3
         denied(h.c.submit(request(input_rev="changed")))
         assert len(h.work()["attempts"]) == len(h.provider.starts) == 1
         assert h.c.get_status(KEY)["result"]["receipt_id"] == "bill-c1"
@@ -437,7 +499,7 @@ def test_T02_replay(lab):
         assert h.work()["complete"] and not h.work()["gaps"]
         views.append(evaluate(h.overview(), request(), h.policy, T, CAPS))
         h.submit(2)
-        h.event("usage", {"tokens": 4}, "D2", "other", 1)
+        h.event("usage", {"tokens": 4}, "D2", "other", 1, event_id="D1/e1")
         assert h.totals(2, "tokens")["used"] == 4
     assert "next_at" in views[0] and views[0] == views[1]
 
@@ -446,8 +508,28 @@ BUDGET = dict(case={"microUSD": 100}, work={"microUSD": 80})
 
 
 @pytest.mark.parametrize("first", [0, 1, 2], ids=["race", "W1", "W2"])
-def test_T03_shared_cap(lab, first):
-    h = lab(**BUDGET)
+def test_T03_shared_cap(tmp_path, first):
+    bounded(tmp_path, shared_cap, first, **BUDGET)
+
+
+def run_probe(root, probe, args, policy):
+    h = Lab(root, **policy)
+    with closing(h.c):
+        probe(h, *args)
+
+
+def bounded(root, probe, *args, **policy):
+    ctx = multiprocessing.get_context("spawn")
+    child = ctx.Process(target=run_probe, args=(root, probe, args, policy))
+    child.start()
+    try:
+        child.join(35)
+        assert child.exitcode == 0, (probe.__name__, child.exitcode)
+    finally:
+        terminate(child)
+
+
+def shared_cap(h, first):
     h.submit()
     h.submit(2)
     barrier, done = Barrier(2), Event()
@@ -515,8 +597,11 @@ def test_T03_unsent_release(lab, reason):
         assert h.totals(n)["reserved"] == h.totals(n)["used"] == 0
 
 
-def test_T03_unrelated_writer_during_send(lab):
-    h = lab()
+def test_T03_unrelated_writer_during_send(tmp_path):
+    bounded(tmp_path, unrelated_writer)
+
+
+def unrelated_writer(h):
     h.submit()
     entered, release = Event(), Event()
 
@@ -525,11 +610,22 @@ def test_T03_unrelated_writer_during_send(lab):
         assert release.wait(15)
 
     h.provider.pause = pause
-    with closing(h.connect()) as writer, ThreadPoolExecutor(2) as pool:
-        sending = pool.submit(h.start)
+
+    def send():
+        with closing(h.connect()) as sender:
+            permit = sender.reserve(KEY, call())
+            assert permit["status"] == "allowed"
+            assert sender.start("c1", permit["generation"])["status"] == "running"
+
+    def write():
+        with closing(h.connect()) as writer:
+            return writer.submit(request(2))
+
+    with ThreadPoolExecutor(2) as pool:
+        sending = pool.submit(send)
         try:
             assert entered.wait(10)
-            assert pool.submit(writer.submit, request(2)).result(10)["execution_id"]
+            assert pool.submit(write).result(10)["execution_id"]
         finally:
             release.set()
         sending.result()
@@ -570,7 +666,7 @@ def test_T04_interrupted(lab, stage):
     for _ in range(5):
         h.c.reconcile(KEY)
     assert len(h.work()["attempts"]) == len(h.provider.starts) == 1
-    assert len(h.provider.lookups) == 2
+    assert h.provider.lookups == ["ext-c1"] * 2
     assert h.provider.starts[0]["stage"] == stage
 
 
@@ -594,7 +690,7 @@ def test_T05_progress(lab, change):
         h.at(t)
         h.event("heartbeat", {})
         h.event("log", {"text": PROMPT})
-        if t == 19 and change != "repeat":
+        if t >= 19 and change != "repeat":
             h.event("criterion", {"edge" if change == "verified" else "other": "H2", "verified": True})
         else:
             h.event("criterion", {"edge": "H", "verified": True})
@@ -669,6 +765,27 @@ def test_T06_outage(lab, fault):
     h.event("probe", {"watermark": 8})
     h.c.reconcile(KEY)
     assert h.overview()["health"]["watermark"] == 8
+
+
+@pytest.mark.parametrize("blind", [False, True])
+def test_T06_restart_without_outstanding_call(lab, blind):
+    h = lab(stall=120)
+    h.event("probe", {"watermark": 7})
+    h.c.tick("monitor")
+    h.submit()
+    if blind:
+        h.down.add("monitor")
+    h.at(40)
+    h.down.clear()
+    h.reopen()
+    h.c.tick("monitor")
+    if blind:
+        denied(h.c.reserve(KEY, call()))
+        assert not h.events("reserved") and not h.provider.starts
+        h.event("probe", {"watermark": 8})
+        h.c.reconcile(KEY)
+        assert h.overview()["health"]["watermark"] == 8
+    assert h.c.reserve(KEY, call())["status"] == "allowed"
 
 
 def incident(h):
@@ -750,12 +867,14 @@ def test_T08_late_success(lab):
     denied(h.c.reserve(KEY, call("new")))
     for _ in range(2):
         h.c.record_result("c1", g, result(cost=7))
-    h.provider.answers["ext-c1"] = result(cost=7, outcome="stopped")
+    h.provider.answers["ext-c1"] = dict(status="stopped", external_id="ext-c1",
+                                          evidence_refs=["stop/c1"])
     h.c.reconcile(KEY)
     assert h.totals()["used"] == 7
     saved = h.c.get_status(KEY)
     assert saved["generation"] == g == "g1" and saved["status"] == "stopped"
-    assert saved["result"]["evidence_refs"] == ["proof/c1"]
+    assert saved["result"] == result(cost=7)
+    assert h.provider.lookups == ["ext-c1"]
     h.acceptance("held")
     assert not h.core.operations
     assert h.c.resume(KEY, authorize(h, iid))["generation"] == "g2"
@@ -769,7 +888,8 @@ def test_T09_capabilities(lab, mode):
     h = lab()
     if mode not in ("unknown", "strict"):
         h.provider.capabilities["tokens"] = mode if mode != "contradiction" else "exit"
-    h.submit(required=list(CAPS), declared=CAPS)
+    declared = CAPS.copy() if mode == "contradiction" else h.provider.capabilities.copy()
+    h.submit(required=list(CAPS), declared=declared)
     quote = {"tokens": None if mode == "unknown" else 10}
     if mode == "strict":
         h.start(quote=quote)
@@ -794,21 +914,24 @@ def test_T09_observation_coverage(lab):
 
 @pytest.mark.parametrize("cut", ["observation", "receipt"])
 def test_T10_interrupted_delivery(tmp_path, cut):
-    crash(tmp_path, cut)
-    h = Lab(tmp_path)
+    original = crash(tmp_path, cut)
+    h = Lab(tmp_path, retries=3)
     try:
+        assert h.c.get_status(KEY)["execution_id"] == original
         for _ in range(2):
             h.c.tick("delivery")
             h.reopen()
         if cut == "receipt":
             assert ("get", "S", "O1") in h.core.trace
             assert not h.core.entries("record")
-        stored = json.loads((tmp_path / "O1").read_text())
+        stored = h.core.get_discovery("S", "O1")
         assert stored["receipt_id"] == "R1" and stored["hash"] == finding()["hash"]
         h.event("observation", finding(), seq=2)
         h.c.tick("delivery")
         assert h.work()["receipts"] == [stored] and not h.work()["pending_delivery"]
-        denied(h.event("observation", finding() | {"hash": digest("changed")}, seq=3))
+        # Valid bytes under a conflicting binding must still be refused.
+        changed = finding("changed") | {"observation_id": "O1"}
+        denied(h.event("observation", changed, seq=3))
         assert h.work()["held"] and h.work()["receipts"] == [stored]
         assert "O1" not in h.overview()["searchable"]
     finally:
@@ -823,16 +946,30 @@ def test_T11_evidence(lab, outcome, bad):
     g = h.start(expected=["A", "B"])
     h.collect("A")
     if bad == "corrupt":
-        h.event("observation", finding("B") | {"hash": digest("wrong")})
+        # Rejection consumes neither the sequence nor the observation binding.
+        denied(h.event("observation", finding("B") | {"hash": digest("wrong")},
+                       seq=2, event_id="bad-B"))
+        h.reopen()
         h.c.tick("delivery")
+        assert len(h.events("observation")) == 1 and not h.work()["pending_delivery"]
+        assert h.core.get_discovery("S", "B") == {"status": "absent"}
+        assert ("record", "S", "B") not in h.core.trace
     h.c.record_result("c1", g, result(outcome=outcome, storage_needed=False))
     h.acceptance("held")
     w = h.work()
     assert w["missing"] == ["B"] and w["oldest_outstanding"] == T
     assert w["last_collected_seq"] == 1 and w["receipts"][0]["observation_id"] == "A"
     if outcome == "success":
+        # A fresh event ID fills the uncommitted slot. Committed IDs remain immutable (T10).
         h.collect("B")
-        assert not h.work()["gaps"]
+        h.reopen()
+        assert not h.work()["gaps"] and h.work()["last_collected_seq"] == 2
+        receipts = h.work()["receipts"]
+        assert len(receipts) == len({r["receipt_id"] for r in receipts}) == 2
+        for oid in ("A", "B"):
+            stored = h.core.get_discovery("S", oid)
+            assert stored in receipts and stored["hash"] == finding(oid)["hash"]
+            assert (stored["source"], stored["observation_id"]) == ("S", oid)
         h.acceptance("eligible")
     else:
         h.c.stop(KEY, "interrupted")
@@ -886,7 +1023,7 @@ def prepare(h, required=True, n=1, **changes):
 
 def stage(h, n=1, **changes):
     h.event("candidate", proposal(n, **changes), f"D{n}")
-    h.c.tick("updater")
+    h.update()
 
 
 def approval(**changes):
@@ -894,15 +1031,21 @@ def approval(**changes):
                              revision="v2", host_verified=True, approved=True) | changes
 
 
-def approve(h, **changes):
-    h.actor = "host"
+def approve(h, omit=None, **changes):
     request_hash = changes.get("request_hash", proposal()["request_hash"])
-    h.event("host_verification", dict(gate_id="G", revision="v2", request_hash=request_hash,
-                                      verified=changes.get("host_verified", True)))
-    h.actor = "owner"
+    if omit != "host":
+        h.actor = "host"
+        h.core.trace.append(("host_verification", h.actor, request_hash))
+        h.event("host_verification", dict(gate_id="G", revision="v2", request_hash=request_hash,
+                                          verified=changes.get("host_verified", True)))
+    # The same affirmative payload cannot substitute for the owner's identity.
+    h.actor = "reviewer" if omit == "owner" else "owner"
+    h.core.trace.append(("review", h.actor, request_hash))
     reply = h.event("review", approval(**changes))
+    if omit == "owner":
+        denied(reply)
     h.actor = "controller"
-    h.c.tick("updater")
+    h.update()
     return reply
 
 
@@ -926,19 +1069,21 @@ def test_T12_publication(lab, required):
     stage(h)
     if required:
         h.acceptance("held")
-    original = h.core.readback
-    h.core.readback = lambda xid: original(xid) | {"manifest": "wrong"}
+    h.core.read_override = {"manifest": "wrong"}
     approve(h)
     assert len(h.core.operations) == 1
     h.acceptance("held" if required else "eligible")
-    h.core.readback = original
-    h.c.tick("updater")
+    h.core.read_override.clear()
+    h.update()
     h.acceptance("eligible")
 
 
 @pytest.mark.parametrize("exists", [False, True])
-def test_T13_identity(lab, exists):
-    h = lab()
+def test_T13_identity(tmp_path, exists):
+    bounded(tmp_path, identity_race, exists)
+
+
+def identity_race(h, exists):
     h.core.identity = MANUAL if exists else None
     for n in (1, 2):
         prepare(h, n=n)
@@ -955,7 +1100,7 @@ def test_T13_identity(lab, exists):
     assert len(h.core.entries("resolve")) == 2 and not h.core.entries("reserve")
     h.core.barrier = None
     for _ in range(2):
-        h.c.tick("updater")
+        h.update()
     assert len(h.core.entries("reserve")) == int(not exists)
     assert {h.work(n)["review"]["xid"] for n in (1, 2)} == {"X"}
     assert sorted(h.work(1)["review"]["origins"]) == ["R1", "R2"]
@@ -974,6 +1119,31 @@ def test_T13_authority_and_collision(lab, actor):
     stage(h)
     assert h.work()["held"]
     assert not h.core.entries("stage") and not h.core.entries("reserve") and not h.core.operations
+
+
+@pytest.mark.parametrize("actor", ["worker", "reviewer", "controller", "host", "owner"])
+def test_T13_forbidden_updater(lab, actor):
+    h = lab()
+    h.core.identity = MANUAL
+    prepare(h)
+    h.event("candidate", proposal())
+    before = list(h.core.audit)
+    with closing(h.connect(actor)) as client:
+        denied(client.tick("updater"))
+    assert not any(role == "updater" for role, _ in h.core.audit[len(before):])
+    assert not h.core.entries("stage") and not h.core.operations
+    h.update()
+    assert ("updater", "stage_knowledge_revision") in h.core.audit
+    assert len(h.core.entries("stage")) == 1
+
+
+@pytest.mark.parametrize("omit", ["host", "owner"])
+def test_T14_missing_approval(lab, omit):
+    h = pending(lab)
+    assert h.core.entries("gate")
+    approve(h, omit=omit)
+    assert not h.core.entries("activate") and not h.core.operations
+    h.acceptance("held")
 
 
 def test_T14_competing(lab):
@@ -1005,7 +1175,13 @@ def test_T14_gate(lab, fault):
         approve(h, **changes.get(fault, {}))
     if fault == "ok":
         names = [row[0] for row in h.core.trace]
-        assert names.index("stage") < names.index("gate") < names.index("activate")
+        assert names.index("stage") < names.index("gate") < names.index("host_verification")
+        assert names.index("host_verification") < names.index("review") < names.index("activate")
+        assert h.core.entries("host_verification") == ["host"]
+        assert h.core.entries("review") == ["owner"]
+        writes = {"stage_knowledge", "stage_knowledge_revision", "prepare_update_gate",
+                  "activate_local_knowledge"}
+        assert {actor for actor, method in h.core.audit if method in writes} == {"updater"}
         assert "read" in names[names.index("activate") + 1:]
         assert list(h.core.operations) == ["U"]
         host, = h.events("host_verification")
@@ -1022,7 +1198,8 @@ def test_T14_gate(lab, fault):
 
 
 @pytest.mark.parametrize("loss", ["before", "after"])
-def test_T15_operation(lab, loss):
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_T15_operation(lab, loss, mismatch):
     h = pending(lab)
     h.core.loss = loss
     approve(h)
@@ -1031,17 +1208,31 @@ def test_T15_operation(lab, loss):
     h.core.unknown = 2
     h.reopen()
     for _ in range(2):
-        h.c.tick("updater")
+        h.update()
         h.acceptance("held")
         assert len(h.core.entries("activate")) == 1
-    h.c.tick("updater")
+    boundary = len(h.core.trace)
+    if mismatch:
+        h.core.read_override = {"manifest": "wrong"}
+    h.update()
     assert h.core.entries("lookup") == ["U"] * 3
     sent = h.core.entries("activate")
     assert len(sent) == (2 if loss == "before" else 1)
     assert {(m["operation_id"], m["request_hash"]) for m in sent} == {("U", proposal()["request_hash"])}
     assert list(h.core.operations) == ["U"]
-    names = [entry[0] for entry in reversed(h.core.trace)]
-    assert names.index("read") < names.index("activate")
+    recovery = h.core.trace[boundary:]
+    applied = recovery.index(("lookup", "U"))
+    if loss == "before":
+        applied = recovery.index(("activate", sent[-1]), applied + 1)
+    expected = h.core.current | {"generations": h.core.generations}
+    assert ("read", "X", expected | h.core.read_override) in recovery[applied + 1:]
+    if mismatch:
+        h.acceptance("held")
+        h.core.read_override.clear()
+        boundary = len(h.core.trace)
+        h.update()
+        assert ("read", "X", expected) in h.core.trace[boundary:]
+        assert len(h.core.entries("activate")) == len(sent)
     h.acceptance("eligible")
     h.actor = "owner"
     denied(h.event("review", approval(request_hash=digest("different"))))
@@ -1116,6 +1307,13 @@ def test_T16_paid_reader(lab):
     h.submit(knowledge=knowledge(validity_quote={"tokens": 1}))
     assert not h.core.entries("validity") and h.work()["held"]
     funded = lab(case={"tokens": 1})
+    def check_reservation(query):
+        with closing(funded.connect()) as observer:
+            reservation, = [e for e in observer.events(KEY) if e["kind"] == "reserved"]
+            assert reservation["payload"]["call_id"] == query["permit"]["call_id"]
+            assert reservation["payload"]["case"]["tokens"] == 1
+
+    funded.core.before_validity = check_reservation
     funded.submit(knowledge=knowledge(validity_quote={"tokens": 1}))
     query, = funded.core.entries("validity")
     permit = query["permit"]
@@ -1217,6 +1415,23 @@ def test_T18_invalidation(lab, limit):
         assert h.totals(1, "tokens")["reserved"] == 5
 
 
+def test_T18_unchanged_dependent(lab):
+    h = lab(omission=["Graph"])
+    h.submit(knowledge=knowledge())
+    h.c.record_result("c1", h.start(), result())
+    h.acceptance("eligible")
+    h.core.valid = validity(decision_id="V2")
+    boundary = len(h.core.trace)
+    h.event("invalidated", {"xid": "Y", "revision": "d1"})
+    trace = h.core.trace[boundary:]
+    reverse = trace.index(("reverse", "Y", "d1"))
+    assert any(row[0] == "validity" for row in trace[reverse + 1:])
+    assert h.work()["validity"]["decision_id"] == "V2"
+    assert h.work()["pins"] == [PIN] and not h.work()["investigate"]
+    h.acceptance("eligible")
+    assert len(h.provider.starts) == len(h.work()["attempts"]) == 1
+
+
 def test_T19_split(lab):
     h = lab(omission=["Graph"])
     h.core.identity = MANUAL
@@ -1230,17 +1445,24 @@ def test_T19_split(lab):
     split = h.work()["publication"]
     assert split["expected"] == 2 and split["observed"] == h.core.generations
     assert split["xid"] == "X" and split["affected"] == ["W1"]
-    h.submit(2, knowledge=knowledge())
+    # Even a reusable decision for the newly activated revision cannot hide the split.
+    h.core.valid = validity(decision_id="V2", pins=[PIN | {"revision": "v2", "manifest": "M2"}])
+    h.submit(2, knowledge=knowledge(manifest="M2"))
     assert not h.work(2)["omitted"] and h.work(2)["investigate"] == F
+    gen = h.start("c2", OTHER, stage="analysis", quote={"tokens": 9})
+    assert h.provider.starts[-1]["scope"] == F
+    assert h.totals(2, "tokens")["reserved"] == 9 and not h.work(2)["omitted"]
+    h.c.record_result("c2", gen, result("c2", artifacts=FULL, usage={"tokens": 9}))
+    assert not h.work(2)["omitted"]
     h.core.generations["index"] = 2
     for field, wrong in (("service_xid", "Y"), ("manifest", "bad"), ("links", ["service"])):
         original = h.core.current[field]
         h.core.current[field] = wrong
-        h.c.tick("updater")
+        h.update()
         h.acceptance("held")
         h.core.current[field] = original
     for _ in range(2):
-        h.c.tick("updater")
+        h.update()
         h.c.tick("monitor")
         h.acceptance("eligible")
     assert len(h.core.entries("activate")) == 1
@@ -1249,7 +1471,7 @@ def test_T19_split(lab):
 
 @pytest.mark.parametrize("model,stop", [("m1", True), ("m2", True), ("m1", False)])
 def test_T20_replace(lab, model, stop):
-    h = lab(**BUDGET)
+    h = lab(retries=3, **BUDGET)
     h.submit(knowledge=knowledge())
     execution = h.c.get_status(KEY)["execution_id"]
     h.start()
@@ -1272,6 +1494,7 @@ def test_T20_replace(lab, model, stop):
     for _ in range(2):
         h.c.reconcile(KEY)
         h.collect()
+    assert h.provider.lookups == ["ext-c1"] * 3
     assert h.totals()["remaining"] == 55 and h.totals()["used"] == 45
     assert [r["receipt_id"] for r in h.work()["receipts"]] == ["R1"]
     assert h.c.get_status(KEY)["status"] == "stopped"

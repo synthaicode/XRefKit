@@ -1,4 +1,6 @@
 """Real Desktop admission, submission and billing with offline provider I/O."""
+from contextlib import closing
+import sqlite3
 from uuid import UUID
 
 import pytest
@@ -22,6 +24,7 @@ class Host:
         self.now = T
         self.origin = ORIGIN
         self.sent = []
+        self.claims = []
         self.reads = []
         self.cancelled = []
         self.capabilities = dict(tokens="strict", stop=True, tools=True, artifacts=True, writes=True)
@@ -49,6 +52,11 @@ class Host:
     def submit(self, execution, request):
         if self.mode == "unsent":
             raise GenerationNotSent
+        with closing(sqlite3.connect(self.path)) as db:
+            claim, = db.execute(
+                "SELECT attempt_id FROM desktop_attempt_v1 WHERE execution=? AND not_sent=0",
+                (execution,)).fetchall()
+            self.claims.append((execution, claim[0]))
         self.sent.append((execution, request))
         if self.mode == "lost":
             raise OSError("reply lost")
@@ -92,6 +100,7 @@ def test_T01_durable_claim(host, mode):
     assert first["external_id"] == replay["external_id"] == execution
     assert first["physical_attempt_id"] == replay["physical_attempt_id"]
     assert first["physical_attempt_id"]
+    assert host.claims == [(execution, first["physical_attempt_id"])]
     assert len(host.sent) == 1 and host.sent[0][0] == execution
     assert host.sent[0][1] == Request(call["request_id"], "m1", call["text"])
     assert call["text"] not in str(replay)
@@ -146,14 +155,23 @@ def test_T03_settle_once(host):
 def test_T08_original_turn(host, origin):
     dependent = host.assignment()
     independent = host.assignment(2, independent=True)
-    expired = host.assignment(3, independent=True)
     host.origin = origin
     assert host.bridge().start(*dependent)["status"] == "held"
     assert not host.sent
     assert host.bridge().start(*independent)["usage"] == {"microUSD": 45}
-    host.now += 30
-    assert host.bridge().start(*expired)["status"] == "held"
     assert [execution for execution, _ in host.sent] == [independent[0]["external_id"]]
+
+
+@pytest.mark.parametrize("elapsed", [29, 30])
+def test_T08_expiry(host, elapsed):
+    call, permit = host.assignment(independent=True)
+    host.now += elapsed
+    reply = host.bridge().start(call, permit)
+    if elapsed == 29:
+        assert reply["usage"] == {"microUSD": 45} and len(host.sent) == 1
+    else:
+        assert reply["status"] == "held" and "expired" in reply["reasons"]
+        assert not host.sent
 
 
 def test_T08_cancel_is_not_stop_proof(host):

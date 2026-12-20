@@ -1,4 +1,5 @@
 """Exercise PM's real dispatch journal, validators and replay with a scripted controller."""
+from contextlib import nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -64,6 +65,8 @@ class Saved:
         self.answer = None
         self.submissions = []
         self.online = True
+        self.continuations = []
+        self.remaining_unknown = 2
 
     def get_status(self, key):
         self.trace.append(("get", key[1]))
@@ -81,6 +84,14 @@ class Saved:
 
     def reconcile(self, key):
         self.trace.append(("reconcile", key[1]))
+        if self.status == "pending":
+            self.continuations.append(("E1", key[1]))
+            self.status = "unknown"
+        if self.status == "unknown":
+            if self.remaining_unknown:
+                self.remaining_unknown -= 1
+            else:
+                self.status = "succeeded"
         return self.get_status(key)
 
     def check_acceptance(self, key):
@@ -152,9 +163,12 @@ def test_T01_recover(project, version, cut, monkeypatch):
             assert process.advance(root, DAY, pytest.fail)["stop"] == "reconciliation_required"
             assert not history(root, did, "task_result")
         assert control.trace.count(("reconcile", did)) == 2
-        control.status = "succeeded"
+        assert control.status == "unknown"
     for _ in range(2):
         PMBridge(control, root).recover(did)
+    assert control.continuations == ([("E1", did)] if cut == "pending" else [])
+    if cut in ("unknown", "pending"):
+        assert control.trace.count(("reconcile", did)) == 3
     if cut != "written":
         assert control.trace[0] == ("get", did)
         assert ("accept", did) in control.trace
@@ -208,14 +222,19 @@ def test_T01_T12_reject_changed_product(project, publication):
     did = claim(root, control, "held")
     control.hold = None
     (root / "build").write_bytes(b"changed after review")
-    with pytest.raises(schedule.ScheduleError):
+    with pytest.raises(schedule.ScheduleError, match="product version mismatch: build"):
         PMBridge(control, root).recover(did)
     assert not history(root, did, "task_result")
 
 
-def test_T04_all_prompt_boundaries(tmp_path, monkeypatch):
+STAGES = ("create", "review", "planning", "confirmation")
+
+
+@pytest.mark.parametrize("refused", [None, *STAGES])
+def test_T04_all_prompt_boundaries(tmp_path, monkeypatch, refused):
     """bind scopes existing PM prompt entry points to a dispatch for this worker."""
     calls = []
+    subprocess_entries = []
     replies = iter([dict(status="done", content="report"), dict(status="pass", reason="checked"),
                     dict(status="ready"), dict(status="analyzed", items=[])])
     control = Saved()
@@ -224,6 +243,8 @@ def test_T04_all_prompt_boundaries(tmp_path, monkeypatch):
     def reserve(key, call):
         assert key == ["C1", dispatch]
         calls.append(("reserve", call["stage"], call["call_id"]))
+        if call["stage"] == refused:
+            return dict(status="denied", reasons=["budget_exceeded"])
         return dict(status="allowed", generation="g1")
 
     def start(cid, gen):
@@ -237,6 +258,7 @@ def test_T04_all_prompt_boundaries(tmp_path, monkeypatch):
         return dict(status="succeeded")
 
     def model(argv, **kwargs):
+        subprocess_entries.append(argv)
         assert calls[-1][0] == "start"
         calls.append(("model", *calls[-1][1:]))
         Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(next(replies)))
@@ -244,12 +266,19 @@ def test_T04_all_prompt_boundaries(tmp_path, monkeypatch):
     control.reserve, control.start, control.record_result = reserve, start, record
     monkeypatch.setattr(confirmation_interpreter.shutil, "which", lambda _: "offline")
     monkeypatch.setattr(confirmation_interpreter.subprocess, "run", model)
-    with PMBridge(control, tmp_path).bind(["C1", dispatch]):
+    outcome = pytest.raises(OSError) if refused else nullcontext()
+    with PMBridge(control, tmp_path).bind(["C1", dispatch]), outcome:
         result = task_runner.run(tmp_path, "codex", dict(dispatch_id=dispatch, as_of=DAY))
         assert result["status"] == "done"
         confirmation_interpreter.analyze_project({"stage": "planning"})
-        confirmation_interpreter.interpret(dict(current=None, submission={"text": "confirmed"}))
+        confirmation_interpreter.interpret(dict(
+            current=None, submission={"text": "confirmed"},
+            confirmation_contract={"method": "Use approved routes only."}))
+    completed = STAGES[:STAGES.index(refused)] if refused else STAGES
+    assert len(subprocess_entries) == len(completed)
+    assert [stage for kind, stage, _ in calls if kind == "model"] == list(completed)
     assert [(kind, stage) for kind, stage, _ in calls] == [
-        (kind, stage) for stage in ("create", "review", "planning", "confirmation")
-        for kind in ("reserve", "start", "model", "result")]
-    assert len({cid for _, _, cid in calls}) == 4
+        (kind, stage) for stage in completed
+        for kind in ("reserve", "start", "model", "result")
+    ] + ([("reserve", refused)] if refused else [])
+    assert len({cid for _, _, cid in calls}) == len(completed) + int(bool(refused))
