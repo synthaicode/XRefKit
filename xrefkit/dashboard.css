@@ -115,3 +115,32 @@ body[data-panel=plans] #runtime-heading {display:none}
 .console-area [role=status]:empty {display:none}
 .console-area .issue-list:empty {display:none}
 .issue-layout:has(.issue-list:empty) {grid-template-columns:1fr}
+
+/* Server-rendered management scopes */
+.management {margin:0;color:#172238}
+.management *, .management *::before {box-sizing:border-box;min-width:0}
+.management>header {background:#0b1220;color:white}
+.management main {max-width:1260px;margin:auto;padding:20px 32px 48px}
+.management .console-picker {display:flex;flex-wrap:wrap;gap:12px;margin-bottom:16px}
+.management label {display:flex;align-items:center;flex-wrap:wrap;gap:8px;max-width:100%;font-weight:600}
+.management :is(input,select,textarea) {font:inherit;color:inherit;background:white;border:1px solid #a6b6cd;border-radius:8px;padding:7px 10px;max-width:100%}
+.management textarea {width:100%;resize:vertical}
+.management section {padding:20px 24px;margin:16px 0;background:white;border:1px solid #d8e0ec;border-radius:14px}
+.management section section {padding:12px 0;margin:8px 0 0;border:0;border-top:1px solid #e3eaf3;border-radius:0}
+.management article {display:grid;grid-template-columns:minmax(140px,22%) 1fr;gap:16px;padding:12px 0;border-top:1px solid #e3eaf3}
+.management details {margin-top:8px}
+.management [data-state] {font-weight:600;color:#805006;background:#fff4db;padding:2px 6px;border-radius:5px}
+.management :is([data-state=failed],[data-state=halted]) {background:#ffeaeb;color:#9f2332}
+.management [data-state=repository_common] {background:#e7f2ff;color:#174d82}
+@media(max-width:680px){
+ .management>header {gap:5px;padding:12px 16px}
+ .management>header h1 {font-size:16px;white-space:normal}
+ .management main {padding:12px}
+ .management section {padding:16px}
+ .management article {grid-template-columns:1fr;gap:4px}
+ .management .console-picker {gap:4px}
+ .management .console-hero h2 {font-size:22px}
+ .management .console-hero {padding:20px}
+ .management .console-picker label {width:100%}
+ .management select {min-width:0;flex:1}
+}

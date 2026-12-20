@@ -77,6 +77,29 @@ and resulting decision in the output. The packet is project-local evidence.
 Inferred or conflicting findings remain available through `show-agreement`
 for clarification. Publishing to other projects uses the normal governance route.
 
+## Learning criteria from project evidence
+
+Install the optional Python readers with `pip install ".[documents]"` from the PM package directory. Read explicitly selected files before extracting Knowledge:
+
+```shell
+xrefkit-pm inspect-artifacts --artifact previous.xlsx --rule recording-standard.pdf --out sources.json
+xrefkit-pm extract-criteria PROJECT sources.json --codex
+```
+
+Repeat either file option for additional documents. Inspection runs offline and writes a new UTF-8 file. Use `--rule` for a designated standard and `--artifact` for an example. Each passage identifies its file revision (SHA-256) and location. XLSX observations cover visible cells, formulas, number formats, emphasis, merged cells, table headers, validation, conditional formatting and print settings. PDF observations cover page text, emphasized lines, typography and detected table rows. Image regions and pages without extractable text are reported on stderr; OCR is outside these readers. Borderless or irregular tables may be available only as page text. A single example's color, blank cell or column order is evidence of a convention.
+
+For an XLSX/PDF output use a locator emitted by inspection as the Knowledge binding's `location`, for example `Operations!A2:D2` or `page 1`. Receipt verification and evaluation check the original file's SHA-256 and read that location. Custom hosts can still supply authorized passages directly.
+
+```json
+{"sources":[{"id":"policy-1","revision":"rev-3","location":"section 2","text":"Each result identifies its owner."}]}
+```
+
+Run `xrefkit-pm extract-criteria ROOT sources.json --codex` or substitute `--host COMMAND ...` for an approved JSON analysis adapter. The response gives immutable Knowledge references. Project-local candidates remain inactive until the normal update gate approves them. `list-criteria ROOT` shows candidate scope, current-version assessments and prior-version assessments separately. Readers of the PM project must be authorized for its source excerpts. Share outside that project through existing governed adoption.
+
+PM intake supplies these candidates to the planner. Schema 2 producing tasks optionally declare `knowledge_bindings` with `xid`, `content_hash`, `output`, `location`, `reason`, and `reviewer` from the destination milestone. The approved runner receives exact Knowledge and current requirement context. Each receipt accounts for each binding as applied or unused. Applied excerpts are checked against the verified text product or the declared XLSX/PDF location. An independent pre-review can consume that product using the existing task dependency mechanism.
+
+Record the stakeholder decision through the existing review/confirm path. For criterion evaluations, set the reviewed artifact's `version_ref` to its verified SHA-256. The optional `feedback` holds stakeholder text. The trusted host may scope passages using `criterion_feedback` rows with `xid`, `content_hash`, `output`, `location`, `axes` (extraction, interpretation, application) and a verbatim `quote`. With no scoped feedback, the three assessments remain unevaluable. Use `criteria-review-targets ROOT` to obtain an eligible request and pass one row to `evaluate-criteria ROOT request.json --codex` or `--host COMMAND ...`. Repeat delivery returns the existing evaluation. Corrections require a new review. Cause hypotheses carry the existing finding's action reference for quality handling or requirement change; transfer and plan changes retain their own approval gates.
+
 ## Human View and current Issue record
 
 Use the shared persistence handoff to prepare a concise top-of-Issue summary

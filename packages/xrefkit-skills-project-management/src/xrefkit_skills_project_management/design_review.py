@@ -1,5 +1,7 @@
 """Coordinate a verified Brownfield design finding."""
 
+from . import impact_control
+
 OUTCOMES = {"IMPLEMENTATION_FIX", "DESIGN_REVIEW_REQUIRED", "INVESTIGATION_REQUIRED"}
 IDENTITY = ("work_item_id", "work_revision", "finding_id")
 
@@ -63,4 +65,4 @@ def resume_blockers(
         "hold_resolution": hold_resolved,
         "work_start_authority": work_start_authorized,
     }
-    return tuple(check for check, result in checks.items() if result is not True)
+    return impact_control.state_blockers(checks)

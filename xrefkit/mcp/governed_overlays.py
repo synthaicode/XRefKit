@@ -22,7 +22,8 @@ def activate(root: Path, *, kind: str, identity: str, packet: dict, receipt: dic
         if identity not in registry:
             raise ValueError("staged overlay not found")
         record = registry[identity]
-        paths = {record["overlay_meta_path"], record["overlay_skill_path"]} if kind == "skill" else {record["path"]}
+        paths = ({record["overlay_meta_path"], record["overlay_skill_path"]} if kind == "skill"
+                 else {knowledge_edits.staged_path(record)})
         candidates = {path: module._local_path(root, path).read_bytes() for path in paths}
         result = validate_endpoint(root, packet, receipt, endpoint=endpoint,
                                    candidates=candidates, host_verifier=host_verifier)
@@ -36,6 +37,11 @@ def activate(root: Path, *, kind: str, identity: str, packet: dict, receipt: dic
         record = {**record, "active": True,
                   "accepted_files": {path: hashlib.sha256(body).hexdigest() for path, body in candidates.items()},
                   "governance_packet_hash": packet["packet_hash"], "governance_receipt_hash": digest(receipt)}
+        if kind == "knowledge" and "pending_revision" in record:
+            pending = record.pop("pending_revision")
+            if record["accepted_files"].get(pending["path"]) != pending["content_hash"]:
+                raise ValueError("staged Knowledge revision digest mismatch")
+            record.update(path=pending["path"], content_hash=pending["content_hash"])
         registry[identity] = record
         module._write_registry(root, registry)
         return {**record, "activated": True}

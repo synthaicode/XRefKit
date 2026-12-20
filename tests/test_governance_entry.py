@@ -71,7 +71,7 @@ def approval(packet, receipt):
     })
 
 
-@pytest.mark.parametrize("kind", ["skill", "knowledge", "native_skill"])
+@pytest.mark.parametrize("kind", ["skill", "knowledge", "native_skill", "pending_knowledge"])
 def test_real_overlay_intake_dispatch_activation_and_drift(case, kind):
     from test_skill_edits import _repo
     from xrefkit.mcp.catalog import XRefCatalog
@@ -94,6 +94,19 @@ def test_real_overlay_intake_dispatch_activation_and_drift(case, kind):
         staged = catalog.create_local_knowledge(identity, "<!-- xid: LOCAL-KNOWLEDGE -->\n# Local\n")
         target = staged["path"]
     assert staged["active"] is False
+    if kind == "pending_knowledge":
+        import hashlib
+        from xrefkit.mcp import knowledge_edits as edits
+        kind = "knowledge"
+        registry = edits.load_registry(root)
+        old = registry[identity]
+        old.update(active=True, accepted_files={target: hashlib.sha256((root / target).read_bytes()).hexdigest()})
+        target = ".xrefkit/knowledge-edits/later.md"
+        body = b"<!-- xid: LOCAL-KNOWLEDGE -->\n# Revision two\n"
+        (root / target).write_bytes(body)
+        old["pending_revision"] = {"path": target, "content_hash": hashlib.sha256(body).hexdigest()}
+        edits._write_registry(root, registry)
+        assert edits.local_files(root)[0][1] != root / target
     intake = catalog.prepare_update_gate(kind, identity, log="work/run.md",
         binding_request=request, specialist_evidence=["work/specialist.md"])
     assert intake["dispatch_required"] and intake["dispatch_owner"] == "client_host"
@@ -125,6 +138,8 @@ def test_real_overlay_intake_dispatch_activation_and_drift(case, kind):
     result = activate(identity, packet=packet, receipt=receipt, host_verifier=HmacHumanApprovalVerifier(HOST_KEY),
         approval_verifier=HmacHumanApprovalVerifier(HUMAN_KEY), approval_assertion=assertion)
     assert result["active"] is True
+    if kind == "knowledge":
+        assert result["path"] == target and "pending_revision" not in result
     if kind == "skill":
         assert catalog.get_skill(identity)["zone_metadata"]["local_edit"] is True
     else:
