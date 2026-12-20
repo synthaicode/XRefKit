@@ -40,7 +40,7 @@ def helpers():
         return SimpleNamespace(**runpy.run_path(str(path)))
 
     return (load(root / "tests/test_runtime_control.py"), load(pm / "test_process.py"),
-            load(pm / "test_pm_runtime_bridge.py"), load(desktop / "test_desktop_runtime_bridge.py"),
+            load(root / "tests/test_pm_runtime_bridge.py"), load(desktop / "test_desktop_runtime_bridge.py"),
             runtime_bridge.ManagedDesktop)
 
 

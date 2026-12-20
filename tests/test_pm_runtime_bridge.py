@@ -19,7 +19,7 @@ DAY = "2026-12-03"
 def project(tmp_path, monkeypatch):
     monkeypatch.setenv("XREFKIT_PM_OPEN_PROGRESS", "0")
     # Reuse the reviewed schedules without relying on tests being a package.
-    fixtures = runpy.run_path(str(Path(__file__).with_name("test_process.py")))
+    fixtures = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packages" / "xrefkit-skills-project-management" / "tests" / "test_process.py"))
 
     def create(version):
         plan = fixtures["block_plan" if version == 2 else "plan_fixture"](tmp_path)

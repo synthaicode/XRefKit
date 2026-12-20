@@ -28,10 +28,10 @@ Windows 11 build 26300, Python 3.12.9, SQLite 3.45.3, pytest 9.1.1. Use an isola
 
 ```powershell
 $env:PYTHONPATH="$PWD;$PWD/packages/xrefkit-skills-project-management/src;$PWD/packages/xrefkit-openai-runtime/src;$PWD/packages/xrefkit-skills-brownfield/src"
-python -B -m pytest -p no:cacheprovider -q tests/test_runtime_host.py tests/test_runtime_control.py tests/test_runtime_control_integration.py packages/xrefkit-openai-runtime/tests packages/xrefkit-skills-project-management/tests --junitxml=final.xml --tb=short
+python -B -m pytest -p no:cacheprovider -q tests/test_pm_runtime_bridge.py tests/test_runtime_host.py tests/test_runtime_control.py tests/test_runtime_control_integration.py packages/xrefkit-openai-runtime/tests packages/xrefkit-skills-project-management/tests --junitxml=final.xml --tb=short
 ```
 
-The command passed 884 tests and 305 subtests in 339.33 seconds with zero failures or skips. The original JUnit file has SHA-256 `94f7810dcbc902107af6350f052853dae88d8dc7207280048226244a36713bcd`. It is retained locally. Each ID below selects the matching JUnit test names in the five runtime control, integration, host and bridge test files. To repeat a row, append `-k T01` with its ID to the command. All rows passed in this environment. The 186 distinct new cases include multi-ID checks, so rows overlap.
+At the tested revision the PM bridge tests were collected from the PM package directory. The command above uses their current location. The run passed 884 tests and 305 subtests in 339.33 seconds with zero failures or skips. The original JUnit file has SHA-256 `94f7810dcbc902107af6350f052853dae88d8dc7207280048226244a36713bcd`. It is retained locally. Each ID below selects the matching JUnit test names in the five runtime control, integration, host and bridge test files. To repeat a row, append `-k T01` with its ID to the command. All rows passed in this environment. The 186 distinct new cases include multi-ID checks, so rows overlap.
 
 | ID | Passed | Verified behavior | Evidence boundary |
 | --- | ---: | --- | --- |
@@ -62,6 +62,8 @@ The command passed 884 tests and 305 subtests in 339.33 seconds with zero failur
 - Independent review identified five additional counterexamples. Eight negative variants failed before correction and the positive control passed. All nine passed after binding external IDs and settlement authority, retaining unknown outcomes, separating monitor proof and requiring residual investigation artifacts.
 - The staged checks ran T01–T09, then T10–T12 and T16, then T13–T15 and T19, then T17–T20. The integration exercises two real PM journal versions and local Desktop billing with a scripted provider. The runbook smoke restored an online SQLite backup to a new file with matching monitor health. A separate Windows Python monitor exited after committing a probe. The first reservation succeeded, the controller could not refresh proof, and a new reservation after 3.25 seconds was held under a three-second lab freshness limit.
 - The full run preceded a packaging-only change to runtime_build.py and its exact inventory test. The initial Runtime wheel lacked runtime_bridge.py. At `56a9285f`, `python -B -m pytest -p no:cacheprovider -q packages/xrefkit-openai-runtime/tests/test_runtime_distribution.py` passed all four checks, including source archive and rebuilt wheel. Ran `python -B -m build --wheel --no-isolation` per package in a clean Git export and verified Core host.py and both package bridges in the three wheels. No package was published.
+
+- The published PM compatibility run exposed that released PM wheels lack the new bridge module. Moved the 23 new PM bridge cases to the repository suite and updated two fixture paths. All 186 runtime control and integration cases passed again, with no skips. The existing published package tests are unchanged. Reference validation reported zero issues.
 
 ## Unverified before deployment
 
