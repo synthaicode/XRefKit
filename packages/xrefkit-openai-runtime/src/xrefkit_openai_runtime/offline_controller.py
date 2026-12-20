@@ -67,6 +67,54 @@ class ControllerLimits:
             raise ValueError("Reservation and no-progress limits must be positive")
 
 
+def controller_signals(
+    limits: ControllerLimits, *, operation: Operation | None, tick: int, cancelled: bool,
+    tool_count: int, provider_count: int, stalled: int, input_restrictions: tuple[str, ...],
+    work_headroom: int | None, parent_headroom: int | None, reserved: bool = False,
+    unresolved: bool = False, authority_operation: Operation | None = None,
+    fragment_restrictions: tuple[str, ...] = (), tool_receipt: bool = False,
+) -> tuple[str, ...]:
+    """Evaluate an explicit observation in controller priority order without reading a ledger."""
+    signals = []
+    if cancelled:
+        signals.append("cancelled")
+    permitted = operation or authority_operation
+    restrictions = set(input_restrictions) | set(fragment_restrictions)
+    relevant = {"assignment", "guard"}
+    if permitted in ("provider", "continuation"):
+        relevant.update(("provider", "recipient"))
+    if permitted in ("tool", "continuation") or tool_receipt:
+        relevant.update(("egress", "recipient"))
+    if permitted == "tool" or tool_receipt:
+        relevant.add("tool")
+    if relevant & restrictions:
+        signals.append("stop_authority")
+    if unresolved or authority_operation is not None and "observation" in fragment_restrictions:
+        signals.append("hold_reconciliation")
+    if operation is not None and "intent" in restrictions:
+        signals.append("hold_journal")
+    if operation is not None and {"capture", "context"} & restrictions:
+        signals.append("hold_context")
+    if tick >= limits.deadline_tick_exclusive:
+        signals.append("stop_deadline")
+    if operation == "tool" and tool_count >= min(1, limits.max_tool_entries):
+        signals.append("stop_attempt_limit")
+    if operation in ("provider", "continuation") and provider_count >= limits.max_provider_entries:
+        signals.append("stop_attempt_limit")
+    if "headroom" in restrictions:
+        signals.append("hold_headroom")
+    elif operation is not None:
+        if work_headroom is None or parent_headroom is None:
+            signals.append("hold_headroom")
+        elif min(work_headroom, parent_headroom) < (
+            0 if reserved else limits.reservation_units_per_entry
+        ):
+            signals.append("stop_budget")
+    if stalled >= limits.max_consecutive_no_progress_decision_ticks:
+        signals.append("stop_no_progress")
+    return tuple(signals)
+
+
 @dataclass(frozen=True)
 class ControllerBinding:
     assignment: AssignmentRef
@@ -765,47 +813,20 @@ class OfflineController:
         authority_operation: Operation | None = None, progress: int | None = None,
         fragment_restrictions: tuple[str, ...] = (), tool_receipt: bool = False,
     ) -> tuple[str, ...]:
-        limits = self._binding.limits
-        signals = []
-        if self._cancel_requested:
-            signals.append("cancelled")
-        permitted = operation or authority_operation
-        restrictions = set(self._input_restrictions(state)) | set(fragment_restrictions)
-        relevant = {"assignment", "guard"}
-        if permitted in ("provider", "continuation"):
-            relevant.update(("provider", "recipient"))
-        if permitted in ("tool", "continuation") or tool_receipt:
-            relevant.update(("egress", "recipient"))
-        if permitted == "tool" or tool_receipt:
-            relevant.add("tool")
-        if relevant & restrictions:
-            signals.append("stop_authority")
-        if unresolved or authority_operation is not None and "observation" in fragment_restrictions:
-            signals.append("hold_reconciliation")
-        if operation is not None and "intent" in restrictions:
-            signals.append("hold_journal")
-        if operation is not None and {"capture", "context"} & restrictions:
-            signals.append("hold_context")
-        if self._tick >= limits.deadline_tick_exclusive:
-            signals.append("stop_deadline")
-        if operation == "tool" and self._tool_count >= min(1, limits.max_tool_entries):
-            signals.append("stop_attempt_limit")
-        if operation in ("provider", "continuation") and len(self._provider) >= limits.max_provider_entries:
-            signals.append("stop_attempt_limit")
-        if "headroom" in restrictions:
-            signals.append("hold_headroom")
-        elif operation is not None:
-            budget_action = reserved_action or self._build_action(self._entry(operation), b"")
-            snapshot = self._budget.snapshot(budget_action)
-            if snapshot.work.headroom is None or snapshot.parent.headroom is None:
-                signals.append("hold_headroom")
-            elif min(snapshot.work.headroom, snapshot.parent.headroom) < (
-                0 if reserved_action is not None else limits.reservation_units_per_entry
-            ):
-                signals.append("stop_budget")
-        if (self._stalled if progress is None else progress) >= limits.max_consecutive_no_progress_decision_ticks:
-            signals.append("stop_no_progress")
-        return tuple(signals)
+        restrictions = tuple(self._input_restrictions(state))
+        work = parent = None
+        if operation is not None and "headroom" not in restrictions + fragment_restrictions:
+            action = reserved_action or self._build_action(self._entry(operation), b"")
+            snapshot = self._budget.snapshot(action)
+            work, parent = snapshot.work.headroom, snapshot.parent.headroom
+        return controller_signals(
+            self._binding.limits, operation=operation, tick=self._tick, cancelled=self._cancel_requested,
+            tool_count=self._tool_count, provider_count=len(self._provider),
+            stalled=self._stalled if progress is None else progress, input_restrictions=restrictions,
+            work_headroom=work, parent_headroom=parent, reserved=reserved_action is not None,
+            unresolved=unresolved, authority_operation=authority_operation,
+            fragment_restrictions=fragment_restrictions, tool_receipt=tool_receipt,
+        )
 
     def step(
         self, tick: int, state: CurrentState, *, start: bool = False,

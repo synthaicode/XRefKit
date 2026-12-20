@@ -19,6 +19,7 @@ PUBLIC_MODULES = {
     "desktop_dispatch", "desktop_handoff", "desktop_host", "desktop_launcher",
     "desktop_policy", "desktop_reconcile", "desktop_responses", "desktop_setup",
     "desktop_stop_watch", "direct", "distribution",
+    "runtime_bridge",
 }
 PUBLIC_ASSETS = {
     "windows_profile/core-lock.json", "windows_profile/startup-contract.md",
