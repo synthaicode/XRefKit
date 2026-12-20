@@ -6,6 +6,7 @@ does not issue permits, enable a transport, or maintain a second billing ledger.
 
 from collections.abc import Mapping
 from contextlib import closing
+from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -167,10 +168,16 @@ class DesktopBridge:
             # Earlier probes run inside Desktop's reservation transaction.
             if bound:
                 with self._open() as db:
-                    if not db.execute("""
-                        SELECT 1 FROM desktop_runtime_call_v1
-                        WHERE execution=? AND digest=? AND stop_requested=0
-                    """, (execution, digest)).fetchone():
+                    binding = db.execute("""
+                        SELECT b.stop_requested FROM desktop_runtime_call_v1 b
+                        JOIN desktop_request_v1 q USING (execution, thread, turn)
+                        JOIN desktop_owner_v1 o USING (execution, owner)
+                        WHERE b.execution=? AND b.digest=?
+                          AND b.call_id=? AND b.thread=? AND b.turn=? AND b.owner=?
+                    """, (execution, digest, call["call_id"], *origin)).fetchone()
+                    if binding is None:
+                        reasons.append("binding_unconfirmed")
+                    elif binding[0]:
                         reasons.append("stop_requested")
             return not reasons
 
@@ -205,7 +212,7 @@ class DesktopBridge:
             return _reply(execution, "unknown", "dispatch_unconfirmed")
         return self.status(execution)
 
-    def _snapshot(self, execution):
+    def _snapshot(self, execution, origin=None):
         """Read the mapping and original attempt in one consistent local snapshot."""
         with self._open() as db:
             db.execute("BEGIN")
@@ -215,7 +222,8 @@ class DesktopBridge:
                 JOIN desktop_owner_v1 o USING (execution, owner)
                 WHERE b.execution=?
             """, (execution,)).fetchone()
-            if row is None:
+            if row is None or (origin is not None and
+                               (row["thread"], row["turn"], row["owner"]) != origin):
                 return None, _reply(execution, "unknown", "binding_unconfirmed")
             attempt = row["physical_attempt"]
             reply = _reply(execution, physical_attempt_id=attempt, generation=row["generation"],
@@ -242,17 +250,17 @@ class DesktopBridge:
                     reply.update(status="settled", outcome="success" if state == "completed" else state)
             return row, reply
 
-    def status(self, external_id: str) -> dict:
+    def status(self, external_id: str, *, origin=None) -> dict:
         """Read local status without provider calls, schema changes or audit writes."""
         try:
-            return self._snapshot(external_id)[1]
+            return self._snapshot(external_id, origin)[1]
         except (sqlite3.Error, OSError):
             return _reply(external_id, "unknown", "journal_unavailable")
 
-    def lookup(self, external_id: str) -> dict:
+    def lookup(self, external_id: str, *, origin=None) -> dict:
         """Retrieve only the recorded response and let Desktop audit and settle it."""
         try:
-            row, reply = self._snapshot(external_id)
+            row, reply = self._snapshot(external_id, origin)
             if not reply["receipt_id"] or reply["status"] != "unknown":
                 return reply
             retrieve = getattr(self.host, "retrieve", None)
@@ -260,17 +268,17 @@ class DesktopBridge:
                 return dict(reply, reasons=["retrieval_unavailable"])
             result = reconcile_usage(self.journal, external_id, row["thread"], row["turn"], row["owner"],
                                      retrieve)
-            reply = self.status(external_id)
+            reply = self.status(external_id, origin=origin)
             if reply["status"] == "unknown" and result.get("reason"):
                 reply["reasons"] = [result["reason"]]
             return reply
         except (sqlite3.Error, OSError):
             return _reply(external_id, "unknown", "reconciliation_unavailable")
 
-    def cancel(self, external_id: str) -> dict:
+    def cancel(self, external_id: str, *, origin=None) -> dict:
         """Persist stop intent once. Only reconciliation can confirm a terminal result."""
         try:
-            row, reply = self._snapshot(external_id)
+            row, reply = self._snapshot(external_id, origin)
             if row is None or reply["status"] != "unknown":
                 return reply
             with self._open("rw") as db, db:
@@ -298,3 +306,139 @@ class DesktopBridge:
             return dict(reply, status="stop_requested")
         except (sqlite3.Error, OSError, ValueError):
             return _reply(external_id, "unknown", "cancellation_unconfirmed")
+
+
+def _valid_evidence(evidence, outcome):
+    """Limit journal data to verification references and the PM task receipt."""
+    if evidence.keys() - {"pm_result", "verified", "evidence_refs"}:
+        return False
+    refs = evidence.get("evidence_refs")
+    verified = evidence.get("verified", {})
+    if (not isinstance(refs, list) or not all(map(_name, refs))
+            or not isinstance(verified, dict)
+            or not all(_name(k) and _name(v) for k, v in verified.items())):
+        return False
+    if "pm_result" not in evidence:
+        return True
+    pm = evidence["pm_result"]
+    fields = {"dispatch_id", "status", "finished_on", "reason", "evidence_refs",
+              "skill_run", "products"}
+    if (outcome != "success" or not isinstance(pm, dict) or pm.keys() - fields
+            or not _name(pm.get("dispatch_id")) or pm.get("status") not in ("done", "blocked")
+            or pm.get("evidence_refs") != refs or not refs
+            or any(not _name(pm[k]) for k in ("finished_on", "reason") if k in pm)):
+        return False
+    products = pm.get("products", {})
+    if not isinstance(products, dict) or not all(map(_name, products)):
+        return False
+    files = list(products.values())
+    if "skill_run" in pm:
+        files.append(pm["skill_run"])
+    return all(isinstance(item, dict) and item.keys() == {"path", "sha256"}
+               and all(map(_name, item.values())) for item in files)
+
+
+class ManagedDesktop:
+    """Expose an admitted Desktop request to Control without sharing its contents.
+
+    The host authenticates the permit and fixes the authorized origin. Its
+    assignment callback supplies only request_id and text. The result callback
+    supplies journal-safe PM evidence for the original, settled call.
+    """
+
+    def __init__(self, bridge: DesktopBridge, *, origin, assignment, result):
+        if (not isinstance(origin, (tuple, list)) or len(origin) != 3
+                or not all(map(_name, origin))):
+            raise ValueError("Desktop origin required")
+        self._bridge = bridge
+        self._origin = tuple(origin)
+        self._assignment = assignment
+        self._result = result
+
+    @property
+    def capabilities(self) -> dict:
+        """Report current host measurements without exposing mutable host state."""
+        measured = getattr(self._bridge.host, "capabilities", None)
+        if not isinstance(measured, Mapping):
+            return {}
+        features = ("stop", "tools", "artifacts", "writes", "tokens", "microUSD")
+        snapshot = {key: measured[key] for key in features if key in measured}
+        if not callable(getattr(self._bridge.host, "cancel", None)):
+            snapshot["stop"] = False
+        return snapshot
+
+    def start(self, call: dict, permit: dict) -> dict:
+        """Resolve private inputs locally and use Desktop's durable send claim."""
+        held = {"status": "held", "reasons": ["binding_unconfirmed"]}
+        if not isinstance(call, Mapping) or not isinstance(permit, Mapping):
+            return held
+        public = deepcopy(dict(call))
+        authorization = deepcopy(dict(permit))
+        cid = public.get("call_id")
+        binding = dict(zip(("thread", "turn", "owner"), self._origin))
+        binding["call_id"] = cid
+        generation = authorization.get("generation")
+        if (authorization.get("status") != "allowed" or not _name(cid)
+                or not all(_name(public.get(k)) for k in ("external_id", "attempt_id", "model"))
+                or not (_name(generation) or type(generation) is int and 0 < generation < 2**63)
+                or authorization.get("independent", False) is not False
+                or any(source.get(k, v) != v for source in (public, authorization)
+                       for k, v in binding.items())
+                or "text" in public or "request_id" in public):
+            return held
+        authorization.update(binding)
+        authorization.setdefault("required", public.get("required", []))
+        try:
+            reasons = self._bridge._obstructions(authorization, self._origin, public.get("quote"))
+            if reasons:
+                return {"status": "held", "reasons": reasons}
+            private = dict(self._assignment(cid))
+        except Exception:
+            # Host exceptions can contain request material.
+            return {"status": "held", "reasons": ["assignment_unconfirmed"]}
+        if set(private) != {"request_id", "text"} or not all(map(_name, private.values())):
+            return held
+        try:
+            reply = self._bridge.start(public | private, authorization)
+        except Exception:
+            # A provider error may occur after submission.
+            return {"status": "unknown"}
+        if reply["status"] == "held":
+            return {key: reply[key] for key in ("status", "settlement", "reasons")}
+        acknowledged = (reply["status"] == "settled"
+                        or reply.get("provider_status") in ("queued", "in_progress"))
+        if (acknowledged and reply.get("receipt_id") and reply.get("call_id") == cid
+                and reply.get("external_id") == public["external_id"]
+                and reply.get("attempt_id") == public["attempt_id"]
+                and reply.get("generation") == generation):
+            return {"status": "running", "external_id": reply["external_id"]}
+        return {"status": "unknown"}
+
+    def lookup(self, external_id: str) -> dict:
+        """Reconcile the original receipt and project only authorized result fields."""
+        try:
+            receipt = self._bridge.lookup(external_id, origin=self._origin)
+        except Exception:
+            return {"status": "unknown"}
+        if receipt["settlement"] == "unsent":
+            return {key: receipt[key] for key in ("status", "settlement", "reasons")}
+        if receipt["status"] != "settled":
+            return {"status": "unknown"}
+        try:
+            view = deepcopy(receipt)
+            evidence = deepcopy(dict(self._result(receipt["call_id"], view)))
+        except Exception:
+            return {"status": "unknown"}
+        if (view != receipt or not _valid_evidence(evidence, receipt["outcome"])
+                or self._bridge.status(external_id, origin=self._origin) != receipt):
+            return {"status": "unknown"}
+        result = {key: receipt[key] for key in ("external_id", "receipt_id", "usage", "outcome")}
+        return result | evidence
+
+    def cancel(self, external_id: str) -> dict:
+        """Request cancellation without treating a request as proof of stopping."""
+        try:
+            reply = self._bridge.cancel(external_id, origin=self._origin)
+        except Exception:
+            return {"status": "unknown"}
+        return {"status": "requested" if reply["status"] == "stop_requested" else "unknown"}
