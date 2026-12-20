@@ -213,7 +213,7 @@ class Core:
 
 
 class Lab:
-    def __init__(self, root, **policy):
+    def __init__(self, root, *, bootstrap_monitor=True, **policy):
         self.root = root
         self.now = T
         self.id_file = root / "ids.json"
@@ -234,6 +234,8 @@ class Lab:
                            delegate_at=10, decide_at=20, owner="owner", delegate="backup",
                            summary=False, omission=[], rules_rev="r1") | policy
         self.db = root / "control.sqlite"
+        if bootstrap_monitor and not self.db.exists():
+            self.monitor()
         self.c = self.connect()
 
     def new_id(self, kind):
@@ -275,6 +277,10 @@ class Lab:
         return Control(self.db, clock=lambda: self.now, ids=self.new_id,
                        policy=self.policy, ports=ports)
 
+    def monitor(self):
+        with closing(self.connect("monitor")) as monitor:
+            monitor.tick("monitor")
+
     def update(self):
         with closing(self.connect("updater")) as updater:
             updater.tick("updater")
@@ -310,9 +316,12 @@ class Lab:
         while self.now < target:
             self.now = min(target, self.now + 10)
             if "monitor" not in self.down:
-                self.c.tick("monitor")
+                self.monitor()
         for component in components:
-            self.c.tick(component)
+            if component == "monitor":
+                self.monitor()
+            else:
+                self.c.tick(component)
 
     def overview(self):
         return self.c.get_overview("C1")
@@ -482,6 +491,52 @@ def test_T01_recover(tmp_path, cut):
         h.c.close()
 
 
+@pytest.mark.parametrize("order", [(OTHER, KEY), (KEY, OTHER)])
+def test_T01_external_id_bound_before_start(lab, order):
+    h = lab()
+    h.submit()
+    h.submit(2)
+    h.provider.lost = True
+    h.start()
+    h.provider.answers["ext-c1"] = result()
+    h.reopen()
+    conflict = h.c.reserve(OTHER, call("c2", external_id="ext-c1"))
+    assert conflict["status"] == "held", conflict
+    assert not h.work(2)["calls"] and h.totals(2)["reserved"] == 0
+    for key in order:
+        before = len(h.provider.lookups)
+        h.c.reconcile(key)
+        assert h.provider.lookups[before:] == (["ext-c1"] if key == KEY else [])
+    assert not h.provider.cancels
+    assert [s["call_id"] for s in h.provider.starts] == ["c1"]
+    assert h.acceptance("eligible")["result"] == result()
+    h.acceptance("held", OTHER)
+    assert not h.c.get_status(OTHER).get("result")
+    assert h.totals()["used"] == h.totals(1)["used"] == 45
+    assert h.totals(2)["used"] == h.totals()["reserved"] == 0
+
+
+def test_T01_metered_unknown_needs_terminal_receipt(lab):
+    h = lab()
+    h.submit()
+    h.provider.lost = True
+    h.start()
+    h.provider.answers["ext-c1"] = dict(status="unknown", usage={"microUSD": 45})
+    h.c.reconcile(KEY)
+    h.reopen()
+    assert h.c.get_status(KEY)["status"] == "unknown" and h.work()["unresolved"]
+    assert h.totals()["used"] == h.totals(1)["used"] == 45
+    h.acceptance("held")
+    denied(h.c.reserve(KEY, call("c2")))
+    h.provider.answers["ext-c1"] = result()
+    h.c.reconcile(KEY)
+    assert h.provider.lookups == ["ext-c1"] * 2 and len(h.provider.starts) == 1
+    assert not h.work()["unresolved"]
+    assert h.acceptance("eligible")["result"] == result()
+    for n in (0, 1):
+        assert h.totals(n)["used"] == 45 and h.totals(n)["reserved"] == 0
+
+
 def test_T02_replay(lab):
     views = []
     for order in ([1, 3, 3, 2], [1, 2, 3]):
@@ -506,6 +561,22 @@ def test_T02_replay(lab):
 
 
 BUDGET = dict(case={"microUSD": 100}, work={"microUSD": 80})
+
+
+def test_T03_worker_cannot_settle_running_call(lab):
+    h = lab()
+    h.submit()
+    gen = h.start()
+    with closing(h.connect("worker")) as worker:
+        denied(worker.record_result("c1", gen, result(cost=0)))
+    assert h.c.get_status(KEY)["status"] == "running" and not h.events("result")
+    h.acceptance("held")
+    for n in (0, 1):
+        assert h.totals(n)["reserved"] == 60 and h.totals(n)["used"] == 0
+    h.c.record_result("c1", gen, result())
+    assert h.acceptance("eligible")["result"] == result()
+    for n in (0, 1):
+        assert h.totals(n)["used"] == 45 and h.totals(n)["reserved"] == 0
 
 
 @pytest.mark.parametrize("first", [0, 1, 2], ids=["race", "W1", "W2"])
@@ -714,11 +785,29 @@ def test_T05_progress(lab, change):
     h.start("c2", OTHER)
 
 
+def test_T06_controller_cannot_supply_monitor_proof(lab):
+    h = lab(bootstrap_monitor=False)
+    h.submit()
+    denied(h.c.reserve(KEY, call()))
+    denied(h.c.tick("monitor"))
+    assert h.overview()["health"]["last_good"] is None
+    assert not h.events("reserved") and not h.provider.starts
+    h.monitor()
+    assert h.overview()["health"]["last_good"] == T
+    for second in (10, 20, 30):
+        h.now = T + second
+        h.c.tick("controller")
+        denied(h.c.tick("monitor"))
+        assert h.overview()["health"]["last_good"] == T
+    denied(h.c.reserve(KEY, call("c2")))
+    assert not h.events("reserved") and not h.provider.starts
+
+
 @pytest.mark.parametrize("fault", ["pm", "monitor", "controller", "persistence", "db", "idle"])
 def test_T06_outage(lab, fault):
     h = lab(lease=30, stall=120)
     h.event("probe", {"watermark": 7})
-    h.c.tick("monitor")
+    h.monitor()
     h.reopen()
     assert h.overview()["health"]["watermark"] == 7
     if fault == "idle":
@@ -757,7 +846,7 @@ def test_T06_outage(lab, fault):
     h.now = T + 40
     for _ in range(2):
         h.reopen()
-        h.c.tick("monitor")
+        h.monitor()
         denied(h.c.reserve(KEY, call("restart")))
     assert h.overview()["health"]["blind_intervals"] == [[T, T + 40]]
     if fault == "db":
@@ -772,14 +861,14 @@ def test_T06_outage(lab, fault):
 def test_T06_restart_without_outstanding_call(lab, blind):
     h = lab(stall=120)
     h.event("probe", {"watermark": 7})
-    h.c.tick("monitor")
+    h.monitor()
     h.submit()
     if blind:
         h.down.add("monitor")
     h.at(40)
     h.down.clear()
     h.reopen()
-    h.c.tick("monitor")
+    h.monitor()
     if blind:
         denied(h.c.reserve(KEY, call()))
         assert not h.events("reserved") and not h.provider.starts
@@ -802,7 +891,7 @@ def authorize(h, iid):
     decision = h.c.decide(iid, 1, "resume", {"rule": "unsafe"})
     h.actor = "controller"
     h.event("resolved", {"rule": "unsafe"})
-    h.c.tick("monitor")
+    h.monitor()
     return decision["decision_id"]
 
 
@@ -1372,6 +1461,27 @@ def test_T17_omission(lab, mode, scope, cost):
     h.acceptance("held")
 
 
+@pytest.mark.parametrize("missing", [("B",), ("E",), ("B", "E"), ()])
+def test_T17_partial_requires_investigation_outputs(lab, missing):
+    h = lab(omission=["Graph"])
+    h.core.valid = validity("partial", ["A"], "boundary_affected")
+    h.submit(knowledge=knowledge())
+    gen = h.start(stage="analysis", quote={"tokens": 9})
+    assert h.provider.starts[0]["scope"] == ["B", "E"]
+    outputs = {k: FULL[k] for k in ("B", "E") if k not in missing}
+    h.c.record_result("c1", gen, result(usage={"tokens": 5}, artifacts=outputs))
+    h.reopen()
+    assert h.totals(1, "tokens")["used"] == 5
+    stages = ("review", "test", "approval")
+    assert set(h.work()["remaining_stages"]) == set(stages)
+    for stage in stages:
+        gen = h.start(stage, stage=stage)
+        h.c.record_result(stage, gen, result(stage))
+    assert not h.work()["remaining_stages"]
+    assert h.work()["artifacts"] == {"A": "a1", **outputs}
+    h.acceptance("held" if missing else "eligible")
+
+
 def test_T17_changed_manifest(lab):
     h = lab(omission=["Graph"], case={"tokens": 5})
     h.core.valid = validity("partial", ["A"], "boundary_affected")
@@ -1455,7 +1565,7 @@ def test_T19_split(lab):
     stage(h, links=["service", "index"])
     linked = proposal(links=["service", "index"])
     approve(h, candidate=linked["candidate"], request_hash=linked["request_hash"])
-    h.c.tick("monitor")
+    h.monitor()
     h.acceptance("held")
     split = h.work()["publication"]
     assert split["expected"] == 2 and split["observed"] == h.core.generations
@@ -1478,7 +1588,7 @@ def test_T19_split(lab):
         h.core.current[field] = original
     for _ in range(2):
         h.update()
-        h.c.tick("monitor")
+        h.monitor()
         h.acceptance("eligible")
     assert len(h.core.entries("activate")) == 1
     assert h.work()["publication"]["observed"]["index"] == 2
