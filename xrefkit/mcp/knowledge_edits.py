@@ -96,7 +96,8 @@ def _create_local_knowledge(root: Path, *, xid: str, content: str,
     if not content.strip():
         raise ValueError("Knowledge content must not be empty")
     edits = load_registry(root)
-    if xid in edits and edits[xid].get("active", True) is True:
+    if xid in edits and (edits[xid].get("active", True) is True or "revision" in edits[xid]
+                         or "pending_revision" in edits[xid]):
         raise ValueError(f"active local Knowledge already exists: {xid}")
     name = _safe_name(filename or xid)
     if not name.lower().endswith(".md"):
@@ -120,6 +121,98 @@ def _create_local_knowledge(root: Path, *, xid: str, content: str,
     edits[xid] = record
     _write_registry(root, edits)
     return {**record, "created": True}
+
+
+def _revision(content_hash: str, metadata: dict) -> str:
+    data = json.dumps([content_hash, metadata], sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _verify_publication(root: Path, record: dict, expected_revision: str) -> None:
+    if (not expected_revision or record.get("active") is not True
+            or (record.get("revision") or record.get("content_hash")) != expected_revision):
+        raise ValueError("stale expected_revision")
+    path = record["path"]
+    body = _local_path(root, path).read_bytes()
+    content_hash = hashlib.sha256(body).hexdigest()
+    if record.get("accepted_files", {}).get(path) != content_hash:
+        raise ValueError("published Knowledge changed")
+    if "revision" in record and _revision(content_hash, record["metadata"]) != expected_revision:
+        raise ValueError("published Knowledge metadata changed")
+
+
+def review_candidate(root: Path, record: dict) -> dict:
+    """Resolve the exact staged bundle while the overlay registry lock is held."""
+    candidate = record.get("pending_revision", record)
+    if "pending_revision" in record:
+        _verify_publication(root, record, candidate["expected_revision"])
+        if candidate["xid"] != record["xid"]:
+            raise ValueError("revision identity mismatch")
+    if "revision" in candidate:
+        if candidate.get("active") is not False:
+            raise ValueError("no pending Knowledge revision")
+        body = _local_path(root, candidate["path"]).read_bytes()
+        content_hash = hashlib.sha256(body).hexdigest()
+        if (candidate["content_hash"] != content_hash
+                or _revision(content_hash, candidate["metadata"]) != candidate["revision"]
+                or first_xid(body.decode("utf-8")) != candidate["xid"]):
+            raise ValueError("Knowledge revision changed before activation")
+    return candidate
+
+
+def stage_local_knowledge(root: Path, *, xid: str, content: str,
+                          expected_revision: str | None, metadata: dict) -> dict:
+    """Stage a version without replacing the published reader target."""
+    from .audit import _process_lock
+    from ..skillrun import _atomic_write_text
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", xid) or first_xid(content) != xid:
+        raise ValueError("Knowledge content must declare the supplied XID")
+    if not isinstance(metadata, dict):
+        raise ValueError("Knowledge metadata must be an object")
+    content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    revision = _revision(content_hash, metadata)
+    (root / ".xrefkit").mkdir(parents=True, exist_ok=True)
+    with _process_lock(root / ".xrefkit" / "overlay-registry"):
+        edits = load_registry(root)
+        current = edits.get(xid)
+        if current is None:
+            if expected_revision is not None:
+                raise ValueError("stale expected_revision")
+        elif current.get("active"):
+            _verify_publication(root, current, expected_revision)
+            if current.get("revision") == revision:
+                return {**current, "catalog": "local", "status": "unchanged"}
+        elif expected_revision is not None or current.get("accepted_files"):
+            raise ValueError("inactive Knowledge cannot be revised")
+        if current and ("pending_revision" in current or not current.get("active")):
+            candidate = review_candidate(root, current)
+            if candidate.get("revision") != revision:
+                raise ValueError("conflicting pending_revision")
+            return {**candidate, "catalog": "local", "status": "staged"}
+
+        relative = CONTENT_RELATIVE / "revisions" / f"{revision}.md"
+        target = _local_path(root, relative)
+        if target != root.resolve() / relative:
+            raise ValueError("redirected Knowledge revision path")
+        if target.exists():
+            if target.read_bytes() != content.encode("utf-8"):
+                raise ValueError("Knowledge revision file conflict")
+        else:
+            _atomic_write_text(target, content)
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        candidate = {
+            "xid": xid, "active": False, "path": relative.as_posix(),
+            "domain": (current or {}).get("domain", "local"),
+            "content_hash": content_hash, "metadata": metadata,
+            "created_at": now, "updated_at": now, "revision": revision,
+            "expected_revision": expected_revision,
+            "source_kind": "local_revision" if current else "local_new",
+        }
+        edits[xid] = {**current, "pending_revision": candidate} if current else candidate
+        _write_registry(root, edits)
+        return {**candidate, "catalog": "local", "status": "staged"}
 
 
 def list_local_knowledge(root: Path) -> list[dict[str, Any]]:

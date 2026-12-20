@@ -85,7 +85,8 @@ class Knowledge:
                     items.setdefault(oid, dict(source=source, key=key, seq=seq, created=now,
                                                binding=digest(payload), item=select(payload,
                                                "observation_id call_id work_ref type summary evidence_ref "
-                                               "hash visibility xid revision logical_key skill_run")))
+                                               "hash visibility xid revision logical_key skill_run "
+                                               "conditions related_observation_ids")))
                 elif kind == "exclude":
                     j["exclusions"].append(dict(actor=actor, **select(payload, "observation_id reason")))
                 elif kind == "usage":
@@ -181,6 +182,7 @@ class Knowledge:
             with self.transaction("receipt") as s:
                 d = s.bucket("discovery")[k]
                 if (receipt.get("source") == source and receipt.get("observation_id") == oid
+                        and ("item_digest" not in receipt or receipt["item_digest"] == digest(item))
                         and receipt.get("hash") == item["hash"] and receipt.get("receipt_id")):
                     d["receipt"] = select(receipt, "source observation_id receipt_id hash")
                     s.log(d["key"], "receipt", self.clock(), d["receipt"])
@@ -196,6 +198,8 @@ class Knowledge:
         verdict = answer.get("verdict")
         valid = (verdict in ("reusable", "partial", "indeterminate", "no_match",
                              "reinvestigate", "prohibited")
+                 and all(isinstance(answer.get(k), list) and len(set(answer[k])) == len(answer[k])
+                         for k in ("reuse", "investigate"))
                  and not reuse & investigate and reuse | investigate == full
                  and len({p.get("xid") for p in pins}) == len(pins)
                  and (not reuse or (answer.get("decision_id") and pins and
@@ -291,7 +295,7 @@ class Knowledge:
         xid, rev = payload["xid"], payload["revision"]
         try:
             parents = self.ports["reader"].dependents(xid, rev)
-        except (OSError, KeyError, AttributeError):
+        except (OSError, KeyError, AttributeError, ValueError):
             parents = None
         with self.transaction() as s:
             keys = [j["key"] for j in s.jobs.values() if any(
@@ -423,11 +427,12 @@ class Knowledge:
                 self._incident(s, j, "stale_revision", now)
                 return held("stale_revision")
             reviews[op] = dict(key=logical, normalized=normalized, proposal=payload, origins=[rid],
-                               xid=identity.get("xid"), status="queued", scope=j["key"])
+                               generation=j["generation"], xid=identity.get("xid"), status="queued", scope=j["key"])
             j["review_key"] = op
             return {"status": "queued"}
         r = reviews.get(j.get("review_key"))
-        if not r or r["status"] != "prepared" or r["scope"] != j["key"]:
+        if (not r or r["status"] != "prepared" or r["scope"] != j["key"]
+                or r.get("generation") != j["generation"]):
             return held("review")
         if (payload.get("gate_id") != r["gate_id"] or payload.get("revision") != r["revision"]
                 or payload.get("request_hash") != r["proposal"]["request_hash"]):
@@ -462,64 +467,121 @@ class Knowledge:
             s.log(r["scope"], "publication", self.clock(), select(r, "status xid revision gate_id publication"))
             return True
 
+    def _may_write(self, name, status):
+        """Re-read the committed intent after any lookup and immediately before a mutation."""
+        health = self._health()
+        if (health.get("principal") != "updater" or health.get("down") != []
+                or not configured(self.policy) or self.policy.get("updates") is not True):
+            return False
+        with self.transaction() as s:
+            live = s.bucket("review")[name]
+            job = s.jobs[encode(live["scope"])]
+            last = s.health["last_good"]
+            return (live["status"] == status and live.get("generation") == job["generation"]
+                    and not job["holds"] and job.get("review_key") == name
+                    and "blind" not in s.health and last is not None and s.health.get("probe_id")
+                    and 0 <= self.clock() - last < self.policy["freshness"])
+
     def _update(self):
-        if (self._actor() != "updater" or not self.ports.get("updater")
-                or not configured(self.policy) or self.policy.get("updates") is False):
+        if self._actor() != "updater" or not self.ports.get("updater"):
             return held("authority")
+        enabled = configured(self.policy) and self.policy.get("updates") is True
         with self.transaction() as s:
             entries = list(s.bucket("review").items())
         for name, r in entries:
+            # Even a disabled updater must reconcile outstanding operations.
+            if not enabled and r["status"] not in ("staging", "reserved", "preparing", "unknown", "applied"):
+                continue
             try:
                 self._advance_review(name, r)
-            except (OSError, AttributeError, KeyError, TypeError):
+            except (OSError, AttributeError, KeyError, TypeError, ValueError):
                 # The last committed intent determines recovery, never exception text.
-                continue
-        return {"status": "processed"}
+                pass
+            with self.transaction("review_watch") as s:
+                live = s.bucket("review")[name]
+                if live["status"] in ("staging", "reserved", "preparing", "unknown", "applied", "conflict", "stale"):
+                    now = self.clock()
+                    if now >= live.setdefault("due_at", now + self.policy.get("decide_at", 0)):
+                        self._incident(s, s.jobs[encode(live["scope"])], "knowledge_reconciliation",
+                                       now, [name], block=False)
+        return {"status": "processed"} if enabled else held("authority")
+
+    @staticmethod
+    def _matches_operation(result, proposal):
+        return all(k not in result or result[k] == proposal.get(k)
+                   for k in ("operation_id", "request_hash", "xid", "revision") if k in proposal)
+
+    def _prepare_gate(self, name, proposal, *, recovering):
+        admin = self.ports["updater"]
+        gate = (admin.get_knowledge_operation(proposal["operation_id"]) if recovering
+                else {"status": "unexecuted"})
+        if not self._matches_operation(gate, proposal):
+            return
+        if gate.get("status") == "unexecuted":
+            if not self._may_write(name, "preparing"):
+                return
+            gate = admin.prepare_update_gate(proposal)
+        elif gate.get("request_hash") != proposal["request_hash"]:
+            return
+        if (gate.get("status") == "prepared" and gate.get("gate_id")
+                and self._matches_operation(gate, proposal)):
+            self._save_review(name, "preparing", status="prepared", gate_id=gate["gate_id"])
 
     def _advance_review(self, name, r):
         admin, reader = self.ports["updater"], self.ports["reader"]
         status = r["status"]
         if status == "preparing":
-            gate = admin.get_knowledge_operation(r["operation_id"])
-            if (gate.get("status") == "prepared" and gate.get("gate_id")
-                    and gate.get("request_hash") == r["proposal"]["request_hash"]):
-                self._save_review(name, status, status="prepared", gate_id=gate["gate_id"])
+            proposal = deepcopy(r["proposal"]) | select(r, "operation_id xid revision")
+            self._prepare_gate(name, proposal, recovering=True)
             return
-        if status in ("queued", "staging"):
+        if status in ("queued", "staging", "reserved"):
             proposal = deepcopy(r["proposal"])
-            response = None
-            if status == "staging":
-                response = admin.get_knowledge_operation(proposal["operation_id"])
-                if (response.get("status") in ("unknown", "unexecuted")
-                        or response.get("request_hash") != proposal["request_hash"]):
+            if r["xid"]:
+                proposal["xid"] = r["xid"]
+            if status == "reserved":
+                # A completed reservation is not itself an initial revision.
+                # Persist the distinct follow-up operation before issuing it.
+                if not self._may_write(name, status):
                     return
-            elif not self._save_review(name, status, status="staging"):
+                proposal["operation_id"] = self.ids("revision")
+                if not self._save_review(name, status, status="staging", revision_op=proposal["operation_id"]):
+                    return
+            elif status == "queued":
+                if not self._may_write(name, status) or not self._save_review(name, status, status="staging"):
+                    return
+            response = {"status": "unexecuted"}
+            if status == "staging":
+                proposal["operation_id"] = r.get("revision_op", proposal["operation_id"])
+                response = admin.get_knowledge_operation(proposal["operation_id"])
+                if (not self._matches_operation(response, proposal)
+                        or response.get("status") not in ("staged", "reserved", "unexecuted")
+                        or (response["status"] != "unexecuted"
+                            and response.get("request_hash") != proposal["request_hash"])):
+                    return
+            if response.get("status") == "unexecuted":
+                if not self._may_write(name, "staging"):
+                    return
+                response = (admin.stage_knowledge_revision(proposal) if r["xid"]
+                            else admin.stage_knowledge(proposal))
+            if not self._matches_operation(response, proposal) or response.get("status") == "unknown":
                 return
             if not r["xid"]:
-                if response is None:
-                    response = admin.stage_knowledge(proposal)
-                if response.get("catalog") != "local" or not response.get("xid"):
+                if (response.get("catalog") != "local" or not response.get("xid")
+                        or response.get("status") not in (None, "staged", "reserved")):
                     self._save_review(name, "staging", status="conflict")
                     return
                 if not response.get("revision"):
                     self._save_review(name, "staging", status="reserved", xid=response["xid"])
                     return
-            else:
-                proposal["xid"] = r["xid"]
-                if response is None:
-                    response = admin.stage_knowledge_revision(proposal)
-                if (response.get("status") != "staged" or response.get("xid") != r["xid"]
-                        or not response.get("revision")):
-                    self._save_review(name, "staging", status="conflict")
-                    return
+            elif (response.get("status") != "staged" or response.get("xid") != r["xid"]
+                  or not response.get("revision")):
+                self._save_review(name, "staging", status="conflict")
+                return
             proposal.update(select(response, "xid revision"))
             proposal["operation_id"] = self.ids("gate")
-            if not self._save_review(name, "staging", status="preparing",
-                                     **select(proposal, "xid revision operation_id")):
-                return
-            gate = admin.prepare_update_gate(proposal)
-            if gate.get("status") == "prepared" and gate.get("gate_id"):
-                self._save_review(name, "preparing", status="prepared", gate_id=gate["gate_id"])
+            if self._save_review(name, "staging", status="preparing",
+                                 **select(proposal, "xid revision operation_id")):
+                self._prepare_gate(name, proposal, recovering=False)
             return
         if status not in ("approved", "unknown", "applied", "published"):
             return
@@ -527,7 +589,11 @@ class Knowledge:
         if status in ("approved", "unknown"):
             response = (admin.get_knowledge_operation(approval["operation_id"]) if status == "unknown"
                         else {"status": "unexecuted"})
+            if not self._matches_operation(response, approval | {"xid": r["xid"]}):
+                return
             if response.get("status") == "unexecuted":
+                if not self._may_write(name, status):
+                    return
                 current = reader.readback(r["xid"])
                 if current.get("xid") != r["xid"] or current.get("revision") != approval["expected_revision"]:
                     self._save_review(name, status, status="stale")
@@ -541,6 +607,8 @@ class Knowledge:
                     live.update(status="unknown", sends=live.get("sends", 0) + 1)
                     s.log(r["scope"], "activation_intent", self.clock(),
                           select(approval, "operation_id request_hash revision"))
+                if not self._may_write(name, "unknown"):
+                    return
                 response = admin.activate_local_knowledge(dict(approval, xid=r["xid"]))
             if (response.get("status") != "applied" or response.get("request_hash") != approval["request_hash"]
                     or response.get("xid") != r["xid"] or response.get("revision") != r["revision"]):
@@ -562,4 +630,8 @@ class Knowledge:
             valid = (valid and current.get("service_xid") == r["xid"] and expected is not None
                      and all(observed.get(k) == expected for k in ("graph", "document", "service", "index")))
         publication = dict(xid=r["xid"], expected=expected, observed=observed, affected=affected)
+        previous = approval.get("expected_revision")
+        if valid and previous and status == "applied":
+            # Revalidation is read-only and can be replayed after a crash before publication.
+            self._invalidate({"xid": r["xid"], "revision": previous})
         self._save_review(name, status, status="published" if valid else "applied", publication=publication)

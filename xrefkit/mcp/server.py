@@ -112,6 +112,9 @@ def _with_control_reminder(result: dict[str, Any]) -> dict[str, Any]:
 _CLIENT_TOOLS_UNLOCKED_SESSIONS: "weakref.WeakSet[Any]" = weakref.WeakSet()
 _CONTEXT_CODEC: ContextTokenCodec | None = None
 _ADMIN_ONLY_INSTRUCTION_MARKERS = (
+    "stage_knowledge",
+    "stage_knowledge_revision",
+    "get_knowledge_operation",
     "prepare_skill_edit",
     "activate_skill_edit",
     "activate_local_knowledge",
@@ -248,7 +251,7 @@ def _require_client_tools_unlocked(ctx: Any, tool_name: str) -> None:
         )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, knowledge_host=None) -> int:
     parser = argparse.ArgumentParser(prog="xrefkit-mcp-server")
     parser.add_argument("--repo", required=True, help="Path to an XRefKit repository")
     parser.add_argument(
@@ -517,6 +520,45 @@ def main(argv: list[str] | None = None) -> int:
         return lambda function: function
 
     admin_tool = app.tool if args.profile == "admin" else hidden_admin_tool
+
+    from .knowledge_runtime import KnowledgeReader
+    knowledge_reader = (knowledge_host.reader(catalog) if knowledge_host is not None
+                        else KnowledgeReader(catalog))
+    knowledge_admin = (knowledge_host.updater(catalog)
+                       if args.profile == "admin" and knowledge_host is not None else None)
+
+    def authorized_updater(ctx, name):
+        _require_startup_loaded(ctx, name)
+        if knowledge_admin is None or _binding_for(ctx, run_registry) is None:
+            raise PermissionError("requires an isolated updater host and bound Skill Run")
+        return knowledge_admin
+
+    @app.tool()
+    def resolve_knowledge_identity(ctx: Context, query: dict[str, Any]) -> dict[str, Any]:
+        """Look up a published identity without reserving a new XID."""
+        _require_startup_loaded(ctx, "resolve_knowledge_identity")
+        return knowledge_reader.resolve_knowledge_identity(query)
+
+    @app.tool()
+    def check_knowledge_validity(ctx: Context, query: dict[str, Any]) -> dict[str, Any]:
+        """Check reuse against host-owned observations without starting work."""
+        _require_startup_loaded(ctx, "check_knowledge_validity")
+        return knowledge_reader.check_knowledge_validity(query)
+
+    @admin_tool()
+    def stage_knowledge(ctx: Context, proposal: dict[str, Any]) -> dict[str, Any]:
+        """Stage a new local identity under isolated updater authority."""
+        return authorized_updater(ctx, "stage_knowledge").stage_knowledge(proposal)
+
+    @admin_tool()
+    def stage_knowledge_revision(ctx: Context, proposal: dict[str, Any]) -> dict[str, Any]:
+        """Stage a revision while keeping the accepted version readable."""
+        return authorized_updater(ctx, "stage_knowledge_revision").stage_knowledge_revision(proposal)
+
+    @admin_tool()
+    def get_knowledge_operation(ctx: Context, operation_id: str) -> dict[str, Any]:
+        """Reconcile a managed operation without exposing the gate packet."""
+        return authorized_updater(ctx, "get_knowledge_operation").get_knowledge_operation(operation_id)
 
     @app.tool()
     def get_repository_identity() -> dict[str, str]:

@@ -19,6 +19,8 @@ def prepare_overlay_gate(root: Path, *, kind: str, identity: str, log: str,
         record = module.load_registry(root).get(identity)
         if record is None:
             raise ValueError("staged update not found")
+        if kind == "knowledge":
+            record = knowledge_edits.review_candidate(root, record)
         targets = sorted({record["overlay_meta_path"], record["overlay_skill_path"]} if kind == "skill" else {record["path"]})
         folder = root / "work" / "governance-intake" / str(uuid.uuid4())
         folder.mkdir(parents=True)

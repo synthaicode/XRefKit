@@ -2,6 +2,14 @@
 
 The opt-in local path passed the offline checks below. Production activation, live Knowledge changes and release are outside this change. See the [operator runbook](README.md).
 
+## Current settings and earlier results
+
+Use `xrefkit help --json` to discover settings and `xrefkit help updates`
+for the management boundary. The baseline below predates the
+[standard Knowledge adapters](KNOWLEDGE_PORTS.md). The local integration
+tests exercise Core storage, catalog activation with test credentials and
+a fresh reader. They do not certify live deployment.
+
 ## Scope and baseline
 
 Base main `1617629b7e53e3495f8d8ca68e66864b699d3a56`. Application and test run `0d910cc0`. Packaging follow-up `56a9285f`. Inspect the exact file list with `git diff --name-status 1617629b 56a9285f`. The integration wraps the PM runner seam. Existing unbound runners, external commands and direct MCP calls remain outside control. PM owns final acceptance, Desktop owns provider billing, and the common ledger tracks permits, reservations, incidents and evidence references.
@@ -20,7 +28,7 @@ Base main `1617629b7e53e3495f8d8ca68e66864b699d3a56`. Application and test run `
 | K04 | Missing | A trusted validity reader and measured input manifest are required for omission. |
 | K05 | Partial | Existing references do not establish atomic dependency and index generations. Require reverse lookup and coherent readback. |
 
-No import of PR #351. K01–K05 use test-only adapters. A configuration with missing authority or unavailable dependencies cannot claim controlled execution for the affected operations. Leave omission and updates disabled outside a verified environment.
+No import of PR #351. The baseline K01–K05 tests used test-only adapters. A configuration with missing authority or unavailable dependencies cannot claim controlled execution for the affected operations. Leave omission and updates disabled outside a verified environment.
 
 ## Reproduce the results
 

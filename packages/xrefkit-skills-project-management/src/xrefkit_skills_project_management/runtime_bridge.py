@@ -9,7 +9,7 @@ from .schedule import _bytes, _hash
 
 
 _binding = ContextVar("pm_dispatch", default=None)
-_CLAIM = ("plan_hash", "detail_plan", "task", "as_of", "confirmation_inputs", "routed_items")
+_CLAIM = ("plan_hash", "detail_plan", "task", "as_of", "confirmation_inputs", "routed_items", "retry")
 
 
 def managed_prompt(stage, invoke):
@@ -205,15 +205,49 @@ class PMBridge:
             return None
         return result
 
+    def _check_claim(self, request):
+        """Admit only the live PM claim and its still-valid product ancestry."""
+        from . import process, process_blocks
+
+        master = process.current(self.root)
+        dispatch = request["dispatch_id"]
+        claim = master["executions"].get(dispatch)
+        fields = {name: request[name] for name in _CLAIM if name in request}
+        if (not claim or claim["status"] != "running" or request["plan_hash"] != master["plan_hash"]
+                or _hash(_bytes(fields)) != dispatch):
+            raise OSError("PM dispatch is not current")
+        if master["plan"]["schema_version"] != 2:
+            return
+        tasks = process_blocks._tasks(master["plan"])
+        producers = {product: key for key, row in master["executions"].items()
+                     for product in row.get("products", {})}
+        # A carried receipt retains its original dispatch ID. Inspect only
+        # consumed products, including indirect inputs, without new reservations.
+        pending, seen = [dispatch], set()
+        while pending:
+            key = pending.pop()
+            row = master["executions"][key]
+            for product in tasks[row["detail_plan"], row["task"]]["inputs"]:
+                source = producers.get(product)
+                if source is None or source in seen:
+                    continue
+                seen.add(source)
+                state = self.control.get_status([self.case_id, source])
+                if "invalidated" in (state.get("reasons") or []):
+                    raise OSError("PM input Knowledge requires revalidation")
+                pending.append(source)
+
     def runner(self, request):
         """Return only a confirmed PM receipt, leaving uncertainty to process.advance."""
         key = [self.case_id, _identifier(request["dispatch_id"])]
+        self._check_claim(request)
         state = self.control.get_status(key)
         if state["status"] == "absent":
             state = self._submit(key, request)
         receipt = self._accepted(key, state)
         if receipt is None:
             raise OSError("PM dispatch requires reconciliation")
+        self._check_claim(request)
         return receipt
 
     def recover(self, dispatch_id):
@@ -221,14 +255,15 @@ class PMBridge:
         from . import process
 
         master = process.current(self.root)
-        claim = master["executions"][dispatch_id]
-        if claim["status"] != "running":
+        claim = master["executions"].get(dispatch_id)
+        if not claim or claim["status"] != "running":
             return None
         key = [self.case_id, dispatch_id]
         state = self.control.get_status(key)
+        request = {name: claim[name] for name in _CLAIM if name in claim}
+        request["dispatch_id"] = dispatch_id
         if state["status"] == "absent":
-            request = {name: claim[name] for name in _CLAIM if name in claim}
-            request["dispatch_id"] = dispatch_id
+            self._check_claim(request)
             if self.dispatch is not None:
                 self._restore_worker(request, master)
             state = self._submit(key, request)
@@ -237,6 +272,7 @@ class PMBridge:
             state = self.control.get_status(key)
         receipt = self._accepted(key, state)
         if receipt is not None:
+            self._check_claim(request)
             return process.reconcile(self.root, receipt)
         return None
 

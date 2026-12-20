@@ -1139,8 +1139,98 @@ def approve(h, omit=None, **changes):
     return reply
 
 
+@pytest.mark.parametrize("policy", [{}, *[{"updates": x} for x in (False, None, "true", 0, 1, True)]])
+def test_H01_update_requires_explicit_boolean(lab, policy):
+    h = lab(**policy)
+    h.core.identity = MANUAL
+    prepare(h)
+    stage(h)
+    assert ("delivery", "record_discovery") in h.core.audit
+    assert ("reader", "resolve_knowledge_identity") in h.core.audit
+    approve(h)
+    writes = [name for role, name in h.core.audit if role == "updater" and name != "get_knowledge_operation"]
+    if policy.get("updates") is True:
+        assert writes == ["stage_knowledge_revision", "prepare_update_gate", "activate_local_knowledge"]
+    else:
+        assert writes == []
+        h.acceptance("held")
+
+
+@pytest.mark.parametrize("method", ["stage_knowledge_revision", "prepare_update_gate"])
+def test_H06_resume_unexecuted_with_original_id(lab, monkeypatch, method):
+    h = lab(updates=True)
+    h.core.identity = MANUAL
+    prepare(h)
+    attempted = []
+
+    def interrupted(payload):
+        attempted.append(deepcopy(payload))
+        raise OSError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(h.core, method, interrupted)
+        stage(h)
+    h.reopen()
+    h.update()
+    assert h.core.entries("lookup") == [attempted[0]["operation_id"]]
+    assert h.core.entries("stage" if method == "stage_knowledge_revision" else "gate") == attempted
+    approve(h)
+    h.acceptance("eligible")
+
+
+def test_H06_proof_expires_before_gate(lab, monkeypatch):
+    h = lab(updates=True)
+    h.core.identity = MANUAL
+    prepare(h)
+    original = h.core.stage_knowledge_revision
+
+    def expire(payload):
+        response = original(payload)
+        h.now += h.policy["freshness"]
+        return response
+
+    monkeypatch.setattr(h.core, "stage_knowledge_revision", expire)
+    stage(h)
+    assert len(h.core.entries("stage")) == 1
+    assert not h.core.entries("gate")
+
+
+def test_H06_resume_reserved_after_restart(lab):
+    h = lab(updates=True)
+    h.core.current["revision"] = None
+    prepare(h)
+    h.event("candidate", proposal() | {"expected_revision": None})
+    h.update()
+    h.reopen()
+    h.update()
+    assert len(h.core.entries("reserve")) == 1
+    assert len(h.core.entries("stage")) == len(h.core.entries("gate")) == 1
+    assert not h.core.entries("activate")
+
+
+@pytest.mark.parametrize("field", ["graph", "document", "service", "index", "conditions"])
+@pytest.mark.parametrize("required", [True, False])
+def test_H07_publication_consistency(lab, field, required):
+    h = lab(updates=True)
+    h.core.identity = MANUAL
+    prepare(h, required)
+    stage(h)
+    if field == "conditions":
+        h.core.read_override = {"conditions": ["other"]}
+    else:
+        h.core.generations[field] = 1
+    approve(h)
+    assert len(h.core.entries("activate")) == 1
+    h.acceptance("held" if required else "eligible")
+    h.core.read_override.clear()
+    h.core.generations.update(dict.fromkeys(h.core.generations, 2))
+    h.update()
+    h.acceptance("eligible")
+    assert len(h.core.entries("activate")) == 1
+
+
 def pending(lab):
-    h = lab()
+    h = lab(updates=True)
     h.core.identity = MANUAL
     prepare(h)
     stage(h)
@@ -1150,7 +1240,7 @@ def pending(lab):
 
 @pytest.mark.parametrize("required", [False, True])
 def test_T12_publication(lab, required):
-    h = lab()
+    h = lab(updates=True)
     h.core.identity = MANUAL
     prepare(h, required, type="Note")
     review = h.work()["review"]
@@ -1170,7 +1260,7 @@ def test_T12_publication(lab, required):
 
 @pytest.mark.parametrize("exists", [False, True])
 def test_T13_identity(tmp_path, exists):
-    bounded(tmp_path, identity_race, exists)
+    bounded(tmp_path, identity_race, exists, updates=True)
 
 
 def identity_race(h, exists):
@@ -1209,7 +1299,7 @@ def test_T13_authority(lab, actor, kind):
 
 
 def test_T13_foreign_collision(lab):
-    h = lab()
+    h = lab(updates=True)
     h.core.identity = MANUAL | {"catalog": "foreign"}
     prepare(h)
     before = len(h.core.audit)
@@ -1224,7 +1314,7 @@ def test_T13_foreign_collision(lab):
 
 @pytest.mark.parametrize("actor", ["worker", "reviewer", "controller", "host", "owner"])
 def test_T13_forbidden_updater(lab, actor):
-    h = lab()
+    h = lab(updates=True)
     h.core.identity = MANUAL
     prepare(h)
     h.event("candidate", proposal())
@@ -1260,7 +1350,7 @@ def test_T14_competing(lab):
 
 @pytest.mark.parametrize("fault", ["stage", "activation", "revision", "evidence", "links", "host", "reject", "ok"])
 def test_T14_gate(lab, fault):
-    h = lab()
+    h = lab(updates=True)
     h.core.identity = MANUAL
     prepare(h)
     if fault == "stage":
@@ -1558,7 +1648,7 @@ def test_T18_unchanged_dependent(lab):
 
 
 def test_T19_split(lab):
-    h = lab(omission=["Graph"])
+    h = lab(updates=True, omission=["Graph"])
     h.core.identity = MANUAL
     prepare(h, links=["service", "index"])
     h.core.generations["index"] = 1
