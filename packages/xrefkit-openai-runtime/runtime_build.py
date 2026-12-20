@@ -31,6 +31,7 @@ PACKAGE_FILES = (
     "desktop_stop_watch.py",
     "direct.py",
     "distribution.py",
+    "runtime_bridge.py",
     "windows_profile/core-lock.json",
     "windows_profile/startup-contract.md",
     "codex_skills/xrefkit-runtime-assignment/SKILL.md",
