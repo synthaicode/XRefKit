@@ -30,6 +30,11 @@ def _local_path(root: Path, relative: object) -> Path:
     return candidate
 
 
+def staged_path(record: dict) -> str:
+    """Pending revisions do not displace the accepted version before activation."""
+    return record.get("pending_revision", record)["path"]
+
+
 def registry_path(root: Path) -> Path:
     return root / REGISTRY_RELATIVE
 

@@ -11,6 +11,11 @@ from .work_management import confined_directory, load_workspaces
 
 
 def pm_project_roots(root: Path) -> dict[str, Path]:
+    return {key: path for key, (path, _) in pm_project_scopes(root).items()}
+
+
+def pm_project_scopes(root: Path) -> dict[str, tuple[Path, str]]:
+    """Keep the registered workspace with each discovered project."""
     root = root.resolve()
     workspaces = {root}
     for row in load_workspaces(root):
@@ -20,17 +25,20 @@ def pm_project_roots(root: Path) -> dict[str, Path]:
                 workspaces.add(workspace)
 
     projects = {}
-    for workspace in workspaces:
+    for workspace in sorted(workspaces, key=lambda p: len(p.parts)):
         candidates = [workspace]
         work = confined_directory(workspace, "work")
         if work is not None:
             candidates.extend(work.iterdir())
         for candidate in candidates:
+            if candidate.is_symlink() or candidate.resolve() != candidate:
+                continue
             location = candidate.resolve()
             history = location / "process-history.json"
             if (location.is_relative_to(workspace) and history.is_file()
-                    and history.resolve().is_relative_to(location)):
-                projects[location.relative_to(root).as_posix()] = location
+                    and history.resolve() == history and history.stat().st_nlink == 1):
+                projects[location.relative_to(root).as_posix()] = (
+                    location, workspace.relative_to(root).as_posix())
     return dict(sorted(projects.items()))
 
 

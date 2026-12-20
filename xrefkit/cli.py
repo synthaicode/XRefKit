@@ -15,6 +15,7 @@ def _print_help() -> None:
         "usage: xrefkit <command> ...\n\n"
         "commands:\n"
         "  init       initialize or validate an XRefKit instance\n"
+        "  dependency-license  collect offline npm and NuGet license evidence\n"
         "  xref       manage XIDs and references\n"
         "  wbs        validate and summarize a Markdown WBS\n"
         "  ctx        build compact context packs\n"
@@ -49,6 +50,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     command = args[0]
+    if command == "dependency-license":
+        from .dependency_license import main as license_main
+
+        return license_main(args[1:])
     if command == "evaluation":
         from .evaluation_cli import main as evaluation_main
 

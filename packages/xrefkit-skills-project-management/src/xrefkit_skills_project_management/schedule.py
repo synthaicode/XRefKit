@@ -12,7 +12,13 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
+
+if __package__:
+    from . import impact_control
+else:  # Direct script execution
+    import impact_control
 
 
 class ScheduleError(ValueError):
@@ -307,22 +313,7 @@ def assess_impact(plan, notification):
     """Report direct and dependent scope; no schedule or readiness mutation."""
     tasks, order, _ = validate_plan(plan)
     validate_impact_notification(notification)
-    refs = set(notification["requirement_xids"])
-    refs.update(ref for item in notification["decision_activities"] + notification["holds"] for ref in item["requirement_xids"])
-    explicit = set(notification["affected_task_ids"])
-    direct = {tid for tid,t in tasks.items() if tid in explicit or refs.intersection(t["requirement_xids"])}
-    affected = set(direct)
-    for tid in order:
-        if any(d["task"] in affected for d in tasks[tid]["depends_on"]):
-            affected.add(tid)
-    matched_refs = {ref for t in tasks.values() for ref in t["requirement_xids"] if ref in refs}
-    return {"schema":"project_management.impact_assessment/v1", "notification_id":notification["notification_id"],
-            "plan_id":plan["plan_id"], "kind":plan["kind"], "direct_tasks":sorted(direct), "dependent_tasks":sorted(affected-direct),
-            "unmapped_task_ids":sorted(explicit-tasks.keys()), "unmapped_requirement_xids":sorted(refs-matched_refs),
-            "decision_activities":notification["decision_activities"], "holds":notification["holds"],
-            "reason":notification["reason"], "evidence_refs":notification["evidence_refs"], "decision_refs":notification["decision_refs"],
-            "approval_refs":notification["approval_refs"], "schedule_changed":False, "readiness":"not_evaluated",
-            "next_action":"Route Decision investigation and affected Execution Holds to their owners; approve a plan revision before changing the authorized schedule."}
+    return impact_control.assess_impact(plan, notification, tasks=tasks, order=order)
 
 
 def _bytes(value):
@@ -333,19 +324,40 @@ def _hash(value):
     return hashlib.sha256(value).hexdigest()
 
 
+def _refuse_legacy_lock(root):
+    # Even an empty sentinel or dangling link may belong to a legacy writer.
+    try:
+        (root / ".schedule.lock").lstat()
+    except FileNotFoundError:
+        return
+    raise ScheduleError("history locked; inspect owner before recovering a stale lock")
+
+
 @contextmanager
 def _lock(root):
     root.mkdir(parents=True, exist_ok=True)
-    lock = root / ".schedule.lock"
+    _refuse_legacy_lock(root)
+    # Keep the same file across releases so contenders always lock the same
+    # object. Closing the descriptor (including on process exit) releases it.
+    fd = os.open(root / ".schedule.guard", os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError as exc:
-        raise ScheduleError("history locked; inspect owner before recovering a stale lock") from exc
-    os.close(fd)
-    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                # A newly opened descriptor starts at byte zero. Windows
+                # permits locking beyond EOF, so the guard can stay empty.
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ScheduleError("history locked or guard unavailable") from exc
+        _refuse_legacy_lock(root)
         yield
     finally:
-        lock.unlink()
+        os.close(fd)
 
 
 def read_history(root):
@@ -450,7 +462,19 @@ def save(root, plan, metadata, *, snapshot=None, baseline=False):
                 path = root / relative
                 _require(path.parent.resolve().is_relative_to(root), "escaping history directory")
                 path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("xb") as stream:
+                try:
+                    artifact = path.open("xb")
+                except FileExistsError:
+                    # A previous writer may have synced this artifact before
+                    # publishing the index. Never follow links or adopt devices.
+                    info = path.lstat()
+                    if (not stat.S_ISREG(info.st_mode)
+                            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                            or info.st_size != len(body)
+                            or path.read_bytes() != body):
+                        raise
+                    continue
+                with artifact as stream:
                     created.append(path)
                     stream.write(body)
                     stream.flush()
@@ -462,8 +486,11 @@ def save(root, plan, metadata, *, snapshot=None, baseline=False):
                 os.fsync(stream.fileno())
             os.replace(temporary, root / "gantt-history.json")
         except BaseException:
-            for path in created:
-                path.unlink()
+            # Replacement consumes the temporary name even if interrupted
+            # before returning. In that case the index owns the artifacts.
+            if temporary is None or temporary.exists():
+                for path in created:
+                    path.unlink()
             raise
         finally:
             if temporary is not None and temporary.exists():

@@ -98,12 +98,21 @@ def _snapshot(root, events):
                 for product in run.get("products", {})}
     nodes = _task_nodes(root, plan, master, rows, latest, products, reviews, schedules)
     _add_run_history(root, plan, master, nodes)
+    by_dispatch = {node["dispatch_id"]: node for node in nodes.values() if node["dispatch_id"]}
+    for event in events:
+        value = event["value"]
+        if event["operation"] == "criteria_evaluation" and value["dispatch_id"] in by_dispatch:
+            from .criteria_learning import followups
+            by_dispatch[value["dispatch_id"]].setdefault("criteria_evaluations", []).append({
+                "followups": [{"route": row["route"], "action_ref": row["action_ref"]} for row in followups(value)],
+                "xid": value["binding"]["xid"], "reviewer": value["binding"]["reviewer"],
+                "axes": {k: v["result"] for k, v in value["axes"].items()}})
     excluded_products = {p for node in nodes.values() if node["state"] == "excluded" for p in node["outputs"]}
     stages = _stage_rows(plan, master, nodes, products, excluded_products)
     milestones = _milestone_rows(plan, master, nodes, stages, products, excluded_products, reviews)
     return dict(plan_hash=digest, approved=bool(current), project=plan["project"], stages=stages,
                 project_goal=plan["goal"], project_summary=project_brief.summary(root, plan, events, plans),
-                milestones=milestones)
+                dependency_checks=master.get("dependency_checks", []), milestones=milestones)
 
 
 def _add_run_history(root, plan, master, nodes):
@@ -151,6 +160,9 @@ def _task_nodes(root, plan, master, rows, latest, products, reviews, schedules):
                             "waiting": ("planned", "条件待ち"), "blocked": ("blocked", "停止"),
                             "done": ("done", "完了・PM受領済み" if run.get("products") else "完了")}.get(status, ("unknown", "段階未確認"))
             reasons = list(row.get("reasons", []))
+            if "post_implementation_verification" in reasons:
+                state = "waiting"
+                label = "依存ライセンスの判断待ち" if "human_decision" in reasons else "依存ライセンス確認待ち"
             if excluded or (dormant and not dispatch):
                 state, label = "excluded", "対象外"
             elif run.get("reason"):
@@ -164,6 +176,8 @@ def _task_nodes(root, plan, master, rows, latest, products, reviews, schedules):
             nodes[key] = dict(detail_plan=key[0], task=key[1], title=task.get("purpose", key[1]),
                               group=group["id"], skill=task["skill"], state=state, label=label,
                               owner=task.get("owner"), due=task.get("due"), planned_date=planned_dates.get(key),
+                              knowledge_bindings=[{k: b[k] for k in ("xid", "content_hash", "output", "reviewer")}
+                                                  for b in task.get("knowledge_bindings", [])],
                               pm_status=status, goal=task.get("goal"), criteria=[], reviewers=[],
                               prior_confirmations=_confirmation_rows(plan, [group.get("from")], master),
                               run_phase=_run_phase(evidence[0]) if evidence else None,

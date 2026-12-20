@@ -187,6 +187,104 @@ last and use `--codex-interpret` before it to select local Codex for
 confirmation analysis. Reuse the source reference when retrying the same
 submission.
 
+## Dependency license checks for source changes
+
+In both schemas, mark each task that writes source with `"source_change": true`.
+Include one entry per writer in the plan's `dependency_checks` list. For
+example, the following plan fragment binds the build to the publish review.
+
+```json
+{
+  "dependency_checks": [{
+    "producer": {"detail_plan": "delivery", "task": "build"},
+    "roots": ["app"],
+    "baseline_ref": "dispatch_start",
+    "reviews": [{"detail_plan": "delivery", "task": "publish"}],
+    "milestone": "acceptance"
+  }]
+}
+```
+
+Use project-relative roots, name all related review tasks in later stages
+and identify the producer group's destination milestone. In schema 2, list
+every later task whose inputs include any output of the writer. The host
+rejects both missing consumers and unrelated reviews. The approval hash covers these
+fields. Apply the same requirements when replanning. A host that grants
+source write access declares task references in the runner callable's
+`source_write_tasks`. An undeclared writer needs a revised plan. The
+default text runner has no source editing assignment.
+
+The host captures a Core snapshot before dispatching any writer in the
+stage. An incomplete baseline stops dispatch. After all receipts are
+accepted, including any reconciled receipts, the host collects the final
+state and compares it with the original snapshot. The host also checks for
+changes to source and dependency files outside the stage's declared roots.
+This includes manifests in `work`, `bin` and `dist`. Generated dependency
+reports under `work/dependency-license` and process logs are excluded.
+An unexpected change requires plan revision. A schedule finish alone
+cannot establish completion of the check.
+
+Core covers npm and NuGet, including transitive dependencies. Inspect
+`snapshot.json` for resolved versions, paths, license declarations,
+target coverage and issues, `components.csv` for the component list and
+`diff.json` for changes. Evidence lives under `work/dependency-license/`.
+Unsupported targets such as Yarn and pnpm, partial results and unknown
+declarations keep the review closed. Skill provenance is outside this check.
+
+Use `status` to inspect `dependency_checks` by producer and dispatch.
+Each row tracks the approved plan, roots, baseline and current source and
+input hashes, report paths and hashes, policy revision, reason and decision
+reference. A check can be collecting, failed, pending or passed. During
+`post_implementation_verification`, related reviews wait. A pending
+decision appears as `human_decision`. The overview and progress screen
+show the reason and evidence. A blocked review returns
+`dependency_check_required`. Resolve outstanding dispatches and blocked
+task recovery through the existing process first.
+
+Use `dependency_gate.bind_policy` in the trusted Python host. Supply callbacks
+from the host's own configuration. Never load policy code from the project.
+A pass requires the same policy and source hashes, a reason and a decision reference.
+Organization knowledge must supply the applicable rules and version.
+The workflow must identify the authorized decision owner. Both are
+unspecified by default, so the host leaves the decision pending and
+shows the plan rules reference. Runner evidence cannot grant approval.
+
+For example, a host can pass its own policy service and runner to this function.
+Here `policy.revision(root)` reads the current lowercase SHA-256 digest and
+`policy.decide` returns the authorized decision for the supplied evidence.
+
+```python
+from xrefkit_skills_project_management import dependency_gate, process
+
+def advance_project(root, as_of, runner, policy):
+    def evaluate(root, report, binding):
+        decision = policy.decide(root, report, binding)
+        return {
+            "state": decision.state,
+            "reason": decision.reason,
+            "decision_ref": decision.reference,
+            "policy_sha256": decision.policy_sha256,
+            "source_sha256": decision.source_sha256,
+        }
+
+    with dependency_gate.bind_policy(revision=policy.revision, evaluator=evaluate):
+        return process.advance(root, as_of, runner)
+```
+
+Use the same binding for status reads, direct dispatch, reconciliation and
+milestone approval, including after a restart. Leaving the context restores
+the previous binding. Without a binding, a saved pass cannot release a review.
+The host rechecks input hashes using Core's trusted NuGet cache locations
+for absolute inputs. All report files must remain inside the project.
+
+After repairing collection or obtaining a decision for the current version,
+run `advance` again. The host retains accepted receipts and the original
+baseline. Changed inputs, targets, policy or damaged report files invalidate
+the pass. A changed master requires review of the new revision. Direct
+review dispatch and milestone approval also require current evidence.
+The check preserves existing holds, working calendars, product verification
+and Skill Run gates.
+
 ## Automatic task progression
 
 The project host starts the normal flow through `intake` with one of two

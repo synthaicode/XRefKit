@@ -1,11 +1,13 @@
 """Approved parallel task blocks and verified product handoffs (process schema 2)."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import datetime, timezone
+from pathlib import Path
 import subprocess
 
 from . import process as p
-from . import public_binding
+from . import criteria_learning, dependency_gate, public_binding
 from .schedule import ScheduleError, _bytes, _date, _fields, _hash, _lock, _require, _text
 
 
@@ -155,6 +157,7 @@ def _verify_files(root, products):
 
 def validate_receipt(plan, dispatch, result):
     task = _tasks(plan)[dispatch["detail_plan"], dispatch["task"]]
+    criteria_learning.check_applications(task, result)
     _products(result.get("products"), task["outputs"])
     _products({"run": result.get("skill_run")}, ["run"])
 
@@ -180,6 +183,7 @@ def verify_run(root, dispatch_id, task, result):
     for key, product in result["products"].items():
         _require(outputs.get(key) == product["path"], f"product {key} is not a completed Skill Run output")
     _verify_files(root, result["products"])
+    criteria_learning.check_applications(task, result, root=root)
     if task["skill"] == "current_artifact_assessment":
         report, = result["products"].values()
         document = p._read(root / report["path"])
@@ -204,6 +208,14 @@ def _run(root, request, task, source, available, runner, context):
         inputs = {key: available[key] for key in task["inputs"]}
         _verify_files(root, inputs)
         startup = {}
+        if task.get("knowledge_bindings"):
+            startup["artifact_criteria"] = [
+                {"binding": item, "knowledge": criteria_learning.read_rule(root, item)}
+                for item in task["knowledge_bindings"]]
+            startup["criteria_instructions"] = (
+                "Create the output using current requirements and applicable criteria. "
+                "Review it against the cited rule and return criteria_applications in planned order, "
+                "each with binding, applied (boolean), excerpt (verbatim from output if applied), and reason.")
         if "public_skill_lock" in task:
             startup["skill_startup"] = public_binding.open_run(root, task, dispatch_id, progress_log(dispatch_id))
         try:
@@ -213,7 +225,7 @@ def _run(root, request, task, source, available, runner, context):
                              "work": task, "schedule_task": source, "inputs": inputs,
                              "requirement_context": context})
             _fields(result, ("dispatch_id", "status", "evidence_refs"),
-                    ("skill_run", "products", "reason", "finished_on"))
+                    ("skill_run", "products", "reason", "finished_on", "criteria_applications"))
             _require(result["dispatch_id"] == dispatch_id, "unexpected dispatch ID")
             p._task_result(result)
             if result["status"] == "blocked":
@@ -238,16 +250,29 @@ def _run(root, request, task, source, available, runner, context):
 
 
 def advance(root, as_of, runner, *, expected_revision=None):
+    start = p._take_gate()
+    root = Path(root).resolve()
+    p._check_dispatch(root, runner, start)
+    gate = start.authorize if type(start) is p._StartGate else start
+    # Refuse direct starts before creating the persistent runner guard.
+    if gate is None:
+        _require(not p._managed(root, p._events(root)), "independent role start required")
     completed = []
     with _lock(root / ".process-runner"):
+        if expected_revision is None:
+            expected_revision = p.current(root)["plan_hash"]
+        dependency_gate.refresh(root, expected_revision)
         while True:
             with _lock(root):
                 events = p._events(root)
+                managed = p._managed(root, events)
+                _require(not managed or gate is not None, "independent role start required")
+                if gate is not None and not completed:
+                    _require(managed, "missing role history")
+                    gate(root, events, None)
                 schedules, actuals = {}, {}
                 master = p._current(root, events, schedules=schedules, actuals=actuals)
                 digest = master["plan_hash"]
-                if expected_revision is None:
-                    expected_revision = digest
                 if expected_revision != digest or master["plan"]["schema_version"] != 2:
                     return {"stop": "master_changed", "results": completed}
                 states = list(p._task_states(master, schedules, actuals, as_of))
@@ -279,12 +304,26 @@ def advance(root, as_of, runner, *, expected_revision=None):
                     items = master["routed_inputs"].get(state["detail_plan"], {}).get(state["task"])
                     if items:
                         request["routed_items"] = items
-                    events.append({"operation": "dispatch", "value": request})
                     jobs.append((request, task, source, _requirement_context(master["plan"], task)))
+                requests = [job[0] for job in jobs]
+                if gate is not None:
+                    if completed:
+                        return {"results": completed, "stop": "start_required", "progress": progress}
+                    gate(root, events, requests)
+                if (any(dependency_gate.blocked(master, dependency_gate.ref(req)) for req in requests)
+                        or not dependency_gate.prepare(root, master, events, requests, runner)):
+                    p._save_events(root, events)
+                    return {"results": completed, "stop": "dependency_check_required",
+                            "progress": p.status(root, as_of, events=events)}
+                if gate is not None:
+                    gate(root, events, requests, reserve=True)
+                events.extend({"operation": "dispatch", "value": req} for req in requests)
                 p._replay(events)
                 p._save_events(root, events)
             with ThreadPoolExecutor() as pool:
-                futures = [pool.submit(_run, root, request, task, source, available, runner, context)
+                # Each parallel runner needs its own copy of the host's policy context.
+                futures = [pool.submit(copy_context().run, _run, root, request, task, source,
+                                       available, runner, context)
                            for request, task, source, context in jobs]
                 for future in futures:
                     result = future.result()
@@ -294,3 +333,4 @@ def advance(root, as_of, runner, *, expected_revision=None):
                     else:
                         p.record(root, "task_result", result)
                         completed.append(result)
+            p._check_dispatch(root, runner, start)

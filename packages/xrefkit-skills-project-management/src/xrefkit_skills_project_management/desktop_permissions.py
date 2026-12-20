@@ -35,9 +35,10 @@ import hashlib
 import sqlite3
 import tomllib
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from pathlib import Path
 
-from . import desktop_continuity, process, schedule
+from . import desktop_continuity, process, reservations, schedule
 
 __all__ = ["run", "revoke", "validate_custom_profile"]
 
@@ -95,10 +96,12 @@ def _scope(repo, session, project):
     return (str(path), session, project), (info.st_dev, info.st_ino)
 
 
-def _validate(repo, db, session, ticket):
+def _validate(repo, db, session, ticket, *, check_root=None):
     try:
         key, identity = _scope(repo, session, ticket["project"])
         root = desktop_continuity.active(Path(key[0]), ticket)
+        if check_root is not None:
+            check_root(root)
         desktop_continuity._ensure_bindings(db)
         turn = db.execute(
             """SELECT t.run, t.revision, t.session, b.owner FROM project_turns t
@@ -111,6 +114,8 @@ def _validate(repo, db, session, ticket):
         # Even reassignment to the owner must not select the shared key.
         principal = turn[3] or f"independent:{session}"
         return (key[0], principal, key[2]), identity, root
+    except PermissionError:
+        raise
     except sqlite3.OperationalError as exc:
         if "no such table: project_turns" in str(exc):
             raise ValueError("Missing Desktop turn registry") from exc
@@ -186,7 +191,37 @@ def _digest(key, identity, ticket, events, entries):
     return process._hash(process._bytes(binding))
 
 
-def run(repo, db, *, session, ticket, operation, confirm, execute, verified=False):
+def _reservation_gate(db, dispatch, service=None):
+    # Remember opt-in independently of approval and admission. A denied or
+    # interrupted attempt must not become a legacy execution on restart.
+    if service is not None:
+        if db.in_transaction or reservations.database(db) != reservations.database(service.db):
+            raise PermissionError("Desktop requires the committed host ledger")
+        with _savepoint(db):
+            db.execute("""CREATE TABLE IF NOT EXISTS desktop_reserved_tickets(
+                dispatch TEXT PRIMARY KEY, repo TEXT NOT NULL)""")
+            db.execute("INSERT OR IGNORE INTO desktop_reserved_tickets VALUES (?, ?)",
+                       (dispatch, service.repo))
+    elif not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='desktop_reserved_tickets'").fetchone():
+        return
+    row = db.execute("SELECT repo FROM desktop_reserved_tickets WHERE dispatch=?",
+                     (dispatch,)).fetchone()
+    if row and (service is None or service.repo != row[0]):
+        raise PermissionError("Desktop ticket requires its original reservation service")
+
+
+def check_reserved_permission(db, binding, permission):
+    key = tuple(permission["key"])
+    live, identity, _ = _validate(db=db, repo=key[0], session=binding["authority"],
+                                  ticket=binding["ticket"])
+    if (live != key or list(identity) != permission["identity"]
+            or list(_lookup(db, key)) != permission["grant"]):
+        raise PermissionError("Reserved Desktop permission changed")
+
+
+def run(repo, db, *, session, ticket, operation, confirm, execute, verified=False,
+        reservation=None):
     """Authorize one trusted host operation and return its runner's result."""
     if type(operation) is not str or operation not in _OPERATIONS:
         raise PermissionError("Excluded Desktop operation")
@@ -195,8 +230,20 @@ def run(repo, db, *, session, ticket, operation, confirm, execute, verified=Fals
     if type(ticket) is not dict or any(type(v) is not str for v in ticket.values()):
         raise ValueError("Invalid Desktop ticket")
 
+    service, pins = reservation if reservation is not None else (None, None)
+    reservations.require_service(repo, service)
     original = ticket.copy()
-    key, identity, root = _validate(repo, db, session, original)
+    key, identity, root = _validate(repo, db, session, original,
+                                    check_root=lambda path: reservations.require_service(path, service))
+
+    def check_service():
+        reservations.require_service(repo, service)
+        reservations.require_service(root, service)
+
+    dispatch = original["dispatch"]
+    if reservation is not None:
+        binding = deepcopy(pins)
+    _reservation_gate(db, dispatch, service)
     events = process._events(root)
     entries = schedule.read_history(root)["entries"]
     _ensure_table(db)
@@ -212,13 +259,47 @@ def run(repo, db, *, session, ticket, operation, confirm, execute, verified=Fals
     if not reusable and confirm() is not True:
         raise PermissionError("Case approval denied")
 
+    check_service()
     if ticket != original or _lookup(db, key) != prior:
         raise PermissionError("Desktop assignment or permission changed")
-    # Roll back only our grant if the live claim changed during confirmation.
-    with nullcontext() if reusable else _savepoint(db):
-        if not reusable:
+
+    def authorize(connection, expected, *, issue=False):
+        check_service()
+        if ticket != original or _lookup(connection, key) != expected:
+            raise PermissionError("Desktop permission changed")
+        if issue and not reusable:
             grant = (len(events), len(entries), _digest(key, identity, original, events, entries))
-            _store(db, key, grant, generation)
-        if _validate(repo, db, session, ticket) != (key, identity, root):
+            _store(connection, key, grant, generation)
+        if _validate(repo, connection, session, ticket) != (key, identity, root):
             raise PermissionError("Repository changed")
-    return execute()
+
+    if reservation is None:
+        with nullcontext() if reusable else _savepoint(db):
+            _reservation_gate(db, dispatch)
+            authorize(db, prior, issue=True)
+        check_service()
+        result = execute()
+        check_service()
+        return result
+
+    def approve():
+        authorize(service.db, prior, issue=True)
+        return dict(key=key, identity=identity, grant=_lookup(service.db, key))
+
+    execution = service.reserve(
+        binding, dispatch, approve, project=original["project"], task=original["task"],
+        plan_hash=original["plan"], evidence_digest=original["history"], authority=session,
+        operation=operation, ticket=original)
+
+    def check():
+        check_service()
+        if ticket != original:
+            raise PermissionError("Desktop ticket changed")
+
+    check_service()
+    service.sending(execution, dispatch, check)
+    check_service()
+    result = execute()
+    check_service()
+    service.observe(execution)
+    return result

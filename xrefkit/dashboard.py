@@ -11,6 +11,7 @@ import shutil
 import stat
 import sys
 import webbrowser
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1329,7 +1330,7 @@ def _json_response(handler: BaseHTTPRequestHandler, payload: object, status: int
     handler.wfile.write(body)
 
 
-def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
+def _console_html(csrf_token: str, decisions_enabled: bool, issue_links: str = "") -> str:
     options = ''.join(f'<option value="{state}">{state.replace("_", " ").title()}</option>' for state in QUALITY_STATUSES)
     decisions = ''.join(f'<option value="{state}">{state.replace("_", " ").title()}</option>' for state in QUALITY_STATUSES if state != "reported")
     disabled = "" if decisions_enabled else " disabled"
@@ -1376,6 +1377,7 @@ def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
       <p id="console-message" role="status"></p>
       <div class="issue-layout"><ul id="issue-list" class="issue-list" aria-label="Quality Issue reports"></ul>
       <div><p id="outside-filter" hidden>The selected report is outside the current filters.</p><article id="issue-detail"><p>Select an Issue to inspect its evidence and history.</p></article>
+      {issue_links}
       <form id="issue-form" hidden data-csrf="{html.escape(csrf_token, quote=True)}">
         <h3>Human decision</h3>
         <p>{'A signed assertion from the configured trusted approval issuer is required.' if decisions_enabled else 'Read-only: a trusted human approval verifier is not configured.'}</p>
@@ -1463,6 +1465,8 @@ def _console_html(csrf_token: str, decisions_enabled: bool) -> str:
       }
       function showIssue(issue) {
         selected = issue;
+        const linksForIssue = document.querySelector("#console-quality #management-links");
+        if (linksForIssue) linksForIssue.hidden = issue.issue_id !== new URL(location.href).searchParams.get("issue_id");
         decisionId = crypto.randomUUID();
         const detail = document.getElementById("issue-detail");
         const back = text("button", "↑ Back to reports");
@@ -1672,7 +1676,8 @@ def _metric_cards(summary: dict[str, object]) -> str:
     )
 
 
-def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csrf_token: str = "", decisions_enabled: bool = False) -> str:
+def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csrf_token: str = "",
+               decisions_enabled: bool = False, management_links: str = "") -> str:
     summary = payload["summary"]
     runs = payload["runs"]
     flows = payload.get("flows", [])
@@ -2054,7 +2059,8 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
     <p class="sub">Root: {html.escape(str(payload["root"]))} | Sessions: {html.escape(str(payload["sessions_dir"]))} | <a href="/api/runs">JSON</a></p>
   </header>
   <main>
-    {_console_html(csrf_token, decisions_enabled)}
+    <a id="management-return" href="/?area=runtime&amp;scope=repository">リポジトリ全体へ</a>
+    {_console_html(csrf_token, decisions_enabled, management_links if console_area == "quality" else "")}
     <div id="console-runtime" class="console-area">
     <div class="console-hero" id="runtime-heading"><div><small>Runtime Diagnostics</small>
       <h2 id="runtime-title">Skill Run Observation Dashboard</h2></div></div>
@@ -2136,7 +2142,8 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
       <p class="category-note">Handoff records plus unknown, risk, and judgment records that affect continuity.</p>
       {handoff_rows}
     </section>
-    <section id="xids" class="panel">
+    <section id="xids" class="panel{' active' if management_links and console_area == 'runtime' else ''}">
+      {management_links if console_area == "runtime" else ""}
       <p class="category-note">Base and local XIDs selected or used by each Skill run, plus available XIDs that were not used.</p>
       <div class="box"><h3>Unused XID Ranking</h3>{unused_xid_rows}</div>
       {xid_rows}
@@ -2226,6 +2233,18 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
     }}
 
     function bindConsolePicker() {{
+      const back = document.getElementById("management-return");
+      const target = new URL(back.href);
+      const query = navigation.searchParams;
+      if (query.has("pm_project")) target.searchParams.set("pm_project",query.get("pm_project"));
+      if (!query.has("issue_id") && !query.has("xid") && ["request","execution"].includes(query.get("from_scope"))) {{
+        target.searchParams.set("scope",query.get("from_scope"));
+        for (const field of ["request_id","revision","source","run_id"]) {{
+          if (query.has("from_"+field)) target.searchParams.set(field,query.get("from_"+field));
+        }}
+        back.textContent = "管理画面に戻る";
+      }}
+      back.href = target;
       const nav = document.querySelector(".console-nav");
       const picker = document.createElement("nav");
       picker.className = "console-picker";
@@ -2343,7 +2362,10 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
       showPanel(activePanel);
       applyFilters();
     }}
+    let refreshVersion = 0;
     async function refreshDashboard(event) {{
+      const version = ++refreshVersion;
+      const originalURL = location.href;
       const button = event?.currentTarget || document.getElementById("refresh-runs");
       button.disabled = true;
       button.textContent = "Refreshing";
@@ -2353,6 +2375,11 @@ def _html_page(payload: dict[str, object], *, console_area: str = "runtime", csr
         const response = await fetch(`/?t=${{Date.now()}}`, {{ cache: "no-store" }});
         if (!response.ok) throw new Error(`Dashboard refresh failed: ${{response.status}}`);
         const next = new DOMParser().parseFromString(await response.text(), "text/html");
+        if (version !== refreshVersion || location.href !== originalURL) {{
+          button.disabled = false;
+          button.textContent = "Refresh";
+          return;
+        }}
         const pmBoard = document.querySelector("pm-progress-board");
         if (pmBoard) next.querySelector("pm-progress-board")?.replaceWith(pmBoard);
         document.querySelector("header").replaceWith(next.querySelector("header"));
@@ -2769,6 +2796,10 @@ def _contribution_review_claims(catalog, fields: dict, verifier: HumanApprovalVe
             "approved_target_path_hash": _optional_path_hash(target)}
 
 
+# Only the embedding process may install a resume authentication provider.
+startup_provider: Callable[[Path], Callable] | None = None
+
+
 class DashboardServer(ThreadingHTTPServer):
     def __init__(
         self,
@@ -2780,6 +2811,8 @@ class DashboardServer(ThreadingHTTPServer):
         mcp_audit_log: Path,
         approval_verifier: HumanApprovalVerifier | None = None,
         governance_host_verifier: HumanApprovalVerifier | None = None,
+        management_answer: Callable[[str, str, int, str, str], bool] | None = None,
+        startup_provider: Callable[[Path], Callable] | None = None,
     ) -> None:
         super().__init__(server_address, handler)
         self.root = root
@@ -2787,7 +2820,17 @@ class DashboardServer(ThreadingHTTPServer):
         self.mcp_audit_log = mcp_audit_log
         self.approval_verifier = approval_verifier
         self.governance_host_verifier = governance_host_verifier
+        # See management_answers for the trusted host's transaction contract.
+        if management_answer is not None:
+            self.management_answer = management_answer
         self.csrf_token = secrets.token_urlsafe(32)
+        if startup_provider is not None:
+            self.resume_secret = secrets.token_bytes(32)
+            try:
+                self.resume_authenticate = startup_provider(root)
+            except Exception:
+                # Keep provider mode closed even if a direct adapter exists.
+                self.resume_authenticate = None
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -2805,10 +2848,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # transport; they are not a substitute for the signed decision assertion.
         host = self.headers.get("Host", "").lower()
         origin = self.headers.get("Origin")
+        csrf = self.headers.get("X-XRefKit-CSRF", "")
+        resume_request = self.path == "/api/management/resume"
+        # submit checks provider forms against the authenticated request and PM key.
+        bound_form = resume_request and hasattr(self.server, "resume_authenticate")
         if (not self._local_host() or self.client_address[0] not in {"127.0.0.1", "::1"}
+                or not csrf or not csrf.isascii()
                 or (origin is not None and origin != f"http://{host}")
-                or not secrets.compare_digest(self.headers.get("X-XRefKit-CSRF", ""), self.server.csrf_token)):
+                or (not bound_form and not secrets.compare_digest(csrf, self.server.csrf_token))):
             _json_response(self, {"error": "local same-origin request with CSRF token required"}, 403)
+            return
+        if resume_request:
+            from xrefkit.management_resume import submit
+            status, result = submit(self)
+            _json_response(self, result, status)
+            return
+        if self.path == "/api/management/answer":
+            from xrefkit.management_answers import submit
+            status = submit(self)
+            _json_response(self, {"saved": status == 200}, status)
             return
         if self.path not in {"/api/quality-issues/decisions", "/api/quality-issues/decision-claims", "/api/contributions/review", "/api/contributions/review-claims", "/api/contributions/adopt"}:
             _json_response(self, {"error": "not found"}, 404)
@@ -2987,14 +3045,31 @@ class DashboardHandler(BaseHTTPRequestHandler):
             _json_response(self, {"ok": True})
             return
         if parsed.path in {"/", "/index.html"}:
-            payload = build_payload(self.server.root, self.server.sessions_dir, self.server.mcp_audit_log)
-            query = parse_qs(parsed.query)
-            area = query.get("area", ["quality" if "issue_id" in query else "runtime"])[0]
-            if area not in {"quality", "governance", "runtime", "evaluation"}:
-                area = "quality"
             local = self._local_host() and self.client_address[0] in {"127.0.0.1", "::1"}
-            body = _html_page(payload, console_area=area, csrf_token=self.server.csrf_token if local else "",
-                              decisions_enabled=local and self.server.approval_verifier is not None).encode("utf-8")
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            if "scope" in query:
+                from xrefkit.management_views import render
+                enabled = callable(getattr(self.server, "management_answer", None))
+                token = self.server.csrf_token if local and enabled else ""
+                from xrefkit.management_resume import resume_form
+                resume, resume_token = resume_form(self, query) if local else (None, "")
+                page = render(self.server.root, query, answer_token=token, resume=resume,
+                              resume_token=resume_token) if local else None
+                if page is None:
+                    _json_response(self, {"error": "not found"}, status=404)
+                    return
+                body = page.encode("utf-8")
+            else:
+                from xrefkit.management_views import legacy_links
+                links = legacy_links(self.server.root, query) if local else ""
+                payload = build_payload(self.server.root, self.server.sessions_dir, self.server.mcp_audit_log)
+                query = parse_qs(parsed.query)
+                area = query.get("area", ["quality" if "issue_id" in query else "runtime"])[0]
+                if area not in {"quality", "governance", "runtime", "evaluation"}:
+                    area = "quality"
+                body = _html_page(payload, console_area=area, csrf_token=self.server.csrf_token if local else "",
+                                  decisions_enabled=local and self.server.approval_verifier is not None,
+                                  management_links=links).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -3015,6 +3090,7 @@ def serve_dashboard(
     host: str,
     port: int,
     open_browser: bool,
+    startup_provider: Callable[[Path], Callable] | None = None,
 ) -> None:
     secret = os.environ.get("XREFKIT_CONTRIBUTION_APPROVAL_SECRET")
     governance_secret = os.environ.get("XREFKIT_GOVERNANCE_HOST_SECRET")
@@ -3028,6 +3104,7 @@ def serve_dashboard(
         mcp_audit_log=mcp_audit_log.resolve(),
         approval_verifier=HmacHumanApprovalVerifier(secret) if secret else None,
         governance_host_verifier=HmacHumanApprovalVerifier(governance_secret) if governance_secret else None,
+        startup_provider=startup_provider,
     )
     url = f"http://{host}:{server.server_port}/"
     print(f"XRefKit Management Console: {url}")
@@ -3059,6 +3136,7 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
             host=args.host,
             port=args.port,
             open_browser=args.open_browser,
+            startup_provider=startup_provider,
         )
         return 0
     return 2

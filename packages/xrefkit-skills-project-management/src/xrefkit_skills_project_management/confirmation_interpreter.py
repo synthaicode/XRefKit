@@ -1,4 +1,4 @@
-"""Codex CLI adapter for interpreting a confirmation against a frozen route list."""
+"""Read-only Codex adapter for confirmations, project planning and evidence analysis."""
 import json
 import os
 from pathlib import Path
@@ -49,6 +49,7 @@ def analyze_project(request):
     elif stage in ("planning", "replanning"):
         output = (
             'Return {"status":"ready","operation":"propose","record":{...}} using the planning_contract. '
+            "Declare source_change=true for every source writer and include its dependency_checks entry. "
             "Use the provided findings and current revision. For replanning include a change_reason "
             "and address the blocked or unrouted items in scope. Use only established source "
             "references and approved detail revisions. Ask when these inputs are missing."

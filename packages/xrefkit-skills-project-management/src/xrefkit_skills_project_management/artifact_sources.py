@@ -138,8 +138,18 @@ def document_rows(suffix, data, issues):
         raise ValueError(f"invalid XLSX archive or document structure: {exc}") from exc
 
 
+def output_text(path, data, location):
+    suffix = Path(path).suffix.lower()
+    if suffix not in (".xlsx", ".pdf"):
+        return data.decode("utf-8-sig")
+    for label, text in document_rows(suffix, data, []):
+        if label == location:
+            return text
+    raise ValueError(f"no extractable evidence at {location!r} in {Path(path).name}")
+
+
 def inspect_files(artifacts=(), rules=(), *, warnings=None):
-    """Return the extract-agreements request format without model calls or writes."""
+    """Collect source passages for agreement or criteria extraction."""
     sources = []
     seen = set()
     for kind, paths in (("artifact", artifacts), ("rule", rules)):

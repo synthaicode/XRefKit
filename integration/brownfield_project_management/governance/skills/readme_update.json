@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "skill_id": "readme_update",
+  "definition_xid": "E48B619AD30C",
+  "definition_content_hash": "d6fc537e07eaba5eb5e0d2153e7a20f0108557a7c46bdbf3be3154ffa642736a",
+  "maturity": "draft",
+  "observation_refs": [],
+  "governance_refs": [],
+  "promotion": {
+    "decision": "not_requested",
+    "target_maturity": null,
+    "authority": null,
+    "decided_at": null,
+    "basis_refs": []
+  }
+}

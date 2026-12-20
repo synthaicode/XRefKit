@@ -63,6 +63,14 @@ def render(root, as_of):
         gates = [key for key, row in milestones.items() if req["id"] in row["requirements"]]
         count = sum(key in master["confirmed"] for key in gates)
         lines.append(f'- {req["text"]}（関連確認点 {count}/{len(gates)} 成立）')
+    if states["dependency_checks"]:
+        lines += ["", "## 依存ライセンス確認", ""]
+        for check in states["dependency_checks"]:
+            artifacts = check["artifacts"] or check.get("baseline_artifacts", {})
+            evidence = [item["path"] for item in artifacts.values()]
+            details = [check["producer"]["task"], check["state"], check["reason"],
+                       check["decision_ref"], *check.get("affected_paths", []), *evidence]
+            lines.append("- " + "　".join(map(_cell, details)))
     lines += ["", "## ゴールまでの確認点", "",
               "| 確認する内容 | 判断者 | 予定日 | 状況 |", "|---|---|---|---|"]
     for key, row in milestones.items():

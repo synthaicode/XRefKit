@@ -39,7 +39,33 @@ from pathlib import Path, PureWindowsPath
 
 from . import process, schedule
 
-__all__ = ["submit", "active", "finish", "NeedsDecision"]
+__all__ = ["submit", "active", "finish", "NeedsDecision", "is_explicit_resume", "resume_intent"]
+
+
+def _body(prompt):
+    return re.sub(r'^\s*(?:案件ID|project_id)\s*[:：=]\s*[a-z0-9_-]+\s+', '', prompt,
+                  count=1, flags=re.I).strip()
+
+
+def is_explicit_resume(prompt: str) -> bool:
+    """Only a complete affirmative command counts, independent of router output."""
+    return re.fullmatch(r'(?:前回の続きから)?再開して(?:ください)?[。！!]?', _body(prompt)) is not None
+
+
+def resume_intent(prompt: str) -> str | None:
+    """Separate requests for a choice from negative or unsupported wording."""
+    if is_explicit_resume(prompt):
+        return "explicit"
+    body = _body(prompt)
+    if re.fullmatch(r'(?:(?:前回|前の調査|あの件|先ほどの件)の)?続き(?:から)?'
+                    r'(?:を?お願い(?:します)?)?[。！!]?|'
+                    r'(?:前の調査を)?続けて(?:ください)?[。！!]?|'
+                    r'継続(?:して(?:ください)?|を?お願い(?:します)?)[。！!]?', body):
+        return "clarify"
+    if re.search(r'再開|(?<!手)続き|続け|前回の案件|先ほどの件|前の案件|'
+                 r'継続(?:案件として|しないで|不要|して(?:ください|(?=\W|$))|を?お願い)', body):
+        return "hold"
+    return None
 
 
 class NeedsDecision(ValueError):
@@ -194,6 +220,9 @@ def _unique_fields(pairs):
 
 def _choose(items, prompt, scope, ask):
     """Only accept known targets. An answer by the router never authorizes execution."""
+    intent = resume_intent(prompt)
+    if intent in ("hold", "clarify"):
+        raise NeedsDecision("再開する対象と指示を確認してください")
     explicit = re.match(r'^\s*(?:案件ID|project_id)\s*[:：=]\s*(\S*)', prompt, re.I)
     if explicit:
         matches = [t for t in items if t['id'] == explicit[1].removeprefix('desktop-')]
@@ -202,6 +231,8 @@ def _choose(items, prompt, scope, ask):
         candidates = matches
     else:
         candidates = items[:12]
+    if intent == "explicit" and len(candidates) != 1:
+        raise NeedsDecision("再開する案件を指定してください")
     if re.match(r'^\s*(?:新規案件として|別案件として|新規案件[：:]|new project:)', prompt, re.I):
         return 'new', None
     continuation = re.search(r'継続案件として|再開して|続きから|引き続き|前回の案件|既存案件に|先ほどの件|前の案件|追加要求として|^\s*(resume|continue|extend)\b', prompt, re.I)
@@ -224,12 +255,20 @@ If a continuation has no matching project or multiple plausible matches, clarify
         result = json.loads(reply, object_pairs_hook=_unique_fields)
         if isinstance(result, dict) and set(result) == {'action', 'index'}:
             action, index = result['action'], result['index']
+            if intent == "explicit" and action != "resume":
+                raise NeedsDecision("再開先を確認してください")
+            # Preserve legacy English retries for unconfigured Python callers.
+            if action == "resume" and intent != "explicit" and re.search(
+                    r'[\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f]', _body(prompt)):
+                raise NeedsDecision("再開の明示が必要です")
             if action == 'new' and index is None and not explicit and not continuation:
                 return action, None
             if action in ('extend', 'resume') and type(index) is int and 0 <= index < len(candidates):
                 item = candidates[index]
                 if item['blocked'] == (action == 'resume'):
                     return action, item
+    except NeedsDecision:
+        raise
     except (ValueError, KeyError, TypeError, IndexError):
         pass
     raise NeedsDecision('新規案件か継続先の案件IDを指定してください。停止中の工程は再開の明示が必要です')
@@ -307,11 +346,24 @@ def _prior(root, item, action, rules_ref):
     return plan, detail, actual, blocked, process._hash(process._bytes(events))
 
 
+def _require_legacy(repo):
+    from . import reservations
+
+    try:
+        protected = reservations.protected(repo)
+    except PermissionError as exc:
+        raise NeedsDecision("Ask the host to verify repository protection.") from exc
+    if protected:
+        raise NeedsDecision("Obtain host plan approval and a reserved dispatch.")
+
+
 def _begin(repo, run, ref, scope, action, item, rules_ref, rules_sha256):
+    _require_legacy(repo)
     _check(repo, rules_ref, rules_sha256)
     _require(scope.strip() and action in ('new', 'extend', 'resume') and (item is None) == (action == 'new'), 'route')
     project = item['id'] if item else run
     root = _directory(repo, project)
+    _require_legacy(root)
     source = 'desktop-intake:' + _key(run) + '/' + _key(ref)
     now = datetime.now().astimezone()
     day = now.date().isoformat()
@@ -376,6 +428,7 @@ def submit(repo: Path, db: sqlite3.Connection, *, session, run, pm_ref, prompt, 
            rules_ref, rules_sha256, ask, project_id=None) -> dict:
     """Route one authorized intake and return its outstanding native dispatch."""
     repo = Path(repo).resolve(strict=True)
+    _require_legacy(repo)
     _key(session)
     _key(run)
     _key(pm_ref)
@@ -395,6 +448,7 @@ def submit(repo: Path, db: sqlite3.Connection, *, session, run, pm_ref, prompt, 
     if project_id is not None and item is None:
         raise NeedsDecision("Selected project requires extend or resume")
     project = item["id"] if item else run
+    _require_legacy(_directory(repo, project))
 
     # Reserve the unique run before any native writes. Keep the router outside
     # the writer transaction and recheck its input after acquiring the lock.

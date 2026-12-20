@@ -170,7 +170,8 @@ header{display:block}.clock{margin-top:10px;font-size:12px}.clock br{display:non
 <button id="lead" type="button" aria-label="優先する工程の詳細"></button>
 <button id="filter" type="button" aria-pressed="false" aria-controls="actions"></button>
 </section><section id="actions" hidden><h3>要対応の工程</h3><div id="rows"></div></section>
-<section class="frame"><div class="bar"><h3><span id="map-name">工程の流れ</span>　<small id="count"></small></h3>
+<section class="frame"><div id="dependency-checks" class="runref" aria-live="polite"></div>
+<div class="bar"><h3><span id="map-name">工程の流れ</span>　<small id="count"></small></h3>
 <button id="mode" type="button" aria-controls="map">簡易表示</button><div class="keys"><span class="key" data-state="done">完了</span><span class="key" data-state="running">実行中</span><span class="key" data-state="planned">未実施</span><span class="key" data-state="waiting">受領・判断待ち</span><span class="key" data-state="blocked">停止</span><span class="key" data-state="unknown" hidden>未確認</span><span class="key" data-state="excluded" hidden>対象外</span></div></div>
 <div class="spotlight" id="spotlight"></div><div class="scroll"><div class="map" id="map" aria-label="工程の流れ"></div></div><small>工程を選ぶと詳細を表示します。破線は確認点、矢印はステージ間の順序・分岐・合流を示します。</small></section>
 <div class="lower"><article><div class="bar"><small>選択した工程</small><div id="section-tools" hidden><button type="button" id="expand">すべて展開</button> <button type="button" id="collapse">すべて折りたたむ</button></div></div>
@@ -340,6 +341,10 @@ function taskObservation(section,heading,n,data,project) {
   }
 }
 function conditions(container,n) {
+  const evaluations = n.criteria_evaluations || [];
+  const verdict = {supported:"有効性を支持", contradicted:"反証あり", conditional:"条件付き", unevaluable:"評価不能"};
+  const routes = {requirements_and_replanning:"要求・計画変更",project_applicability:"案件の適用条件",
+    pm_decision:"PMの決裁",quality_issue_review:"Quality Issueの確認"};
   const branches = n.prior_stage || [];
   const confirmation = n.prior_confirmations || [];
   facts(container,[
@@ -349,7 +354,10 @@ function conditions(container,n) {
     ["前ステージの対象枝",branches.length ? branches.filter(b=>b.done).length + "／" + branches.length + "件完了　" + branches.map(b=>b.title+"（"+(b.done?"完了":"未完了")+"）").join("、") : "なし"],
     ["先行確認",confirmation.map(c=>c.title+"（"+(c.confirmed?"確認済み":"確認待ち")+"）").join("、") || "なし"],
     ["判断者・確認者",n.task ? "対象外（通常工程）" : combined(n.reviewers)],
-    ["判断基準",n.task ? "対象外（通常工程）" : (n.criteria || []).join("\n") || "未記録"]
+    ["判断基準",n.task ? "対象外（通常工程）" : (n.criteria || []).join("\n") || "未記録"],
+    ["使用予定のKnowledge",(n.knowledge_bindings || []).map(b=>b.xid+" ("+b.content_hash.slice(0,12)+") → "+b.output+" ／ "+b.reviewer).join("\n") || "未記録"],
+    ["確認結果からの評価",evaluations.map(e=>e.xid+" ／ "+e.reviewer+" ／ 抽出 "+verdict[e.axes.extraction]+"・解釈 "+verdict[e.axes.interpretation]+"・適用 "+verdict[e.axes.application]).join("\n") || "未記録"],
+    ["指摘の対応先",evaluations.flatMap(e=>(e.followups || []).map(f=>routes[f.route]+" ／ "+f.action_ref)).join("\n") || "未記録"]
   ]);
 }
 const keyOf = n => JSON.stringify(n.task ? [n.detail_plan,n.task] : [n.id]);
@@ -396,6 +404,15 @@ class ProgressBoard extends HTMLElement {
       this.project = this.$("project").value;
       this.$("project").title = this.$("project").selectedOptions[0]?.text || "";
       navigation.searchParams.set("pm_project",this.project);
+      navigation.searchParams.delete("plan_hash");
+      for (const key of [...navigation.searchParams.keys()]) {
+        if (key.startsWith("from_")) navigation.searchParams.delete(key);
+      }
+      const back = document.getElementById("management-return");
+      if (back) {
+        back.href = "/?" + new URLSearchParams({area:"runtime",scope:"repository",pm_project:this.project});
+        back.textContent = "リポジトリ全体へ";
+      }
       updateNavigation();
       this.selection = null;
       this.snapshot = null;
@@ -440,7 +457,7 @@ class ProgressBoard extends HTMLElement {
     this.shadowRoot.querySelector(".frame").hidden=false;
     this.$("metrics").hidden = true; this.$("project-intro").hidden = true;
     this.$("summary").textContent = "";
-    for (const id of ["map","selection","next","count","identity","version","warning","spotlight"]) this.$(id).replaceChildren();
+    for (const id of ["map","selection","next","count","identity","version","warning","spotlight","dependency-checks"]) this.$(id).replaceChildren();
     for (const id of ["section-tools","detail","successors"]) this.$(id).hidden = true;
     this.$("version").textContent = "PM計画 未取得";
     this.$("clock").textContent = "—";
@@ -454,7 +471,6 @@ class ProgressBoard extends HTMLElement {
       this.project ||= projects[0] || "";
       const select = this.$("project");
       const choices = [...projects];
-      if (this.project && !choices.includes(this.project)) choices.unshift(this.project);
       const options = choices.map(path => {
         const label = labels?.[path];
         const status = statuses?.[path];
@@ -474,9 +490,25 @@ class ProgressBoard extends HTMLElement {
       }
       select.value = this.project;
       select.title = select.selectedOptions[0]?.text || "";
+      if (this.project && !projects.includes(this.project)) {
+        this.snapshot = this.selection = null;
+        this.clear();
+        this.$("warning").textContent = "指定した案件を確認できません。案件を選び直してください。";
+        return;
+      }
       if (!this.project) { this.clear(); this.$("warning").textContent = "閲覧範囲にPMプロジェクトがありません。"; return; }
       const data = await get("/api/pm-progress",{project:this.project},ctl.signal);
       if (ctl.signal.aborted) return;
+      const pinned = navigation.searchParams.getAll("plan_hash");
+      if (pinned.length && (pinned.length !== 1 || pinned[0] !== data.plan_hash)) {
+        this.snapshot = this.selection = null;
+        this.clear();
+        const current = document.createElement("a");
+        current.href = "/?" + new URLSearchParams({area:"runtime",panel:"plans",pm_project:this.project});
+        current.textContent = "現行の工程図を開く";
+        this.$("warning").replaceChildren("指定の計画版は現行版と一致しません。",current);
+        return;
+      }
       this.$("warning").textContent = "";
       this.snapshot = data;
       this.render();
@@ -489,6 +521,16 @@ class ProgressBoard extends HTMLElement {
   }
   render() {
     const data = this.snapshot, map = this.$("map");
+    const checks = this.$("dependency-checks");
+    checks.replaceChildren();
+    for (const check of data.dependency_checks || []) {
+      const line = document.createElement("p");
+      const files = check.artifacts["snapshot.json"] ? check.artifacts : check.baseline_artifacts;
+      const evidence = Object.values(files || {}).map(item => item.path);
+      line.textContent = ["依存ライセンス確認", check.producer.task, check.state, check.reason,
+        check.decision_ref, ...(check.affected_paths || []), ...evidence].join("　");
+      checks.append(line);
+    }
     // "." is the API key for a dashboard rooted at the executing project.
     const select = this.$("project");
     const selected = select.selectedOptions[0];
