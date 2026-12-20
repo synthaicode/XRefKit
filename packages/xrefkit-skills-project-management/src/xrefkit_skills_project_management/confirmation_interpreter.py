@@ -8,6 +8,7 @@ import tempfile
 
 from . import package_root
 from .confirmation_routing import routes
+from .runtime_bridge import managed_prompt
 from .schedule import ScheduleError
 
 
@@ -64,14 +65,19 @@ def analyze_project(request):
         'If material information is missing, return {"status":"needs_clarification","questions":["..."]}. '
         + output + reference + "\nController request:\n" + json.dumps(request, ensure_ascii=False)
     )
-    return run_json_prompt(prompt, ephemeral=True)
+    return run_json_prompt(prompt, ephemeral=True, stage=stage)
 
 
 class CodexUnavailable(ScheduleError):
     """No CLI process was started."""
 
 
-def run_json_prompt(prompt, *, schema=None, ephemeral=False):
+def run_json_prompt(prompt, *, schema=None, ephemeral=False, stage="confirmation"):
+    """Run one JSON call under the current worker's optional dispatch binding."""
+    return managed_prompt(stage, lambda: _run_cli(prompt, schema, ephemeral))
+
+
+def _run_cli(prompt, schema, ephemeral):
     executable = (shutil.which("codex.exe") if os.name == "nt" else None) or shutil.which("codex")
     if not executable:
         raise CodexUnavailable("Codex CLI is required for this analysis")
