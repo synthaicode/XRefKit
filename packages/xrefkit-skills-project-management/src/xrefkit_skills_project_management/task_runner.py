@@ -5,6 +5,7 @@ import os
 import re
 
 from . import confirmation_interpreter, response_checks as checks
+from .runtime_bridge import managed_prompt
 from .schedule import _hash, _require, _text
 
 INSTRUCTIONS = (
@@ -17,6 +18,7 @@ INSTRUCTIONS = (
 
 
 def configured_worker(root, mode):
+    """Validate the selected backend before PM records a dispatch."""
     _require(mode in ("codex", "responses"), "invalid PM task worker")
     if mode == "responses":
         _require(os.environ.get("OPENAI_API_KEY", "").strip(),
@@ -49,24 +51,27 @@ def _encode(record):
 def _ask(mode, folder, name, instructions, payload):
     doc = mode == "responses" and payload.get("assignment", payload).get("project_id")
     prompt = _encode(payload["_wire"] if doc and "_wire" in payload else payload)
+    stage = "create" if name == "execution" else "review"
     if mode == "responses":
         from xrefkit import responses
-        try:
+
+        def invoke():
             try:
                 raw = responses.respond(prompt, folder / (name + ".json"), shared_context=instructions)
             except ValueError as exc:
                 if doc and str(exc) == "Invalid model output":
                     raise DocumentFormatError("invalid or empty text response") from exc
                 raise
-            if doc:
-                return dict(raw=raw)
-            reply = json.loads(raw)
+            return dict(raw=raw) if doc else json.loads(raw)
+
+        try:
+            reply = managed_prompt(stage, invoke)
         except ImportError as exc:
             raise ValueError("Install or upgrade xrefkit-openai-runtime to use XREFKIT_PM_RUNNER=responses") from exc
         except (http.client.HTTPException, AttributeError) as exc:
             raise ValueError("Responses task request failed") from exc
     else:
-        reply = confirmation_interpreter.run_json_prompt(instructions + prompt, ephemeral=True)
+        reply = confirmation_interpreter._run_stage(stage, instructions + prompt)
     _require(isinstance(reply, dict), "expected a JSON object from the task worker")
     return reply
 
@@ -456,6 +461,7 @@ def _document_run(root, folder, request, data, procedure, log, blocked):
 
 
 def run(root, mode, request):
+    """Create and independently review one task's products before issuing a receipt."""
     from . import task_skill
     dispatch = request["dispatch_id"]
     _require(re.fullmatch("[a-f0-9]{64}", dispatch), "invalid task dispatch")
