@@ -488,7 +488,7 @@ def test_cli_opens_progress_once_at_first_dispatch(tmp_path, monkeypatch):
     approve(tmp_path, digest)
     calls = []
     monkeypatch.setattr(plan_monitor, "launch", lambda root: calls.append(root))
-    monkeypatch.setenv("XREFKIT_PM_OPEN_PROGRESS", "1")
+    monkeypatch.delenv("XREFKIT_PM_OPEN_PROGRESS", raising=False)
 
     def runner(command, request):
         calls.append(request["task"])
