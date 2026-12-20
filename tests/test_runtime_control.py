@@ -168,7 +168,8 @@ class Core:
         return ["X"] if (xid, revision) == ("Y", "d1") else []
 
     def readback(self, xid):
-        snapshot = deepcopy(self.current | {"generations": self.generations} | self.read_override)
+        override = self.read_override if self.operations else {}
+        snapshot = deepcopy(self.current | {"generations": self.generations} | override)
         self.trace.append(("read", xid, deepcopy(snapshot)))
         return snapshot
 
@@ -1108,17 +1109,28 @@ def identity_race(h, exists):
 
 
 @pytest.mark.parametrize("actor", ["worker", "reviewer"])
-def test_T13_authority_and_collision(lab, actor):
+@pytest.mark.parametrize("kind", ["admin", "managed_write"])
+def test_T13_authority(lab, actor, kind):
+    h = lab()
+    prepare(h)
+    h.actor = actor
+    denied(h.event(kind, proposal() | {"role": "updater"}))
+    assert not h.core.entries("reserve") and not h.core.entries("stage")
+    assert not h.core.entries("activate") and not h.core.operations
+
+
+def test_T13_foreign_collision(lab):
     h = lab()
     h.core.identity = MANUAL | {"catalog": "foreign"}
     prepare(h)
-    h.actor = actor
-    for kind in ("admin", "managed_write"):
-        denied(h.event(kind, proposal() | {"role": "updater"}))
-    h.actor = "controller"
+    before = len(h.core.audit)
     stage(h)
-    assert h.work()["held"]
-    assert not h.core.entries("stage") and not h.core.entries("reserve") and not h.core.operations
+    assert ("reader", "resolve_knowledge_identity") in h.core.audit[before:]
+    work = h.work()
+    assert work["held"] and not work["gaps"]
+    denied(h.acceptance("held"), "foreign_catalog")
+    assert not h.core.entries("reserve") and not h.core.entries("stage")
+    assert not h.core.entries("activate") and not h.core.operations
 
 
 @pytest.mark.parametrize("actor", ["worker", "reviewer", "controller", "host", "owner"])
@@ -1207,10 +1219,13 @@ def test_T15_operation(lab, loss, mismatch):
     h.core.loss = None
     h.core.unknown = 2
     h.reopen()
-    for _ in range(2):
+    for count in range(2):
+        assert h.core.entries("lookup") == ["U"] * count
         h.update()
+        assert h.core.entries("lookup") == ["U"] * (count + 1)
         h.acceptance("held")
         assert len(h.core.entries("activate")) == 1
+    assert h.core.entries("lookup") == ["U"] * 2
     boundary = len(h.core.trace)
     if mismatch:
         h.core.read_override = {"manifest": "wrong"}

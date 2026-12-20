@@ -1,6 +1,4 @@
 """Real Desktop admission, submission and billing with offline provider I/O."""
-from contextlib import closing
-import sqlite3
 from uuid import UUID
 
 import pytest
@@ -52,11 +50,8 @@ class Host:
     def submit(self, execution, request):
         if self.mode == "unsent":
             raise GenerationNotSent
-        with closing(sqlite3.connect(self.path)) as db:
-            claim, = db.execute(
-                "SELECT attempt_id FROM desktop_attempt_v1 WHERE execution=? AND not_sent=0",
-                (execution,)).fetchall()
-            self.claims.append((execution, claim[0]))
+        claim = self.dispatch().execute(self.path, execution, request, can_send=lambda: False)
+        self.claims.append((execution, claim["attempt_id"]))
         self.sent.append((execution, request))
         if self.mode == "lost":
             raise OSError("reply lost")
