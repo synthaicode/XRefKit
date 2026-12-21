@@ -29,7 +29,7 @@ if not PUBLISHED_LEGACY:
 
     @pytest.mark.parametrize("cause, expected", [
         ("input",1), ("authority",1), ("role",1), ("unknown",1),
-        ("content",2), ("storage",1), ("format",2), ("permanent",3)])
+        ("content",2), ("storage",1), ("format",2), ("permanent",2)])
     def test_recovery_ownership(tmp_path,monkeypatch,cause,expected):
         calls=[]
         request = dict(dispatch_id="c"*64,project_id="p",stage="skill_run",as_of="2026-12-20",
@@ -55,7 +55,7 @@ if not PUBLISHED_LEGACY:
             return dict(status="blocked",reason=cause+" evidence")
         monkeypatch.setattr(task_runner,"_save",simulate_storage)
         monkeypatch.setattr(task_runner,"_ask",ask)
-        res=task_runner.run(tmp_path,"responses",request)
+        res=task_runner.run(tmp_path,"codex",request)
         assert len(calls)==expected
         assert (res["status"]=="done")==(cause in ("content","storage","format"))
         records=[json.loads((p/"attempt.json").read_bytes()) for p in calls]
@@ -83,5 +83,5 @@ if not PUBLISHED_LEGACY:
                 raise task_runner.DocumentFormatError("invalid review")
             return dict(status="pass",reason="verified")
         monkeypatch.setattr(task_runner,"_ask",ask)
-        assert task_runner.run(tmp_path,"responses",request)["status"]=="done"
+        assert task_runner.run(tmp_path,"codex",request)["status"]=="done"
         assert names==["execution","quality","quality-recheck"]

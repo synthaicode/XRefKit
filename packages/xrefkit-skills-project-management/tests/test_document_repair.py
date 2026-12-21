@@ -23,20 +23,20 @@ if not PUBLISHED_LEGACY:
                     return dict(status="blocked", reason="requires user decision")
                 assert payload["plan_hash"] == request["plan_hash"]
                 return dict(status="done", products={"answer": name})
-            return dict(status="blocked" if calls.count("quality") == 1 else outcome, reason="review")
+            return dict(status=outcome, reason="review")
 
         monkeypatch.setattr(task_runner, "_ask", ask)
         monkeypatch.setattr(task_skill, "open_task", lambda *a: (opened.append(1), "procedure"))
         monkeypatch.setattr(task_skill, "inputs", lambda *a: {})
         monkeypatch.setattr(task_skill, "finish", lambda *a: finished.append(1) or {"path": "log"})
         if outcome == "invalid":
-            assert task_runner.run(tmp_path, "responses", request)["status"] == "blocked"
-            assert len(calls) == 3
+            assert task_runner.run(tmp_path, "codex", request)["status"] == "blocked"
+            assert len(calls) == 2
             return
-        result = task_runner.run(tmp_path, "responses", request)
+        result = task_runner.run(tmp_path, "codex", request)
         assert result["dispatch_id"] == request["dispatch_id"] and opened == [1]
         assert calls[:2] == ["execution", "execution"]
-        assert calls[2:] == ([] if outcome == "missing" else ["quality", "execution", "quality"])
+        assert calls[2:] == ([] if outcome == "missing" else ["quality"])
         assert finished == ([1] if outcome == "pass" else [])
         assert result["status"] == ("done" if outcome == "pass" else "blocked")
 
@@ -83,7 +83,7 @@ if not PUBLISHED_LEGACY:
     @pytest.mark.parametrize("body", ['{"x":"a\nb"}', '{"x":1} trailing', '\x60\x60\x60json\n{}',
                                       '引用"\\\n|確認|根拠|\n|---|---|\n|可|資料|', 'PASS\nBLOCKED\n🗂'])
     def test_deterministic_document_json(tmp_path, monkeypatch, body):
-        from xrefkit import responses
+        from xrefkit_skills_project_management import pm_codex
         monkeypatch.setattr(task_skill, "open_task", lambda *a: (None, "procedure"))
         monkeypatch.setattr(task_skill, "inputs", lambda *a: {})
         monkeypatch.setattr(task_skill, "finish", lambda *a: {"path": "log"})
@@ -95,10 +95,10 @@ if not PUBLISHED_LEGACY:
             assert json.loads(prompt)["candidate"] == {"answer": body}
             return "PASS\n" + body
 
-        monkeypatch.setattr(responses, "respond", respond)
+        monkeypatch.setattr(pm_codex, "respond", respond)
         request = dict(dispatch_id="d"*64, project_id="p", stage="skill_run", as_of="2026-12-20",
                        plan_hash="b"*64, work={"outputs": ["answer"]})
-        result = task_runner.run(tmp_path, "responses", request)
+        result = task_runner.run(tmp_path, "codex", request)
         folder = tmp_path / "work" / "pm-tasks" / request["dispatch_id"]
         assert (folder / "product-0.txt").read_bytes() == body.encode()
         assert result["products"] == json.loads((folder / "outputs.json").read_bytes())
@@ -144,18 +144,18 @@ if not PUBLISHED_LEGACY:
         monkeypatch.setattr(task_runner, "_ask", ask)
         request = dict(dispatch_id="a"*64, project_id="p", stage="skill_run", as_of="2026-12-20",
                        plan_hash="b"*64, work={"outputs": ["answer"]})
-        result = task_runner.run(tmp_path, "responses", request)
-        assert len(set(execution)) == 1 and len(execution) == min(3, len(failures)+1)
+        result = task_runner.run(tmp_path, "codex", request)
+        assert len(set(execution)) == 1 and len(execution) == min(2, len(failures)+1)
         folder = tmp_path / "work" / "pm-tasks" / request["dispatch_id"]
         records = [json.loads(path.read_bytes()) for path in folder.rglob("attempt.json")]
         assert {(r["dispatch_id"], r["plan_hash"]) for r in records} == {
             (request["dispatch_id"], request["plan_hash"])
         }
-        assert sum(r.get("action") == "return_to_executor" for r in records) == min(2, len(failures))
+        assert sum(r.get("action") == "return_to_executor" for r in records) == min(1, len(failures))
         assert len(records) == len(execution)
-        if len(failures) == 3:
+        if len(failures) >= 2:
             assert result["status"] == "blocked" and "上限" in result["reason"]
-            assert not finish and review == [1]
+            assert not finish and review == ([2] if failures[0] == "json" else [1])
             assert any(r.get("action") == "limit" for r in records)
         else:
             assert result["status"] == "done" and finish == [1]

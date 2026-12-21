@@ -60,9 +60,9 @@ def capability(label):
         return "判断事項の整理"
     if re.search("進捗規則", label):
         return "進捗規則の整理"
-    if re.search("コード変更|実装する|実装作業|^実装$|プログラム修正", label):
+    if re.search("コード変更|実装する|実装作業|^実装$|プログラム修正|処理の修正", label):
         return "ソース実装"
-    if re.search("試験実施|試験実行|テスト実行|^試験$", label):
+    if re.search("試験実施|試験実行|テスト再?実行|回帰テスト|実機検証|^試験$", label):
         return "試験実行"
     if re.search("既存調査|ソース調査|ソース解析|原因調査|現状調査|^調査$", label):
         return "ソース解析"
@@ -70,7 +70,13 @@ def capability(label):
         return "変更影響と作業状況の整理"
     if re.search("設計", label):
         return "設計"
-    if re.search("公開|配信|デプロイ", label):
+    if re.search("依存(?:関係|パッケージ).*解消", label):
+        return "依存関係の管理"
+    if re.search("承認反映.*確認", label):
+        return "変更影響と作業状況の整理"
+    if re.search("品質確認|品質審査", label):
+        return "品質審査"
+    if re.search("公開|配信|デプロイ|PR作成(?:$|を実施)", label):
         return "公開"
     return "文書作成"
 
@@ -109,7 +115,7 @@ def references(sections, count):
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
             if not line.startswith("|") or len(cells) < 2:
                 continue
-            if cells[0].isdigit() and 1 <= int(cells[0]) <= count:
+            if cells[0].isdecimal() and 1 <= int(cells[0]) <= count:
                 rows.setdefault(int(cells[0]), []).append(line)
             key = re.match(r"([A-Z]+\d{2,4})\b", cells[0])
             if key:
