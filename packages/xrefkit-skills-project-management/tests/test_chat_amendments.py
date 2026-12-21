@@ -158,7 +158,7 @@ if not PUBLISHED_LEGACY:
                 assert (inquiry["handoff"]["received"],inquiry["handoff"]["total"])==(len(calls)-1,2+len(calls))
                 assert len(inquiry["handoff"]["proposed"])==5-len(calls)
                 snapshots.append((change,board))
-            result = task_runner.run(host.root, "responses", job)
+            result = task_runner.run(host.root, "codex", job)
             if invalidate:
                 control.answer = result
                 return bridge.runner(job)
@@ -190,7 +190,7 @@ if not PUBLISHED_LEGACY:
             assert "progress_log" not in payload and "dispatch_id" not in payload
             return dict(status="blocked",reason="authority: missing input")
         monkeypatch.setattr(task_runner,"_ask",respond)
-        result=task_runner.run(tmp_path,"responses",dict(project_id="test",plan_hash="a"*64,
+        result=task_runner.run(tmp_path,"codex",dict(project_id="test",plan_hash="a"*64,
             task="work1",stage="skill_run",work=dict(detail_plan="delivery",outputs=["work1"]),
             dispatch_id="b"*64,approved_scope=grant))
         assert result["status"]=="blocked"
