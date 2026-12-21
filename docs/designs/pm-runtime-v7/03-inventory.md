@@ -5,7 +5,7 @@
 | # | ファイル | 観測した機能 | 移管先と不足分 | 検証 |
 |---|---|---|---|---|
 | 1 | server.py | start_work、本文と委任元、承認優先 | Desktop入口で単一受付へ | A17 |
-| 2 | document_host.py | 文書の台帳、承認証拠、監視 | PM desktop_documentsと会話連携を接続 | D03 |
+| 2 | document_host.py | 文書の台帳、承認証拠、監視 | PM desktop_documentsと会話連携を接続 | D03、G19、G21、D10 |
 | 3 | project_route.py | 候補と継続判定 | PM desktop_continuityへID対応を集約 | G01 |
 | 4 | project_plan.py | 計画履歴・実行中照合 | PMのactive・finishへ旧委任を対応付け | G19 |
 | 5 | routine_permission.py | 通常作業の許可取消・候補反映 | PM権限とCore許可、適用前照合を分離 | D08 |
