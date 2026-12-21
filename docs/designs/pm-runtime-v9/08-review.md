@@ -1,4 +1,13 @@
-# v9 独立設計レビュー依頼
+<!-- xid: E110BA70D52A -->
+<a id="xid-E110BA70D52A"></a>
+
+# v9 設計レビュー記録と次回の審査対象
+
+c1d7a853の条件付き評価を受けて[判断](10-decisions.md#xid-7A24E9A00E84)を確定した。Y1〜Y6は[設計](05-design.md#xid-CE765F8EFE93)と[試験計画](06-tests.md#xid-7EE1894A6795)に反映。実測は未実施。以下の設計レビュー依頼は履歴として残す。
+
+次回は[実装計画](12-implementation.md#xid-1921F0681E82)の変更単位ごとに対象SHA、差分、再現手順、正常・拒否双方の証拠を固定し、生成担当と別文脈の審査者が確認する。初回は台帳31番の出所と変更範囲、公開主体の分離、本人確認、両PMの分離を重点とし、未実装の制御を合格扱いしない。重大度、根拠、再現条件、未解決リスクと最小修正を報告する。
+
+## 旧依頼（c1d7a853時点）
 
 対象は [synthaicode/XRefKit #356](https://github.com/synthaicode/XRefKit/pull/356)、ブランチ `codex/pm-runtime-integration-design` → `main`。レビュー開始時にHEADを固定して報告してください。前版は `05f55fc6e038e2f810ef5fe0b7ac4eb8e502418b`。差分と本版の全体を読み、設計の成立性と試験の不足を評価してください。調査は読取りに限り、実装、環境変更、PR操作は行いません。
 
@@ -6,7 +15,7 @@
 
 複数案件で明示した受付IDや案件IDが生かされず、別会話の照会やPM自身の修正が止まった。さらにPMからtest_flow、test-design、test-authorや担当Runnerまで自動でつながる保証が弱い。利用者が症状だけを伝えても、PMが担当を選び、試験設計・作成、別文脈での独立審査、製品修正、実機検証、許可されたPR作成とCI確認まで管理できることが目的。
 
-[障害](01-incident.md)・[導入実体](02-installation.md)・[機能一覧](03-inventory.md)で事実を確認する。調査基準057c136e（#355側）、main、実機の導入物、ローカルに残る個別変更は区別する。外部ファイルの所在や実機挙動を公開資料から再現できない場合は未確認とする。[責務](04-runtime.md)・[設計](05-design.md)・[移行](07-migration.md)を[試験](06-tests.md)・[対応表](09-trace.md)・[第1段階](11-phase1.md)と照合する。[判断表](10-decisions.md)の今回の4判断と前回の5判断を前提に評価してください。
+[障害](01-incident.md#xid-2B65DD632FC4)・[導入実体](02-installation.md#xid-F9B65FD8B767)・[機能一覧](03-inventory.md#xid-940E1BDCB644)で事実を確認する。調査基準057c136e（#355側）、main、実機の導入物、ローカルに残る個別変更は区別する。外部ファイルの所在や実機挙動を公開資料から再現できない場合は未確認とする。[責務](04-runtime.md#xid-EE278C4FA5C1)・[設計](05-design.md#xid-CE765F8EFE93)・[移行](07-migration.md#xid-0B13F2E313DF)を[試験](06-tests.md#xid-7EE1894A6795)・[対応表](09-trace.md#xid-6D04DF6FD7D8)・[第1段階](11-phase1.md#xid-BBA08F514150)と照合する。[判断表](10-decisions.md#xid-7A24E9A00E84)の今回の4判断と前回の5判断を前提に評価してください。
 
 ## v8からの変更と重点確認
 
