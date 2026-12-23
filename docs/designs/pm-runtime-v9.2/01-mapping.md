@@ -14,15 +14,15 @@
 |1 基準|R02・R09・R26、P6|S1・S2|共通基準にPython基準を重ね、合意仕様・契約・規約・CIを優先。一般ガイドで未決方針を決めない|Q01・Q05|
 |2 体制|R03・R05・R09・R20、P3/P6|S3–S6|Checker、テスト審査、製品審査、PM集約を別責務にする。専門担当を項目単位で追加|Q02・Q07・Q14|
 |3 計画|R04・R11・R18・R23、P4–P6|S3・S5・S7|先に基準と比較元を確定し、提出時に比較先と証拠を固定。変更時は依存を再評価|Q01・Q08・Q09|
-|4 実行環境|R13・R14・R19・R22、P3|S6・S9|専用WSL2＋Rootless Podmanを第1段階の対象とする。原案のPodman Machineとの同一性は仮定しない|Q03・Q04・Q10・Q12|
+|4 実行環境|R13・R14・R19・R22、P3|S6・S9|専用WSL2＋Rootless Podmanを第1段階の対象とする。原案のPodman Machineとの同一性は仮定しない|Q03・Q04・Q10・Q12・Q19|
 |5 自動検査|R06・R07・R16・R25、P6|S2・S8|既存検査を個別に採取し、検査失敗、実行不能、期待した再現を区別|Q05・Q06・Q11|
-|6 内容審査|R05・R07・R09・R26、P6|S1・S4|11項目を報告の軸に採用。テストの独立導出を先行させる|Q07・Q13–Q15|
-|7 集約・受入|R09・R10・R21・R23・R27、P5/P6|S4・S5・S7|複数の課題を保持。受領確定と人の最終受入を区別|Q08・Q09・Q12・Q16|
+|6 内容審査|R05・R07・R09・R26、P6|S1・S4|11項目を報告の軸に採用。テストの独立導出を先行させる|Q07・Q13–Q15・Q17・Q18|
+|7 集約・受入|R09・R10・R21・R23・R27、P5/P6|S4・S5・S7|複数の課題を保持。受領確定と人の最終受入を区別|Q08・Q09・Q12・Q16・Q20|
 |8 初回適用|R08・R24・R26、P6/P7|S8–S10|7例を追加条件に対応。実PRはP2解除後の隔離先に限定|Q03–Q06・Q08・Q10・Q13・Q16|
 
-## 11項目を誰が何で判定するか
+## 11の報告軸と根拠
 
-原案の P01 等に PY. を付け、PM要求 R01、工程 P1 との混同を防ぐ。分類は報告上の主軸。Reviewerが全適用項目を判定し、Checkerの成功だけで満たしたことにしない。
+原案の P01 等に PY. を付け、PM要求 R01、工程 P1 との混同を防ぐ。分類は報告上の主軸。各担当が固有の判定を提出し、PMが完全性を検査してから11軸に要約する。単一のSkillに11判定を要求しない。
 
 |原案→統合ID|適用条件・区分|判定の根拠と合格条件|v9要求 / 試験|
 |---|---|---|---|
@@ -38,9 +38,44 @@
 |R07 → PY.R07|使い方・運用変更、共通|文書、ヘルプ、移行手順が同じ版の挙動と一致|R12・R17 / Q14|
 |R08 → PY.R08|件数・I/O・外部呼出し影響、共通＋Python|固定データで件数別の呼出し回数・時間・使用量が予算内|R08・R22 / Q15|
 
+## Z1　対応表の版 2
+
+次の K01〜K12 は既存 python_review（F1A7C3D9E241）の出力を参照する本表内の識別子。SkillのIDや出力語彙は変更しない。PMは12行を必ず計画に展開し、非適用も理由を残す。複数軸に現れる同じ所見は一次所見IDで1件に数える。
+
+|参照|固有カテゴリ|報告先|確認例|
+|---|---|---|---|
+|K01|静的基準|PY.P02・PY.R06|設定済み検査と人の判断の境界|
+|K02|資源効率|PY.R08|件数に伴うI/O増加|
+|K03|運用の回復性|PY.P03・PY.R05|中断後の復旧|
+|K04|同期・並行性|PY.R05|二重受領|
+|K05|必須業務入力の整合|PY.R01・PY.R04|必須キーを既定値で補う処理|
+|K06|ライフサイクル|PY.P02・PY.R03・PY.R07|対応期限と廃止手順|
+|K07|例外処理|PY.R05|例外の握り潰し|
+|K08|時刻・ロケール・文字コード|PY.R02・PY.R04|既定文字コードへの依存|
+|K09|状態と決定性|PY.R04・PY.R05|共有可変値|
+|K10|不確実性と上申経路|PY.P03・PY.R01|不明状態の成功扱い|
+|K11|契約・スキーマ|PY.P01・PY.R02|保存形式の版欠落|
+|K12|追跡と文脈の伝搬|PY.R02・PY.R03|案件IDの伝搬漏れ。XDDP追跡は別担当|
+
+|報告先|主たる証拠の作成者と補足|
+|---|---|
+|PY.P01|互換方針責任者の決定、Checkerの旧版読込み記録、K11|
+|PY.P02|依存・対応版の方針責任者、Checkerの配布物一覧、K01・K06|
+|PY.P03|運用責任者、実機担当、K03・K10。Z9対象はセキュリティ担当の判定も必須|
+|PY.R01|要求責任者、qa_gate_reviewの追跡・ドメイン確認、K05・K10|
+|PY.R02|qa_gate_reviewの影響評価、Checker回帰結果、K08・K11・K12|
+|PY.R03|設計審査担当とK06・K12。設計前提の疑義はconstraint-derivationで根拠を導出し、決定は方針責任者へ|
+|PY.R04|python_reviewのK05・K08・K09と反復試験|
+|PY.R05|python_reviewのK03・K04・K07・K09と停止試験担当|
+|PY.R06|test-reviewの独立導出・欠陥検出、Checkerの収集・実行、K01|
+|PY.R07|文書・運用担当による実物との突合とK06|
+|PY.R08|性能担当の実測、Checkerの計測記録、K02|
+
+カテゴリの報告先は関連を示す。例えばK05の所見だけで要求全体を承認できない。テスト変更なしでも既存テストの妥当性を確認する。報告軸の除外が一次所見を隠す場合は計画を再評価する。
+
 ## 実装調査記録
 
-2026-12-24。リモート参照 main とローカル origin/main は共に [1fc3a95a](https://github.com/synthaicode/XRefKit/tree/1fc3a95a1721d0ced13ee198ddfabeb760a6f663)。P3作業版 6c8a3a77f97d6ca3ded5659d4f5a52827ab21d68 と main の差は S9 の4ファイルのみ。以下のパスはこのmainのルート基準。PM/ は packages/xrefkit-skills-project-management/src/xrefkit_skills_project_management/ を示す。製品の動作試験は行っていない。検索で該当が見つからない場合も、他の環境や外部Runnerまで不存在とは断定しない。
+2026-12-24。リモート参照 main とローカル origin/main は共に [1fc3a95a](https://github.com/synthaicode/XRefKit/tree/1fc3a95a1721d0ced13ee198ddfabeb760a6f663)。[P3参照版](https://github.com/synthaicode/XRefKit/compare/1fc3a95a1721d0ced13ee198ddfabeb760a6f663...6c8a3a77f97d6ca3ded5659d4f5a52827ab21d68) 6c8a3a77f97d6ca3ded5659d4f5a52827ab21d68 と main の差は S9 の4ファイルのみ。以下のパスはこのmainのルート基準。PM/ は packages/xrefkit-skills-project-management/src/xrefkit_skills_project_management/ を示す。製品の動作試験は行っていない。検索で該当が見つからない場合も、他の環境や外部Runnerまで不存在とは断定しない。
 
 |根拠|ソースで確認した事実|再利用範囲と不足|
 |---|---|---|
@@ -53,4 +88,8 @@
 |S7|xrefkit/runtime_control/ledger.py の reserve:355以降は同じ案件・work_idの未完了呼出しを照合。start、record_result、reconcileが存在。host.pyには_role、_allowedがある|予約・世代・照合を検証して再利用。全案件で1枠、Coreの受領確定とPM追記の一貫性は別途試験|
 |S8|tools/run_quality_gate.py:11–42 はpytest、xref、Skill、pack等をcheck=Trueで順に起動。.github/workflows/brownfield-project-management-integration.yml:23–40 はPython 3.12で隔離pytest。python-runtime-windows.ymlはWindows専用。python-package.yml:247–260 はwheel確認に3.11/3.12/3.13|対象別に検査定義を採取。停止した後続を成功にしない。全変更へのRuff・型検査の新規強制はしない|
 |S9|P3限定 tools/pm_phase1_isolation.py、`tests/test_pm_phase1_{isolation,stdio,writer_stop}.py`。別途ラボの合成試験記録あり|検証用。mainの追跡Pythonにpodman文字列の一致なし。製品Runnerへの接続・実台帳の遮断は未証明|
-|S10|#357のhead 34154b33c543640d4190d16f5fa61381f44d2640 はmainとの差が tools/brownfield_codex_chat.py と tests/test_brownfield_codex_chat.py。mainの .github/workflows/brownfield-test-integrity.yml はpull_request_targetを使用|P1のmain取得条件は調査時点で未達。PRの承認やCI結果をこの比較から推定しない。P2の変更・公開は行わない|
+|S10|#357のhead 34154b33c543640d4190d16f5fa61381f44d2640 はmainとの差が tools/brownfield_codex_chat.py と tests/test_brownfield_codex_chat.py。mainの .github/workflows/brownfield-test-integrity.yml はpull_request_targetを使用|P1のmain取得条件は調査時点で未達。別途、既存CIの承認組不一致を04で記録。P2の変更・公開は行わない|
+|S11|skills/python_review/SKILL.v1.md の exclusions、outputs、category_coverage、判定規則。skills/qa_gate_review/SKILL.v1.md は追跡・影響、skills/review_report_composition/SKILL.v1.md は判定を維持した表現を担当|Skillごとに固有出力を照合。報告担当は新規技術判断を作らない|
+|S12|skills/security_review/SKILL.v1.md（7C4E9A2D1F60）5・48・109行はC#を明示|Pythonへの適用能力はこの定義からは確認できない。Python向け審査の採用・担当確認が必要。未登録時はH09|
+
+S9の参照専用ブランチは `codex/pm-phase1-isolation-review`。取得できなければ検証不能と記録する。4ファイルはWindowsラボ用。別途実施したWSL測定の手順・生ログや製品の実装完了を証明しない。
