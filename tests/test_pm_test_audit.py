@@ -314,3 +314,41 @@ def test_infrastructure_overrides_gap(checkout, monkeypatch, fault):
     assert audit.main(["--run", "--output", "result"]) == 2
     if fault != "git":
         assert len(calls) == 3
+
+
+def assert_collection_event(path, event):
+    cli((1, 2))
+    data = report()
+    assert data["files"] == [A]
+    assert data["missing"] == []
+    # Inventory and outcomes alone cannot diagnose a collection event.
+    standard = {"sha", "python", "pytest", "files", "missing", "outcomes"}
+    diagnostics = {k: v for k, v in data.items() if k not in standard and v}
+    evidence = json.dumps(diagnostics).replace("\\\\", "/")
+    assert path in evidence
+    assert event in evidence.lower()
+
+
+@pytest.mark.parametrize("event,source", [
+    ("error", "raise ImportError('fixture unavailable')"),
+    ("skip", "import pytest\npytest.skip('fixture unavailable', allow_module_level=True)"),
+])
+def test_default_only_collection_event(checkout, event, source):
+    regular = "tests/test_regular.py"
+    checkout({"pytest.ini": FULL, regular: source})
+    assert_collection_event(regular, event)
+
+
+def test_collection_skip_with_valid_sibling(checkout):
+    source = """
+        import pytest
+
+        class TestUnavailable:
+            def pytest_generate_tests(self, metafunc):
+                pytest.skip("fixture unavailable", allow_module_level=True)
+
+            def test_case(self):
+                pass
+    """
+    checkout({"pytest.ini": FULL, A: OK + textwrap.dedent(source)})
+    assert_collection_event(A, "skip")
