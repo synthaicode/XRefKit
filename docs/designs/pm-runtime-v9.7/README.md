@@ -3,7 +3,7 @@
 
 # XRefKit　PM・Pythonコードレビュー統合案
 
-2026-12-24 ｜ v9.6 ｜ 担当実行サービスと専用WSLの構成・K1〜K8
+2026-12-24 ｜ v9.7 ｜ 決定論的な工程管理とファイルによる担当作業
 
 **提案**　各Skillの一次判定を正本とし、PMが11軸の判定を固定し、AIは説明文だけを作る。PMが共通の計画と受領を管理し、機械的な検査をChecker、根拠を読む審査を独立Reviewerが行う。Python固有の評価は既存の共通知識・Python知識と組み合わせる。テスト審査と製品審査は資料を開示する時点が異なる。
 
@@ -19,6 +19,7 @@
 |4|[統合実装計画](04-plan.md#xid-5E06AB1C8C48)|P0〜P7の変更単位、前提、停止条件|
 |5|[他AIへのレビュー依頼](05-review.md#xid-66AABDD6C888)|背景、対象版、反証してほしい点、回答形式|
 |6|[追加測定と再現手順](07-evidence.md#xid-F0B4AC7D962E)|J5の4構成と入れ子のPID名前空間|
+|7|[ファイル受渡し実証](08-file-trial.md#xid-7E4F5CDA961B)|正常・欠陥・再提出、認証の区別|
 |照合|[試験対応一覧](trace.csv)|元の115 IDを1行ずつ記載。段階、要求番号、関連するQ条件を逆引き|
 
 ## 基準資料と版
@@ -26,11 +27,22 @@
 - [Python原案](06-python-source.md#xid-011FC6A701E7) は XRefKit_Python_Code_Review_Design.md の本文に参照用XIDを追加したもの。元ファイルのSHA256 47a8027a1e4bad92867bbd2d39363c3bff482859a400ace632381ea79f1760d9。
 - 比較対象は main 1fc3a95a1721d0ced13ee198ddfabeb760a6f663 の docs/designs/pm-runtime-v9 全12ファイル。既存文書を直接参照する。旧レビュー依頼は経緯の参照用。
 - 参照は [設計](../pm-runtime-v9/05-design.md#xid-CE765F8EFE93)、[判断](../pm-runtime-v9/10-decisions.md#xid-7A24E9A00E84)、[試験仕様](../pm-runtime-v9/06-tests.md#xid-7EE1894A6795)、[段階](../pm-runtime-v9/11-phase1.md#xid-BBA08F514150)、[実装順序](../pm-runtime-v9/12-implementation.md#xid-1921F0681E82) を優先。差分の採否が未決の場合は確定v9を維持する。
-- 01〜05は統合案。確定版の置換ではない。SHA256SUMS.txt はこのディレクトリの自身を除く9ファイルのGit格納内容を対象とする。レビュー時はPR本文の対象コミットに固定する。
+- 01〜05は統合案。確定版の置換ではない。SHA256SUMS.txt はこのディレクトリの自身を除く10ファイルのGit格納内容を対象とする。レビュー時はPR本文の対象コミットに固定する。
 
-## v9.6で決めたこと
+## v9.7の判断
 
-[前版 e8ae70e5](https://github.com/synthaicode/XRefKit/tree/e8ae70e516f9e09e6a561b0017e0b0f791f4478c/docs/designs/pm-runtime-v9.5)からの差分。以下の判断と01末尾のK1〜K8を優先する。
+[前版 263ede3c](https://github.com/synthaicode/XRefKit/tree/263ede3cd7c2b0afffdd16ab17504cc68ff68c83/docs/designs/pm-runtime-v9.6)からの変更。今回の基本構成は02 §11を優先する。
+
+- 工程選択、資料の抽出・配置、結果の検査、再提出、受領を機械的に制御する。AIの役割は意味理解、専門的評価、生成に絞る。判断権限は人に残す。
+- 担当は指定入力を読み、成果物を/outputに保存する。PMのAPIや台帳には接続しない。形式の再提出は既定で2回まで。正当な不合格を理由に審査を繰り返さない。
+- 既存WSLとPodmanを使う。専用サービス・専用WSL・中継は条件付きの追加案に変更。正式接続に必要な保護の証拠は免除しない。
+- 01末尾にレビュー12件を対応付けた。07のPID走査の網羅性を撤回し、Q28の旧見本を削除。実証結果と限界は08を参照。
+
+**実証状況**　合成入力の配置、形式検査、機械的修正と境界値の対照を確認した。指定の環境変数方式では有効なトークンがなく実モデル未実施。5項目の総合合格は未判定。
+
+## v9.6で決めたこと（履歴）
+
+[前版 e8ae70e5](https://github.com/synthaicode/XRefKit/tree/e8ae70e516f9e09e6a561b0017e0b0f791f4478c/docs/designs/pm-runtime-v9.5)からの差分。以下は前版の判断。
 
 1. 担当実行サービスが専用WSLを所有する。既存WSLは方式の測定に限る。
 2. 枠解放には入れ子を含むPID名前空間の空状態と外側の終了証拠を要求する。
