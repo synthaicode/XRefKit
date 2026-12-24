@@ -3,7 +3,7 @@
 
 # XRefKit　PM・Pythonコードレビュー統合案
 
-2026-12-24 ｜ v9.5 ｜ J5先行測定・J1〜J8とM1〜M7の再審査
+2026-12-24 ｜ v9.6 ｜ 担当実行サービスと専用WSLの構成・K1〜K8
 
 **提案**　各Skillの一次判定を正本とし、PMが11軸の判定を固定し、AIは説明文だけを作る。PMが共通の計画と受領を管理し、機械的な検査をChecker、根拠を読む審査を独立Reviewerが行う。Python固有の評価は既存の共通知識・Python知識と組み合わせる。テスト審査と製品審査は資料を開示する時点が異なる。
 
@@ -18,6 +18,7 @@
 |3|[統合テスト計画](03-tests.md#xid-82B4215F6D62)|v9の115 IDを継承し、32条件を追加提案|
 |4|[統合実装計画](04-plan.md#xid-5E06AB1C8C48)|P0〜P7の変更単位、前提、停止条件|
 |5|[他AIへのレビュー依頼](05-review.md#xid-66AABDD6C888)|背景、対象版、反証してほしい点、回答形式|
+|6|[追加測定と再現手順](07-evidence.md#xid-F0B4AC7D962E)|J5の4構成と入れ子のPID名前空間|
 |照合|[試験対応一覧](trace.csv)|元の115 IDを1行ずつ記載。段階、要求番号、関連するQ条件を逆引き|
 
 ## 基準資料と版
@@ -25,11 +26,22 @@
 - [Python原案](06-python-source.md#xid-011FC6A701E7) は XRefKit_Python_Code_Review_Design.md の本文に参照用XIDを追加したもの。元ファイルのSHA256 47a8027a1e4bad92867bbd2d39363c3bff482859a400ace632381ea79f1760d9。
 - 比較対象は main 1fc3a95a1721d0ced13ee198ddfabeb760a6f663 の docs/designs/pm-runtime-v9 全12ファイル。既存文書を直接参照する。旧レビュー依頼は経緯の参照用。
 - 参照は [設計](../pm-runtime-v9/05-design.md#xid-CE765F8EFE93)、[判断](../pm-runtime-v9/10-decisions.md#xid-7A24E9A00E84)、[試験仕様](../pm-runtime-v9/06-tests.md#xid-7EE1894A6795)、[段階](../pm-runtime-v9/11-phase1.md#xid-BBA08F514150)、[実装順序](../pm-runtime-v9/12-implementation.md#xid-1921F0681E82) を優先。差分の採否が未決の場合は確定v9を維持する。
-- 01〜05は統合案。確定版の置換ではない。SHA256SUMS.txt はこのディレクトリの自身を除く8ファイルのGit格納内容を対象とする。レビュー時はPR本文の対象コミットに固定する。
+- 01〜05は統合案。確定版の置換ではない。SHA256SUMS.txt はこのディレクトリの自身を除く9ファイルのGit格納内容を対象とする。レビュー時はPR本文の対象コミットに固定する。
 
-## v9.5で決めたこと
+## v9.6で決めたこと
 
-[前版 78c375f7](https://github.com/synthaicode/XRefKit/tree/78c375f7ec7734748d5639be225b65e0521ba9c9/docs/designs/pm-runtime-v9.4)からの改訂。今回の差分を以下の履歴より優先する。J・M全15件の対応先は[対応表](01-mapping.md#xid-64574358F0B1)末尾にある。
+[前版 e8ae70e5](https://github.com/synthaicode/XRefKit/tree/e8ae70e516f9e09e6a561b0017e0b0f791f4478c/docs/designs/pm-runtime-v9.5)からの差分。以下の判断と01末尾のK1〜K8を優先する。
+
+1. 担当実行サービスが専用WSLを所有する。既存WSLは方式の測定に限る。
+2. 枠解放には入れ子を含むPID名前空間の空状態と外側の終了証拠を要求する。
+3. P3bの隔離試験はmainの役割起動コードを起点に独立して進める。正式接続にはP1を要する。
+4. 本人が送った文面も引用・貼付けの出所を区別し、由来不明部分を独立導出から外す。
+
+追加測定では既定のUID 0で3回失敗し、非ゼロUIDの3構成は各3回成功。強制停止後に対象プロセスが0件となったのは3回。専用サービス、専用WSL、実モデル、実際の枠解放は未検証。
+
+## v9.5で決めたこと（履歴）
+
+[前版 78c375f7](https://github.com/synthaicode/XRefKit/tree/78c375f7ec7734748d5639be225b65e0521ba9c9/docs/designs/pm-runtime-v9.4)からの改訂。J・M全15件の対応先は[対応表](01-mapping.md#xid-64574358F0B1)末尾にある。
 
 1. 第1段階は人のホスト管理者を信頼する。Codexや担当がその権限を利用できれば不合格。
 2. 独立導出は利用者原文と案件前の承認済み仕様から始める。不足時だけ由来を示し本人が条件ごとに確定する。

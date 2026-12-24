@@ -146,3 +146,18 @@ N1・N2は過去の証拠から導いた試験要求。今回の文書作成で�
 |M7|#357の処理を先行。base変更で承認を再照合|P1、N4|Q24|
 
 **コード照合**　[#357の原本](https://github.com/synthaicode/XRefKit/blob/34154b33c543640d4190d16f5fa61381f44d2640/tools/brownfield_codex_chat.py)は最大32,768 UTF-8バイトのpromptをファイルで渡す。[起動側](https://github.com/synthaicode/XRefKit/blob/1fc3a95a1721d0ced13ee198ddfabeb760a6f663/tools/brownfield_codex_role.py)はコミットをarchive展開し、管理ファイルを除外、Windowsでmxcを指定する。このままでは役割別許可一覧を保証しない。[design_flow](https://github.com/synthaicode/XRefKit/blob/1fc3a95a1721d0ced13ee198ddfabeb760a6f663/skills/design_flow/SKILL.v1.md)は登録済み構造調査を要求する。対象の登録充足は未確認。レビュー提供の探索件数は方式差の例であり、当方の再測定値や期待件数には採用しない。
+
+## v9.6　指摘と検証箇所
+
+|指摘|採用する変更|02と04|03の必須変種|
+|---|---|---|---|
+|K1|担当実行主体がWSLを所有し、PMと停止管理を分離|§8、P3a|Q21・Q03|
+|K2|名前空間内と外側を別々に照合|§8.4、P3c|Q12・Q31|
+|K3|代替・必須依存、抜粋、一覧全体の符号化を固定|§8.1、P3a|Q28|
+|K4|main起点の隔離試験とP1の受領を分離|§8.2、P3b・P1|Q24・Q27|
+|K5|発言の伝達者と作成者を区別|§8.3、P3b・P6c|Q30・Q07|
+|K6|直接起動の結果を受領しない|§8.2、P3b・P5|Q03・Q29|
+|K7|任意所見の再判定を別計上|§7、P6c|Q25|
+|K8|中継が推論要求・応答の機能を制限|§8.2、P3b|Q19・Q26|
+
+基準mainの [loaders.py](https://github.com/synthaicode/XRefKit/blob/1fc3a95a1721d0ced13ee198ddfabeb760a6f663/xrefkit/loaders.py) に代替importがある。[既存の手順](https://github.com/synthaicode/XRefKit/blob/1fc3a95a1721d0ced13ee198ddfabeb760a6f663/docs/guides/117_brownfield_test_roles.md#L8) に役割起動の直接経路がある。レビュー報告の到達122件は当方で再集計していない。既存WSLで確認した範囲は07に限る。
