@@ -96,7 +96,7 @@ class SuggestionTests(unittest.TestCase):
             invalid.extend([{k: v for k, v in item.items() if k != key}] for key in item)
             for key, values in {
                 "related_id": ("extra", None, []),
-                "path": (OTHER, "missing.py", None),
+                "path": ("missing.py", None),
                 "line": (True, False, 1.0, "1", 0, -1, 2, 4, 5),
                 "proposal": ("", " \t\n", 1, None),
                 "status": ("gap",), "verdict": ("fail",), "extra": (True,),
@@ -105,6 +105,10 @@ class SuggestionTests(unittest.TestCase):
             for value in invalid:
                 with self.subTest(view=view, value=value):
                     self.reject(view, READ, SEARCH, dict(finish(view), suggestions=value))
+
+            with self.subTest(view=view, unread_path=OTHER):
+                reply = dict(finish(view), suggestions=[dict(item, path=OTHER, line=1)])
+                self.reject(view, dict(READ, end=1), reply)
 
     def test_duplicate_keys_at_each_level(self):
         reply = dict(finish("T08"), suggestions=suggestions("T08"))
@@ -177,14 +181,19 @@ class SuggestionTests(unittest.TestCase):
                                        "target", "den|reject|block|prevent|refus",
                                        "chang|differ|mismatch|alter|switch|unauthor",
                                        "before|prior", "credential")
-                    self.assert_topics(guidance, "approv", "bind|bound|tie", "reus|re-us|replay")
-                    topic = "bind|bound|re-?us|replay"
+                    self.assertRegex(guidance, "approv")
+                    topics = (("bind|bound|tie",), ("re-?us|replay",))
                 else:
                     self.assert_topics(guidance, "summar", "detail", "source|origin",
                                        "value|data", "status", "path|provenance",
-                                       "layer|level", "html", "diagnos|message",
-                                       "specific|exact|wording|precis")
-                    topic = "html"
-                optional = "optional|suggest|supplement|advisory|" + exception
-                self.assertRegex(" ".join(guidance.split()),
-                                 rf"({topic}).{{0,180}}({optional})|({optional}).{{0,180}}({topic})")
+                                       "layer|level")
+                    topics = (("html",), ("diagnos|message", "specific|exact|wording|precis"))
+                clauses = re.split(r"[.!?;]", " ".join(guidance.split()))
+                optional = r"optional|suggest|supplement|advisory|unless|only if|if required|if requested"
+                for topic in topics:
+                    with self.subTest(topic=topic):
+                        matches = [c for c in clauses if re.search(topic[0], c)]
+                        for clause in matches:
+                            self.assertNotRegex(clause, r"\balways\s+require[ds]?\b")
+                        self.assertTrue(any(all(re.search(p, c) for p in (*topic, optional))
+                                            for c in matches), matches)
