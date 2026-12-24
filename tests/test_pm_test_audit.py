@@ -10,7 +10,7 @@ import textwrap
 
 import pytest
 
-from tools import pm_test_audit as audit
+from tools import pm_collection_audit as audit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,7 +81,7 @@ def checkout(tmp_path, monkeypatch):
 
 def cli(status, *args, out="result"):
     proc = subprocess.run(
-        [sys.executable, "-m", "tools.pm_test_audit", *args, "--output", out],
+        [sys.executable, "-m", "tools.pm_collection_audit", *args, "--output", out],
         capture_output=True, encoding="utf-8", errors="replace", timeout=90,
     )
     allowed = status if isinstance(status, tuple) else (status,)
@@ -107,7 +107,7 @@ def test_main_arguments_and_output_reuse(checkout, monkeypatch):
         return {p: p.read_bytes() for p in Path("result").rglob("*") if p.is_file()}
 
     before = snapshot()
-    monkeypatch.setattr(sys, "argv", ["pm_test_audit", *args])
+    monkeypatch.setattr(sys, "argv", ["pm_collection_audit", *args])
     assert audit.main() == 2
     assert snapshot() == before
 
