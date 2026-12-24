@@ -56,8 +56,12 @@ def _write(path, data):
 def pytest_sessionfinish(session):
     import pytest
 
+    options = session.config.option
     _write(Path(os.environ["PM_AUDIT_EVIDENCE"]), {
+        "python": platform.python_version(), "executable": sys.executable,
         "pytest": pytest.__version__,
+        "selection": [key for key in ("keyword", "markexpr", "deselect", "lf", "stepwise")
+                      if getattr(options, key, None)],
         "nodeids": [item.nodeid for item in session.items],
         "events": _events, "deselected": _deselected, "phases": _phases,
     })
@@ -84,12 +88,12 @@ def _pytest(output, name, targets, report):
     evidence = output / f"{name}.json"
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
-    env.pop("PYTEST_PLUGINS", None)
-    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    python = report["pytest_python"]
+    env["PATH"] = os.pathsep.join([os.path.dirname(python), env.get("PATH", os.defpath)])
     env["PM_AUDIT_EVIDENCE"] = str(evidence)
     root = str(Path(__file__).resolve().parents[1])
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [root, env.get("PYTHONPATH")]))
-    args = [sys.executable, "-m", "pytest", "-p", "tools.pm_collection_audit",
+    args = [python, "-m", "pytest", "-p", "tools.pm_collection_audit",
             "--continue-on-collection-errors"]
     if name != "run":
         args.append("--collect-only")
@@ -103,16 +107,21 @@ def _pytest(output, name, targets, report):
     data = json.loads(evidence.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not all(
         isinstance(data.get(key), kind) for key, kind in (
+            ("python", str), ("executable", str), ("selection", list),
             ("pytest", str), ("nodeids", list), ("events", list),
             ("deselected", list), ("phases", dict),
         )
     ):
         raise ValueError(f"{name}: invalid plugin evidence")
     record.update(data)
+    report["python"] = data["python"]
+    report["pytest_executable"] = data["executable"]
     report["pytest"] = data["pytest"]
     diagnostics = report["diagnostics"]
     diagnostics.extend({"stage": name, **event} for event in data["events"])
-    if name == "explicit" and data["deselected"]:
+    if data["selection"]:
+        diagnostics.append({"stage": name, "selection": data["selection"]})
+    if data["deselected"]:
         diagnostics.append({"stage": name, "deselected": data["deselected"]})
     if code and not (name == "default" and code == 5 and not data["nodeids"]):
         diagnostics.append(f"{name}: pytest exited {code}")
@@ -120,6 +129,8 @@ def _pytest(output, name, targets, report):
 
 
 def _audit(output, run, report):
+    if not Path(report["pytest_python"]).is_absolute():
+        raise ValueError("--pytest-python requires an absolute path")
     report["sha"] = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
     files = report["files"] = _inventory()
     if not files:
@@ -163,9 +174,13 @@ def _audit(output, run, report):
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--pytest-python", default=sys.executable, metavar="ABSOLUTE_PATH",
+                        help="Python executable for pytest (default: controller interpreter)")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
-    report = {"sha": None, "python": platform.python_version(), "pytest": None,
+    report = {"sha": None, "python": None, "pytest": None,
+              "controller_executable": sys.executable, "controller_python": platform.python_version(),
+              "pytest_python": args.pytest_python, "pytest_executable": None,
               "files": [], "missing": [], "outcomes": {}, "commands": {},
               "diagnostics": [], "execution_success": False if args.run else None}
     try:
