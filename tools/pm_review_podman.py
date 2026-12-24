@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 
+from . import pm_coverage
 from .pm_review_runner import _check_names, run, select
 
 
@@ -242,6 +243,7 @@ def write_manifest(args, files, view_id=None):
     else:
         manifest["view_id"] = view_id
         manifest["question"] = args.question
+        manifest["conditions"] = pm_coverage.conditions(view_id)
     if not getattr(args, "plan_only", False):
         manifest.update(model=args.model, image=IMAGE, cli_sha256=CLI_SHA, probe=args.probe)
     if args.output.absolute() != args.output.resolve():
@@ -299,7 +301,10 @@ def run_selected(args, files, view_id=None):
         if args.probe:
             invoke("offline probe")
         else:
-            candidate = run(files, args.question, invoke)
+            if view_id is None:
+                candidate = run(files, args.question, invoke)
+            else:
+                candidate = pm_coverage.run(view_id, files, args.question, invoke)
             _save(args.output / "candidate.json", candidate)
 
 
