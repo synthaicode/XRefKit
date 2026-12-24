@@ -198,7 +198,7 @@ def run(view: str, files: dict[str, bytes], question: str,
                   files={p: len(lines) for p, lines in sources.items()},
                   index=[], calls_left=limit, history=history)
     evidence = set()
-    if view in ("T01", "T02"):
+    if view in ("T01", "T02", "T04"):
         prompt["task"] += "\nCite only nonblank source lines for every status."
         if preload and len(sources) == 1:
             path, lines = next(iter(sources.items()))
@@ -239,7 +239,7 @@ def run(view: str, files: dict[str, bytes], question: str,
         if not isinstance(op, str) or op not in _FIELDS or request.keys() != _FIELDS[op]:
             raise ValueError("invalid operation or fields")
         if op == "finish":
-            if view in ("T01", "T02"):
+            if view in ("T01", "T02", "T04"):
                 evidence = {(p, n) for p, n in evidence if sources[p][n - 1].strip()}
             return _finish(request, expected, evidence)
         if op == "read":
