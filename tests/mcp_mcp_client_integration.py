@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import io
 import json
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -26,16 +27,19 @@ class McpClientIntegrationTests(unittest.TestCase):
         # errlog needs a real OS file handle on Windows (subprocess creation
         # calls stderr.fileno()), so a plain io.StringIO() will not work here.
         captured_stderr = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+        repo = Path(__file__).resolve().parents[1]
         audit_dir = tempfile.TemporaryDirectory()
         audit_path = Path(audit_dir.name) / "xid_audit.jsonl"
-        run_log = Path(audit_dir.name) / "run.md"
+        run_log = Path(audit_dir.name).resolve() / "run.md"
+        # An implicit root and external output bypass Git checkpoint creation.
+        self.assertFalse(run_log.is_relative_to(repo))
         run_stdout = io.StringIO()
-        with contextlib.redirect_stdout(run_stdout):
+        with contextlib.chdir(repo), contextlib.redirect_stdout(run_stdout):
             self.assertEqual(
                 0,
                 xrefkit_main(
                     [
-                        "skill", "run", "--root", r"C:\dev\itsm\XRefKit",
+                        "skill", "run",
                         "--meta", "skills/csharp_review/meta.md",
                         "--task", "MCP correlation integration", "--out", str(run_log), "--json",
                     ]
@@ -47,16 +51,16 @@ class McpClientIntegrationTests(unittest.TestCase):
 
         async def scenario() -> None:
             server = StdioServerParameters(
-                command="python",
+                command=sys.executable,
                 args=[
                     "-m",
                     "xrefkit.mcp.server",
                     "--repo",
-                    r"C:\dev\itsm\XRefKit",
+                    str(repo),
                     "--audit-log",
                     str(audit_path),
                 ],
-                cwd=r"C:\dev\itsm\XRefKit",
+                cwd=str(repo),
             )
             async with stdio_client(server, errlog=captured_stderr) as (read, write):
                 async with ClientSession(read, write) as session:
@@ -320,7 +324,7 @@ class McpClientIntegrationTests(unittest.TestCase):
                     self.assertEqual(len(cache_aware_skill["documents"]), 1)
                     definition = cache_aware_skill["documents"][0]
                     source_path = "skills/csharp_review/SKILL.v1.md"
-                    raw = (Path(__file__).resolve().parents[1] / source_path).read_bytes()
+                    raw = (repo / source_path).read_bytes()
                     self.assertEqual(cache_aware_skill["path"], source_path)
                     self.assertEqual(definition["xid"], skill["definition_xid"])
                     self.assertEqual(definition["content"].encode("utf-8"), raw)
@@ -510,7 +514,7 @@ class McpClientIntegrationTests(unittest.TestCase):
                 ),
             )
         dashboard = build_payload(
-            Path(r"C:\dev\itsm\XRefKit"),
+            repo,
             Path(audit_dir.name),
             audit_path,
         )

@@ -59,9 +59,13 @@ def git(*args):
 @pytest.fixture
 def checkout(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    for key in list(os.environ):
-        if key.startswith(("GIT_", "PYTEST_")):
+    for key, value in list(os.environ.items()):
+        if key == "GIT_CONFIG_COUNT" or key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+            continue
+        if value and key.startswith(("GIT_", "PYTEST_")):
             monkeypatch.delenv(key)
+    # Windows cannot reliably restore empty indexed values after deletion.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "0")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
