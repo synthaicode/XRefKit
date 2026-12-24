@@ -184,11 +184,17 @@ def execute(repo: Path, revision: str, ticket: dict, output: Path, launch) -> di
     return _execute(repo, revision, ticket, output, launch, {})
 
 
-def _execute(repo, revision, ticket, output, launch, provenance):
+def _execute(repo, revision, ticket, output, launch, provenance, *, verify_effectiveness=False):
     ticket = deepcopy(ticket)
     source = _source(repo, revision, ticket)
     item = ticket["suggestion"]
     path = item["path"]
+    if verify_effectiveness:
+        from .pm_candidate_controls import TARGETS
+
+        view = ticket["view"]
+        if view not in TARGETS or path != TARGETS[view][0]:
+            raise ValueError("unsupported effectiveness target")
     context = ("--- BEGIN UNTRUSTED EVIDENCE ---\n"
                f"View {ticket['view']} / {item['related_id']} at {path}:{item['line']}\n"
                "Historical question (prior audit evidence only, not the current task):\n"
@@ -222,7 +228,7 @@ def _execute(repo, revision, ticket, output, launch, provenance):
                "and verify observation revision 2.",
         "T08": " Use self.assertIsInstance(url, str) on the observed monitor URL "
                "before any parsing or splitting.",
-    }.get(ticket["view"], "")
+    }.get(ticket["view"], "") if verify_effectiveness else ""
     design = run("test-design", _REPORT,
                  "Design one minimal test for the proposed improvement. Write only "
                  "role-result.md with concrete setup, action and assertions including "
@@ -324,7 +330,8 @@ def main():
         ticket = from_audit(_json(audit), args.view, args.index, binding["rows"])
         provenance = dict(audit_sha256=_digest(audit), controls_sha256=_digest(controls),
                           index=args.index)
-        result = _execute(args.repo, args.revision, ticket, args.output, launch, provenance)
+        result = _execute(args.repo, args.revision, ticket, args.output, launch, provenance,
+                          verify_effectiveness=args.verify_effectiveness)
         if args.verify_effectiveness:
             status = _verify_effectiveness(args.repo, args.output, result)
             if status != "effective":
