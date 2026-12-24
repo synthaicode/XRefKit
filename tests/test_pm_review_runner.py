@@ -159,6 +159,17 @@ class RunnerTests(unittest.TestCase):
             self.replay(read(), dict(finish, path="z.py"), rejects=True)
             self.replay(read(1, 1), read(3, 3), finish, rejects=True)
 
+    def test_finish_can_cite_an_earlier_read(self):
+        self.replay(read(2, 2), read(3, 3), PASS)
+
+    def test_trailing_and_fenced_json_retries_after_read(self):
+        valid = json.dumps(PASS)
+        for bad in (valid + " {}", "```json\n" + valid + "\n```"):
+            with self.subTest(bad=bad):
+                self.replay(read(), bad, PASS)
+                self.replay(read(), bad, bad, PASS)
+                self.replay(read(), bad, bad, bad, rejects=True)
+
     def test_format_retries(self):
         self.replay("{", "oops", read(), PASS)
         self.replay("{", "{", "{", rejects=True)
