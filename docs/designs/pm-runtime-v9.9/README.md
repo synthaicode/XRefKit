@@ -3,7 +3,7 @@
 
 # XRefKit　PM・Pythonコードレビュー統合案
 
-2026-12-24 ｜ v9.8 ｜ Podman内のCodex CLIとChatGPT認証の実証
+2026-12-24 ｜ v9.9 ｜ Python実コードの選択・探索・根拠付き審査
 
 **提案**　各Skillの一次判定を正本とし、PMが11軸の判定を固定し、AIは説明文だけを作る。PMが共通の計画と受領を管理し、機械的な検査をChecker、根拠を読む審査を独立Reviewerが行う。Python固有の評価は既存の共通知識・Python知識と組み合わせる。テスト審査と製品審査は資料を開示する時点が異なる。
 
@@ -17,10 +17,11 @@
 |2|[統合設計](02-design.md#xid-A0FCF11FCE06)|担当選択、審査の順序、隔離、記録、判定|
 |3|[統合テスト計画](03-tests.md#xid-82B4215F6D62)|v9の115 IDを継承し、32条件を追加提案|
 |4|[統合実装計画](04-plan.md#xid-5E06AB1C8C48)|P0〜P7の変更単位、前提、停止条件|
-|5|[他AIへのレビュー依頼](05-review.md#xid-66AABDD6C888)|背景、対象版、反証してほしい点、回答形式|
+|5|[今回の実装範囲](05-scope.md#xid-66AABDD6C888)|目的、対象外、設計と実証の区別|
 |6|[追加測定と再現手順](07-evidence.md#xid-F0B4AC7D962E)|J5の4構成と入れ子のPID名前空間|
 |7|[ファイル受渡し実証](08-file-trial.md#xid-7E4F5CDA961B)|正常・欠陥・再提出、認証の区別|
 |8|[Podman内CLIの実証記録](09-podman-auth.md#xid-6D8F3C17B2A9)|実行場所、認証経路、実モデル3試行と限界|
+|9|[実コードの探索](10-exploration.md#xid-394C6372F891)|検索0件、識別子の再選択、行指定と検証|
 |照合|[試験対応一覧](trace.csv)|元の115 IDを1行ずつ記載。段階、要求番号、関連するQ条件を逆引き|
 
 ## 基準資料と版
@@ -28,9 +29,15 @@
 - [Python原案](06-python-source.md#xid-011FC6A701E7) は XRefKit_Python_Code_Review_Design.md の本文に参照用XIDを追加したもの。元ファイルのSHA256 47a8027a1e4bad92867bbd2d39363c3bff482859a400ace632381ea79f1760d9。
 - 比較対象は main 1fc3a95a1721d0ced13ee198ddfabeb760a6f663 の docs/designs/pm-runtime-v9 全12ファイル。既存文書を直接参照する。旧レビュー依頼は経緯の参照用。
 - 参照は [設計](../pm-runtime-v9/05-design.md#xid-CE765F8EFE93)、[判断](../pm-runtime-v9/10-decisions.md#xid-7A24E9A00E84)、[試験仕様](../pm-runtime-v9/06-tests.md#xid-7EE1894A6795)、[段階](../pm-runtime-v9/11-phase1.md#xid-BBA08F514150)、[実装順序](../pm-runtime-v9/12-implementation.md#xid-1921F0681E82) を優先。差分の採否が未決の場合は確定v9を維持する。
-- 01〜05は統合案。確定版の置換ではない。SHA256SUMS.txt はこのディレクトリの自身を除く11ファイルのGit格納内容を対象とする。レビュー時はPR本文の対象コミットに固定する。
+- 01〜05は統合案。確定版の置換ではない。SHA256SUMS.txt はこのディレクトリの自身を除く12ファイルのGit格納内容を対象とする。レビュー時はPR本文の対象コミットに固定する。
 
-## v9.8の結論
+## v9.9の目的と実証
+
+PMが決めるのは、担当が参照できるファイルと必ず確認する項目。担当は必要な箇所を探索し、PMが各要求と根拠を検査する。一括入力を製品審査の前提にしない。実証ではGitの固定版から33本を選び、AIが指定した80行を使って案件選択の分岐を確認した。初回検索0件で試験手順を変更した経緯も10に記録した。
+
+[前版](https://github.com/synthaicode/XRefKit/tree/ee1138d37b1602aec9423d4d2059662c18a40e9b/docs/designs/pm-runtime-v9.8)の認証実証は小規模な対照。v9.9では02 §12、03の追加変種、04の実装順序を優先する。設計PRと実装ブランチは分離。P2保留、P3未合格。
+
+## v9.8の結論（履歴）
 
 [前版 8a980d95](https://github.com/synthaicode/XRefKit/tree/8a980d95ac3bcbe6db3949adcfa3f89c20561d2d/docs/designs/pm-runtime-v9.7)のファイル契約を維持する。既存WSL2上のRootless Podman内でLinux版Codex CLIを起動し、個人契約の既存ChatGPTログインで実モデル3試行が完了した。Windows側は認証元であり、対象CLIの実行場所はコンテナ内だった。
 
@@ -101,7 +108,7 @@ v9.3の①専用利用者の必須化は今回改訂した。②修正設計で�
 |N6 サービス側|実効設定、送信実測、既定指示のリスクを別記|02 §8、04 P3a・P6c|Q19・Q26|
 |N7 専門審査|QA限定モードを補助に位置付け、Python対応を先行整備|02 §10、04 専門Skill先行整備|Q18・Q27|
 
-Q21〜Q27は既存IDの追加条件。115 ID、うち第1段階95 IDの割当は不変。参照時は[再レビュー依頼](05-review.md#xid-66AABDD6C888)で対象版を固定する。
+Q21〜Q27は既存IDの追加条件。115 ID、うち第1段階95 IDの割当は不変。参照時は対象コミットを固定する。
 
 ## v9.2で決定した事項（継承）
 
