@@ -75,12 +75,11 @@ class AuditTests(unittest.TestCase):
 
 class HandoffTests(unittest.TestCase):
     def git(self, *args):
-        return subprocess.check_output(["git", "-C", str(self.repo), *args]).decode().strip()
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        return subprocess.check_output(["git", "-C", str(self.repo), *args], env=env).decode().strip()
 
     def setUp(self):
-        config = patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-        config.start()
-        self.addCleanup(config.stop)
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
