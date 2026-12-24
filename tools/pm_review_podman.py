@@ -27,9 +27,11 @@ test -r /input/request && test -d /sources && test -w /output || exit 1
 test -f /home/j5/.codex/auth.json && test -r /home/j5/.codex/auth.json || exit 1
 test -s /etc/ssl/certs/ca-certificates.crt
 test -s /input/request
-types=$(find /sources -mindepth 1 -printf '%y')
-case "$types" in *[!df]*) exit 1 ;; esac
-test "${#types}" -eq "$SOURCE_ENTRIES"
+find /sources -mindepth 1 ! -type d ! -type f -print > /tmp/invalid
+test ! -s /tmp/invalid
+find /sources -mindepth 1 -print > /tmp/entries
+count=$(wc -l < /tmp/entries)
+test "$count" -eq "$SOURCE_ENTRIES"
 sha256sum -c /input/sources.sha256 >/dev/null
 test "$(sha256sum /opt/cli/bin/codex)" = "$CLI_SHA  /opt/cli/bin/codex"
 """
@@ -168,7 +170,7 @@ def _step(args, sources, prompt, record, hashes):
                        "--add-host", f"chatgpt.com:{ip}"]
         expected = {
             HOME: (str(home), True), AUTH: (str(auth), False),
-            "/opt/cli/bin/codex": (str(args.cli_dir / "bin/codex"), False), CA: (CA, False),
+            "/opt/cli": (str(args.cli_dir), False), CA: (CA, False),
             "/input/sources.sha256": (str(checks), False),
             "/sources": (str(sources), False), "/input/request": (str(request), False),
             "/output": (str(output), True),
@@ -233,12 +235,13 @@ def main():
 
 
 def write_manifest(args, files, view_id=None):
-    manifest = dict(revision=args.revision, question=args.question,
+    manifest = dict(revision=args.revision,
                     files={name: _digest(data) for name, data in files.items()})
     if view_id is None:
         manifest["root"] = args.root
     else:
         manifest["view_id"] = view_id
+        manifest["question"] = args.question
     if not getattr(args, "plan_only", False):
         manifest.update(model=args.model, image=IMAGE, cli_sha256=CLI_SHA, probe=args.probe)
     if args.output.absolute() != args.output.resolve():
