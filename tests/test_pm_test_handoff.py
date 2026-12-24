@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from tools.pm_test_handoff import execute, from_audit
+from tools.pm_suggestion_handoff import execute, from_audit
 
 
 PATH = "tests/test_sample.py"
@@ -263,7 +263,7 @@ class HandoffTests(unittest.TestCase):
         audit_file.write_bytes(original + b"\n")
         controls.write_bytes(json.dumps(dict(audit_sha256=digest(original), view="T01",
                                              index=0, rows=ticket()["controls"])).encode())
-        argv = ["pm_test_handoff", "--repo", str(self.repo), "--revision", self.rev,
+        argv = ["pm_suggestion_handoff", "--repo", str(self.repo), "--revision", self.rev,
                 "--audit", str(audit_file), "--view", "T01", "--index", "0",
                 "--controls", str(controls), "--output", str(self.fresh()), "--codex", sys.executable]
         popen = subprocess.Popen
@@ -277,7 +277,7 @@ class HandoffTests(unittest.TestCase):
 
         with patch.object(sys, "argv", argv), patch.object(subprocess, "Popen", git_only):
             with self.assertRaises((ValueError, SystemExit)) as caught:
-                runpy.run_module("tools.pm_test_handoff", run_name="__main__")
+                runpy.run_module("tools.pm_suggestion_handoff", run_name="__main__")
         if isinstance(caught.exception, SystemExit):
             self.assertNotIn(caught.exception.code, (None, 0))
         self.assertEqual(launches, [])
