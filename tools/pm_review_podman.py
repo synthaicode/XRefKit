@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from .pm_review_runner import run, select
+from .pm_review_runner import _check_names, run, select
 
 
 IMAGE = "0e5f10e5de2b14379e457261a748add8e527b1829d85fcaf4178bcc2daa9213b"
@@ -27,9 +27,13 @@ test -r /input/request && test -d /sources && test -w /output || exit 1
 test -f /home/j5/.codex/auth.json && test -r /home/j5/.codex/auth.json || exit 1
 test -s /etc/ssl/certs/ca-certificates.crt
 test -s /input/request
-test -f "$SOURCE_FILE" && test -r "$SOURCE_FILE" || exit 1
+types=$(find /sources -mindepth 1 -printf '%y')
+case "$types" in *[!df]*) exit 1 ;; esac
+test "${#types}" -eq "$SOURCE_ENTRIES"
+sha256sum -c /input/sources.sha256 >/dev/null
 test "$(sha256sum /opt/cli/bin/codex)" = "$CLI_SHA  /opt/cli/bin/codex"
-test "$(/opt/cli/bin/codex --version)" = 'codex-cli 0.179.0'
+"""
+VERSION = """test "$(/opt/cli/bin/codex --version)" = 'codex-cli 0.179.0'
 """
 EXEC = """
 exec /opt/cli/bin/codex exec --ephemeral --ignore-user-config --ignore-rules \
@@ -135,7 +139,7 @@ def _events(output):
         raise ValueError("incomplete turn")
 
 
-def _step(args, sources, prompt, record):
+def _step(args, sources, prompt, record, hashes):
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         base = Path(tmp)
         home, request, output = base / "home", base / "request", base / "output"
@@ -143,6 +147,14 @@ def _step(args, sources, prompt, record):
         (home / ".codex/auth.json").touch()
         output.mkdir()
         request.write_bytes(prompt.encode())
+        checks = base / "sources.sha256"
+        checks.write_bytes("".join(
+            f"{digest}  /sources/{name}\n" for name, digest in hashes.items()
+        ).encode())
+        # Every verified file also requires its ancestor directories. Together
+        # with the type check, an exact entry count excludes any extra paths.
+        directories = {parent for name in hashes for parent in Path(name).parents
+                       if parent != Path(".")}
         if args.probe:
             auth = base / "empty"
             auth.touch(mode=0o600)
@@ -156,7 +168,8 @@ def _step(args, sources, prompt, record):
                        "--add-host", f"chatgpt.com:{ip}"]
         expected = {
             HOME: (str(home), True), AUTH: (str(auth), False),
-            "/opt/cli": (str(args.cli_dir), False), CA: (CA, False),
+            "/opt/cli/bin/codex": (str(args.cli_dir / "bin/codex"), False), CA: (CA, False),
+            "/input/sources.sha256": (str(checks), False),
             "/sources": (str(sources), False), "/input/request": (str(request), False),
             "/output": (str(output), True),
         }
@@ -165,15 +178,15 @@ def _step(args, sources, prompt, record):
             if ":" in src or "," in src:
                 raise ValueError("ambiguous mount")
             binds.extend(["--volume", f"{src}:{dest}:{'rw' if rw else 'ro'}"])
-        sample = next(path for path in sources.rglob("*.py") if path.is_file())
         cid = _podman(
             "create", "--userns=keep-id", "--cap-drop", "all", "--read-only",
             "--security-opt", "no-new-privileges", "--http-proxy=false", "--pull=never",
             "--log-driver=none", "--env", f"HOME={HOME}", "--env", f"CODEX_HOME={HOME}/.codex",
             "--env", f"MODEL={args.model}", "--env", f"CLI_SHA={CLI_SHA}",
-            "--env", f"SOURCE_FILE=/sources/{sample.relative_to(sources)}",
+            "--env", f"SOURCE_ENTRIES={len(hashes) + len(directories)}",
             *network, *binds, "--entrypoint", "/bin/sh", IMAGE, "-ec",
-            CHECK + ("test ! -s /home/j5/.codex/auth.json" if args.probe else EXEC)
+            CHECK + ("test ! -s /home/j5/.codex/auth.json\n" if args.probe else "")
+            + VERSION + ("" if args.probe else EXEC)
         ).strip()
         if not re.fullmatch("[0-9a-f]{64}", cid):
             raise ValueError("missing full container ID")
@@ -216,6 +229,32 @@ def main():
     args = parser.parse_args()
     if args.probe == (args.auth is not None):
         parser.error("use --probe alone or supply --auth for live review")
+    run_selected(args, select(args.repo, args.revision, args.root))
+
+
+def write_manifest(args, files, view_id=None):
+    manifest = dict(revision=args.revision, question=args.question,
+                    files={name: _digest(data) for name, data in files.items()})
+    if view_id is None:
+        manifest["root"] = args.root
+    else:
+        manifest["view_id"] = view_id
+    if not getattr(args, "plan_only", False):
+        manifest.update(model=args.model, image=IMAGE, cli_sha256=CLI_SHA, probe=args.probe)
+    if args.output.absolute() != args.output.resolve():
+        raise ValueError("unsafe output path")
+    args.output.mkdir(mode=0o700)
+    _save(args.output / "manifest.json", manifest)
+    return manifest
+
+
+def run_selected(args, files, view_id=None):
+    """Run a single isolated review using only the caller's selected blobs."""
+    if args.probe == (args.auth is not None) or not files:
+        raise ValueError("invalid execution inputs")
+    _check_names(files)
+    if any(not name.endswith(".py") for name in files):
+        raise ValueError("expected Python files")
     if sys.platform != "linux" or os.getuid() != 1003 or os.geteuid() != 1003:
         raise ValueError("requires Linux user 1003")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.model):
@@ -231,14 +270,7 @@ def main():
             raise ValueError("overlapping mounts")
     if _podman("info", "--format", "{{.Host.Security.Rootless}}").strip() != "true":
         raise ValueError("rootless Podman required")
-    files = select(args.repo, args.revision, args.root)
-    if args.output.absolute() != args.output.resolve():
-        raise ValueError("unsafe output path")
-    args.output.mkdir(mode=0o700)
-    manifest = dict(revision=args.revision, root=args.root, model=args.model,
-                    image=IMAGE, cli_sha256=CLI_SHA, probe=args.probe,
-                    files={name: _digest(data) for name, data in files.items()})
-    _save(args.output / "manifest.json", manifest)
+    manifest = write_manifest(args, files, view_id)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         sources = Path(tmp)
         for name, data in files.items():
@@ -254,7 +286,7 @@ def main():
             record = dict(started=_utc(), model=args.model, prompt_sha256=_digest(prompt.encode()),
                           status="failed")
             try:
-                response = _step(args, sources, prompt, record)
+                response = _step(args, sources, prompt, record, manifest["files"])
                 record.update(response_sha256=_digest(response.encode()), status="completed")
                 return response
             finally:
