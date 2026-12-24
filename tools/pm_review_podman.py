@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 from . import pm_coverage
-from .pm_review_runner import _check_names, run, select
+from .pm_review_runner import _check_names, _invalid, _unique, run, select
 
 
 IMAGE = "0e5f10e5de2b14379e457261a748add8e527b1829d85fcaf4178bcc2daa9213b"
@@ -97,11 +97,17 @@ def _utc():
     return datetime.now(timezone.utc).isoformat()
 
 
+class _StartFailed(ValueError):
+    """An attached start returned nonzero. The container may have exited."""
+
+
 def _podman(*args):
     result = subprocess.run(
         ["podman", "--remote=false", *args], stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=300)
     if result.returncode:
+        if args[:2] == ("start", "-a"):
+            raise _StartFailed("Podman start failed")
         raise ValueError("Podman command failed")
     return result.stdout.decode()
 
@@ -123,15 +129,28 @@ def _auth(path):
 def _events(output):
     """Allow only a single successful text turn and reasoning events."""
     state = "thread.started"
-    messages = 0
+    messages = reconnects = 0
     for line in output.splitlines():
-        event = json.loads(line)
-        kind = event["type"]
-        if state == "turn.completed" and kind in ("item.started", "item.completed"):
-            item = event["item"]["type"]
+        event = json.loads(line, object_pairs_hook=_unique, parse_constant=_invalid)
+        if not isinstance(event, dict):
+            raise ValueError("invalid event")
+        kind = event.get("type")
+        if state == "turn.completed" and kind == "error":
+            message = event.get("message")
+            if (not isinstance(message, str) or not re.fullmatch(
+                    r"Reconnecting\.\.\. [1-5]/5(?: \S[^\r\n]*)?", message)):
+                raise ValueError("unexpected error event")
+            reconnects += 1
+        elif state == "turn.completed" and kind in ("item.started", "item.completed"):
+            if not isinstance(event.get("item"), dict):
+                raise ValueError("invalid item")
+            item = event["item"].get("type")
             if item not in ("agent_message", "reasoning"):
                 raise ValueError("unexpected tool or item")
             if kind == "item.completed" and item == "agent_message":
+                text = event["item"].get("text")
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError("missing message text")
                 messages += 1
         elif kind == state and state:
             state = {"thread.started": "turn.started", "turn.started": "turn.completed",
@@ -140,9 +159,22 @@ def _events(output):
             raise ValueError("unexpected event")
     if state is not None or not messages:
         raise ValueError("incomplete turn")
+    return reconnects
+
+
+def _inspect_exit(cid, record):
+    record["stage"] = "inspect"
+    state = json.loads(_podman("container", "inspect", cid))[0]["State"]
+    code = state["ExitCode"]
+    if type(code) is not int:
+        raise ValueError("invalid exit code")
+    record["exit_code"] = code
+    if state["Status"] != "exited" or code != 0:
+        raise ValueError("container failed")
 
 
 def _step(args, sources, prompt, record, hashes):
+    record["stage"] = "setup"
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         base = Path(tmp)
         home, request, output = base / "home", base / "request", base / "output"
@@ -181,6 +213,7 @@ def _step(args, sources, prompt, record, hashes):
             if ":" in src or "," in src:
                 raise ValueError("ambiguous mount")
             binds.extend(["--volume", f"{src}:{dest}:{'rw' if rw else 'ro'}"])
+        record["stage"] = "create"
         cid = _podman(
             "create", "--userns=keep-id", "--cap-drop", "all", "--read-only",
             "--security-opt", "no-new-privileges", "--http-proxy=false", "--pull=never",
@@ -194,7 +227,9 @@ def _step(args, sources, prompt, record, hashes):
         if not re.fullmatch("[0-9a-f]{64}", cid):
             raise ValueError("missing full container ID")
         record["container_id"] = cid
+        succeeded = False
         try:
+            record["stage"] = "mounts"
             inspected, = json.loads(_podman("container", "inspect", cid))
             if inspected["Id"] != cid or inspected["Image"].removeprefix("sha256:") != IMAGE:
                 raise ValueError("container identity mismatch")
@@ -203,16 +238,38 @@ def _step(args, sources, prompt, record, hashes):
                 dict(Destination=dest, Source="<redacted>" if dest == AUTH else src, RW=rw)
                 for dest, (src, rw) in expected.items()
             ]
-            events = _podman("start", "-a", cid)
-            state = json.loads(_podman("container", "inspect", cid))[0]["State"]
-            if state["Status"] != "exited" or state["ExitCode"] != 0:
-                raise ValueError("container failed")
-            if args.probe:
-                return ""
-            _events(events)
-            return read_result(output)
+            record["stage"] = "start"
+            try:
+                events = _podman("start", "-a", cid)
+            except _StartFailed:
+                # Inspection is diagnostic only. Keep the original start failure.
+                try:
+                    _inspect_exit(cid, record)
+                except Exception:
+                    pass
+                record["stage"] = "start"
+                raise
+            _inspect_exit(cid, record)
+            reply = ""
+            if not args.probe:
+                record["stage"] = "events"
+                record["reconnects"] = _events(events)
+                record["stage"] = "result"
+                reply = read_result(output)
+            succeeded = True
+            return reply
         finally:
-            _podman("rm", "-f", cid)
+            previous = record["stage"]
+            record["stage"] = "cleanup"
+            try:
+                _podman("rm", "-f", cid)
+            except Exception:
+                if succeeded:
+                    raise
+                record["cleanup_failed"] = True
+            finally:
+                if not succeeded:
+                    record["stage"] = previous
 
 
 def _save(path, value):
@@ -304,7 +361,7 @@ def run_selected(args, files, view_id=None):
             if view_id is None:
                 candidate = run(files, args.question, invoke)
             else:
-                candidate = pm_coverage.run(view_id, files, args.question, invoke)
+                candidate = pm_coverage.run(view_id, files, args.question, invoke, preload=True)
             _save(args.output / "candidate.json", candidate)
 
 

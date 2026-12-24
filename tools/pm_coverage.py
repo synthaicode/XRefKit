@@ -10,14 +10,20 @@ from .pm_review_runner import _check_names, _invalid, _unique
 
 _CONDITIONS = {
     "T01": {
-        "literal": "Do assertions compare exact literal text including quotes and escapes?",
-        "contexts": "Is literal text preserved across the different syntax contexts in scope?",
-        "execution": "Do tests detect unintended interpretation or execution of code-like input?",
+        "literal": "Does rewriting preserve exact literal text, including quotes and escapes?",
+        "contexts": "Does rewriting preserve literal text in each required syntax context?",
+        "execution": "Does the rewritten output protect code-like input by preserving it as literal "
+                     "data where syntax is disallowed? Assess preservation alone, without runtime execution.",
     },
     "T02": {
-        "classes": "Are representative inputs checked for each relevant equivalence class?",
-        "boundaries": "Are results checked just below, at and just above each boundary?",
-        "combinations": "Are combinations of interacting inputs exercised together?",
+        "classes": "Trace parametrized cases throughout the tests to their assertions. Are actual "
+                   "outcomes checked for representatives of each accepted and rejected class? "
+                   "Assess individual classes independently of complete boundary triples.",
+        "boundaries": "For each required policy boundary, including capacity cutoffs in parametrized "
+                      "cases, are outcomes checked for a matched triple just below, at and just above "
+                      "the cutoff with other policy inputs held fixed?",
+        "combinations": "Across all parametrizations and standalone tests, are outcomes checked for "
+                        "the required combinations of interacting policy inputs?",
     },
     "T03": {
         "identity": "Do tests distinguish matching and mismatched identities or keys?",
@@ -25,9 +31,12 @@ _CONDITIONS = {
         "freshness": "Are stale cache entries detected and refreshed with current values?",
     },
     "T04": {
-        "authority": "Do tests distinguish authorized actors from actors without authority?",
-        "scope": "Is approval constrained to the authorized scope for the same actor?",
-        "effects": "Do tests verify the absence of unauthorized side effects after denial?",
+        "authority": "Do tests distinguish authorized from unauthorized requests through "
+                     "actor permissions or preflight approval before credential access?",
+        "scope": "Does preflight check that the scope of approval covers the requested profile and target "
+                 "before credential access?",
+        "effects": "Do assertions show that denied requests prevent credential access and "
+                   "other unauthorized side effects?",
     },
     "T05": {
         "transitions": "Are legal state transitions and rejected illegal transitions checked?",
@@ -170,10 +179,10 @@ _FIELDS = {
 
 
 def run(view: str, files: dict[str, bytes], question: str,
-        invoke: Callable[[str], str], *, limit=5) -> dict:
+        invoke: Callable[[str], str], *, limit=5, preload=False) -> dict:
     """Validate one complete selection before requesting any review operations."""
     expected = conditions(view)
-    if (type(limit) is not int or not 1 <= limit <= 5 or not callable(invoke)
+    if (type(preload) is not bool or type(limit) is not int or not 1 <= limit <= 5 or not callable(invoke)
             or not isinstance(question, str) or not question.strip()
             or not isinstance(files, dict) or not files):
         raise ValueError("invalid coverage inputs")
@@ -188,8 +197,22 @@ def run(view: str, files: dict[str, bytes], question: str,
     prompt = dict(task=_TASK, question=question, conditions=expected,
                   files={p: len(lines) for p, lines in sources.items()},
                   index=[], calls_left=limit, history=history)
-    index = _index(sources, 65536 - len(_json(prompt).encode()))
     evidence = set()
+    if view in ("T01", "T02"):
+        prompt["task"] += "\nCite only nonblank source lines for every status."
+        if preload and len(sources) == 1:
+            path, lines = next(iter(sources.items()))
+            if 1 <= len(lines) <= 400:
+                reads = [_read(dict(op="read", path=path, start=start, end="EOF"), sources, evidence)
+                         for start in range(1, len(lines) + 1, 80)]
+                full = dict(prompt, history=reads, preloaded=True,
+                            task=prompt["task"] + "\nHistory contains the full file. Review all "
+                                 "lines and finish directly without further navigation.")
+                if len(_json(full).encode()) <= 65536:
+                    prompt, history = full, reads
+                else:
+                    evidence.clear()
+    index = _index(sources, 65536 - len(_json(prompt).encode()))
     failures = 0
     for left in range(limit, 0, -1):
         prompt["calls_left"] = left
@@ -216,6 +239,8 @@ def run(view: str, files: dict[str, bytes], question: str,
         if not isinstance(op, str) or op not in _FIELDS or request.keys() != _FIELDS[op]:
             raise ValueError("invalid operation or fields")
         if op == "finish":
+            if view in ("T01", "T02"):
+                evidence = {(p, n) for p, n in evidence if sources[p][n - 1].strip()}
             return _finish(request, expected, evidence)
         if op == "read":
             history.append(_read(request, sources, evidence))
