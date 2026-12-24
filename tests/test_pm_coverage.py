@@ -209,13 +209,16 @@ class CoverageTests(unittest.TestCase):
             del final["checks"][0][field]
             self.reject(final)
         checks = finish()["checks"]
-        for invalid in (checks[1:], checks + checks[:1], checks + [dict(checks[0], id="extra")]):
+        repeated = [dict(checks[0], id=checks[1]["id"]), *checks[1:]]
+        for invalid in (checks[1:], repeated, checks + checks[:1], checks + [dict(checks[0], id="extra")]):
             self.reject(dict(op="finish", checks=invalid))
         for status in ("covered", "gap", "unknown"):
             self.reject(finish("T01", status), first=search("test_literal"))
             final = finish("T01", status)
             final["checks"][0]["line"] = 2
             self.reject(final)
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                self.audit(search("echo"), read(1, 1), final, limit=3)
 
     def test_strict_replies(self):
         valid = json.dumps(finish())
@@ -236,6 +239,9 @@ class CoverageTests(unittest.TestCase):
 
     def test_format_retry_budget(self):
         self.complete("{", read(), "{", search("echo"))
+        with self.assertRaises(ValueError):
+            self.audit("{", read(), "{", "{", finish())
+        self.assertEqual(len(self.prompts), 4)
         for limit, script in ((1, [read()]), (2, ["{", "{"]), (5, ["{"] * 3),
                               (5, [search("echo")] * 5)):
             with self.subTest(limit=limit, script=script):
