@@ -1,0 +1,263 @@
+"""Offline regression tests for coverage evidence and review diagnostics."""
+
+import json
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from tools import pm_coverage as coverage
+from tools import pm_review_podman as pod
+
+
+PATH = "tests/test_sample.py"
+VIEWS = ("T01", "T02")
+
+
+def finish(view, line, status="covered"):
+    return json.dumps(dict(op="finish", checks=[
+        dict(id=key, path=PATH, line=line, status=status, reason="Check the assertion.")
+        for key in coverage.conditions(view)
+    ]))
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_condition_scope(self):
+        def check(view, *patterns):
+            text = " ".join(coverage.conditions(view).values()).lower()
+            for pattern in patterns:
+                self.assertRegex(text, pattern)
+            return text
+
+        literal = check("T01", "literal", "quot", "escap", "exact|verbatim|unchanged",
+                        "context|syntax", "rewrit|rewrot", "code", "protect|preserv|intact")
+        self.assertNotRegex(literal, r"detect unintended interpretation or execution|"
+                                     r"\bdo tests (?:also )?(?:run|execute|verify execution)\b")
+        check("T02", "paramete?ri[sz]", "accept|allow", "reject|den",
+              "representative|example", "class|partition", "match|paired|correspond",
+              "polic", "bound|edge", "combin|interact")
+        auth = check("T04", "pre[- ]?flight", "approv", "profile", "target",
+                     "before|prior to|preced", "credential")
+        self.assertNotRegex(auth, r"for the same actor|require[s]? (?:the )?same actor")
+
+    def audit(self, view, files, *replies, **options):
+        self.prompts = []
+
+        def invoke(raw):
+            self.assertLessEqual(len(raw.encode()), 65536)
+            self.prompts.append(json.loads(raw))
+            return replies[len(self.prompts) - 1]
+
+        return coverage.run(view, files, "Check the requirement.", invoke, **options)
+
+    def test_complete_first_prompt(self):
+        for view in VIEWS:
+            for size in (1, 80, 81, 400):
+                with self.subTest(view=view, size=size):
+                    lines = [f'assert "雪\\n" == value  # {i}  ' for i in range(size)]
+                    files = {PATH: "\n".join(lines).encode()}
+                    first = []
+                    for _ in range(2):
+                        result = self.audit(view, files, finish(view, size), preload=True, limit=2)
+                        self.assertEqual(result["verdict"], "pass")
+                        prompt, = self.prompts
+                        first.append(prompt)
+                    self.assertEqual(*first)
+                    self.assertIs(prompt["preloaded"], True)
+                    self.assertEqual(prompt["calls_left"], 2)
+                    start = 1
+                    for entry in prompt["history"]:
+                        self.assertEqual((entry["op"], entry["path"], entry["start"]),
+                                         ("read", PATH, start))
+                        end = entry["end"]
+                        self.assertTrue(start <= end < start + 80 and end <= size)
+                        self.assertEqual(entry["lines"], [[n, lines[n - 1]]
+                                                          for n in range(start, end + 1)])
+                        self.assertIs(entry["eof"], end == size)
+                        start = end + 1
+                    self.assertEqual(start, size + 1)
+
+    def test_optional_index_cannot_displace_complete_reads(self):
+        lines = [f"def test_{'a' * 200}_{i}(): pass" for i in range(180)]
+        files = {PATH: "\n".join(lines).encode()}
+        for view in VIEWS:
+            with self.subTest(view=view):
+                self.audit(view, files, finish(view, len(lines)), preload=True)
+                prompt, = self.prompts
+                self.assertIs(prompt["preloaded"], True)
+                self.assertEqual([pair for read in prompt["history"] for pair in read["lines"]],
+                                 [[n, line] for n, line in enumerate(lines, 1)])
+
+    def test_navigation_has_no_implicit_evidence(self):
+        small = {PATH: b"assert True"}
+        large = ("assert True\n# " + "雪" * 24000).encode()
+        cases = [(v, small, True) for v in ("T03", "T04", "T05", "T06", "T07", "T08", "T09")]
+        for view in VIEWS:
+            cases.append((view, small, False))
+            for files in ({PATH: b""}, {PATH: b"assert True\n" * 401},
+                          {PATH: large}, {**small, "other.py": b"pass"}):
+                cases.append((view, files, True))
+        for view, files, enabled in cases:
+            with self.subTest(view=view, size=len(files[PATH]), count=len(files), preload=enabled):
+                with self.assertRaises(ValueError):
+                    self.audit(view, files, finish(view, 1), preload=enabled)
+                prompt, = self.prompts
+                self.assertEqual(prompt["history"], [])
+                self.assertFalse(prompt.get("preloaded", False))
+
+    def test_blank_lines_are_never_evidence(self):
+        read = json.dumps(dict(op="read", path=PATH, start=1, end=3))
+        for view in VIEWS:
+            for preload in (True, False):
+                for line in (2, 3):
+                    for status in ("covered", "gap", "unknown"):
+                        with self.subTest(view=view, preload=preload, line=line, status=status):
+                            replies = [] if preload else [read]
+                            files = {PATH: b"assert True\n\n \t\n"}
+                            with self.assertRaises(ValueError):
+                                self.audit(view, files, *replies, finish(view, line, status),
+                                           preload=preload)
+                            self.assertEqual(len(self.prompts), len(replies) + 1)
+                            self.assertEqual(self.prompts[-1]["history"][0]["lines"][line - 1],
+                                             [line, "" if line == 2 else " \t"])
+
+
+THREAD = dict(type="thread.started")
+START = dict(type="turn.started")
+TEXT = dict(type="item.completed", item=dict(type="agent_message", text="reply"))
+DONE = dict(type="turn.completed")
+
+
+def error(message="Reconnecting... 1/5"):
+    return dict(type="error", message=message)
+
+
+def stream(*events):
+    return "\n".join(map(json.dumps, events))
+
+
+class EventTests(unittest.TestCase):
+    def test_recovered_turn(self):
+        self.assertEqual(pod._events(stream(THREAD, START, TEXT, DONE)), 0)
+        errors = [error(f"Reconnecting... {i}/5") for i in range(1, 6)]
+        errors[-1] = error("Reconnecting... 5/5 connection reset")
+        self.assertEqual(pod._events(stream(THREAD, START, *errors, TEXT, DONE)), 5)
+
+    def test_reconnect_does_not_relax_turn_validation(self):
+        for message in ("failure", "Reconnecting... 0/5", "Reconnecting... 6/5",
+                        "Reconnecting... 01/5", "Reconnecting... 1/4", "Reconnecting... 1/50",
+                        "Reconnecting... 1/5:detail", "Reconnecting... 1/5\tdetail",
+                        "ReconnectingXYZ 1/5", "prefix Reconnecting... 1/5"):
+            with self.subTest(message=message), self.assertRaises(ValueError):
+                pod._events(stream(THREAD, START, error(message), TEXT, DONE))
+        tool = dict(type="item.started", item=dict(type="command_execution"))
+        for events in (
+            (error(), THREAD, START, TEXT, DONE),
+            (THREAD, error(), START, TEXT, DONE),
+            (THREAD, START, TEXT, DONE, error()),
+            (THREAD, START, error(), tool, TEXT, DONE),
+            (THREAD, START, error(), TEXT, dict(type="turn.failed"), DONE),
+            (THREAD, START, error(), TEXT),
+            (THREAD, START, error(), DONE),
+            (THREAD, START, error(), dict(type="item.completed", item=dict(type="reasoning")), DONE),
+        ):
+            with self.subTest(events=events), self.assertRaises(ValueError):
+                pod._events(stream(*events))
+
+
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.args = SimpleNamespace(probe=False, auth=Path("auth/key"), model="model",
+                                    cli_dir=Path("cli"), output=Path("out"), question="Audit")
+        self.mock(pod, "_auth", return_value=self.args.auth)
+        self.mock(pod.socket, "gethostbyname", return_value="192.0.2.1")
+        self.mock(pod.tempfile, "TemporaryDirectory").return_value.__enter__.return_value = "tmp"
+        self.mock(pod, "Path")
+        self.mock(pod, "validate_mounts")
+        self.command = self.mock(pod, "_podman")
+
+    def mock(self, target, name, **kwargs):
+        replacement = patch.object(target, name, **kwargs)
+        self.addCleanup(replacement.stop)
+        return replacement.start()
+
+    def test_selected_coverage_opts_in(self):
+        cli = self.args.cli_dir = MagicMock()
+        cli.resolve.return_value = cli
+        binary = cli / "bin/codex"
+        binary.resolve.return_value = binary
+        self.mock(pod, "sys", platform="linux")
+        self.mock(pod, "os", **{"getuid.return_value": 1003, "geteuid.return_value": 1003})
+        self.mock(pod, "_digest", return_value=pod.CLI_SHA)
+        self.command.return_value = "true"
+        self.mock(pod, "write_manifest", return_value={"files": {}})
+        self.mock(pod, "_save")
+        self.mock(pod, "_step", side_effect=AssertionError("unexpected review"))
+        run = self.mock(coverage, "run", return_value={})
+        for view in VIEWS:
+            run.reset_mock()
+            pod.run_selected(self.args, {PATH: b"assert True"}, view)
+            run.assert_called_once()
+            self.assertIs(run.call_args.kwargs["preload"], True)
+
+    def failed_step(self, failure, secret):
+        record, stages, removed = {}, {}, []
+        cid = "a" * 64
+        code = 17 if failure == "nonzero" else 0
+
+        def enter(stage):
+            stages[stage] = record.get("stage")
+            if stage == failure:
+                raise ValueError(secret)
+
+        def command(op, *args):
+            if op == "create":
+                return cid
+            if op == "container":
+                if "start" not in stages:
+                    return json.dumps([dict(Id=cid, Image=pod.IMAGE, Mounts=[])])
+                enter("inspect")
+                return json.dumps([dict(State=dict(Status="exited", ExitCode=code))])
+            if op == "start":
+                enter("start")
+                return stream(THREAD, START, error("Reconnecting... 1/5 " + secret), TEXT, DONE)
+            if op == "rm":
+                removed.append(args[-1])
+                enter("cleanup")
+                return ""
+            self.fail(op)
+
+        def events(output):
+            enter("events")
+            return 0
+
+        def result(folder):
+            enter("result")
+            return "reply"
+
+        self.command.side_effect = command
+        with patch.object(pod, "_events", side_effect=events), \
+                patch.object(pod, "read_result", side_effect=result), self.assertRaises(ValueError):
+            pod._step(self.args, Path("sources"), "prompt", record, {})
+        self.assertEqual(removed, [cid])
+        self.assertNotIn(secret, json.dumps(record))
+        if failure not in ("start", "inspect"):
+            self.assertEqual(record["exit_code"], code)
+        if failure == "nonzero":
+            self.assertNotIn("events", stages)
+        else:
+            self.assertEqual(record["stage"], stages[failure])
+        stage = record["stage"]
+        self.assertIsInstance(stage, str)
+        self.assertTrue(stage.strip())
+        return stage
+
+    def test_fixed_failure_stages_and_exit_status(self):
+        stages = set()
+        for failure in ("start", "inspect", "events", "result", "cleanup", "nonzero"):
+            with self.subTest(failure=failure):
+                stage = self.failed_step(failure, "private-log-one")
+                self.assertEqual(stage, self.failed_step(failure, "private-log-two"))
+                if failure != "nonzero":
+                    self.assertNotIn(stage, stages)
+                    stages.add(stage)
