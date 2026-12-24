@@ -11,7 +11,8 @@ from tools import pm_review_podman as pod
 
 
 PATH = "tests/test_sample.py"
-VIEWS = ("T01", "T02")
+VIEWS = ("T01", "T02", "T04")
+NAVIGATION_ONLY = ("T03", "T05", "T06", "T07", "T08", "T09")
 
 
 def finish(view, line, status="covered"):
@@ -44,7 +45,8 @@ class EvidenceTests(unittest.TestCase):
         self.prompts = []
 
         def invoke(raw):
-            self.assertLessEqual(len(raw.encode()), 65536)
+            self.prompt_bytes = len(raw.encode())
+            self.assertLessEqual(self.prompt_bytes, 65536)
             self.prompts.append(json.loads(raw))
             return replies[len(self.prompts) - 1]
 
@@ -77,6 +79,50 @@ class EvidenceTests(unittest.TestCase):
                         start = end + 1
                     self.assertEqual(start, size + 1)
 
+    def test_t04_preloads_133_lines_without_widening_explicit_reads(self):
+        lines = [f"assert approved  # {n}" for n in range(1, 134)]
+        files = {PATH: "\n".join(lines).encode()}
+        result = self.audit("T04", files, finish("T04", 133), preload=True, limit=5)
+        self.assertEqual(result["verdict"], "pass")
+        prompt, = self.prompts
+        self.assertIs(prompt["preloaded"], True)
+        self.assertEqual(prompt["calls_left"], 5)
+        numbered = [[n, line] for n, line in enumerate(lines, 1)]
+        self.assertEqual(prompt["history"], [
+            dict(op="read", path=PATH, start=1, end=80, lines=numbered[:80], eof=False),
+            dict(op="read", path=PATH, start=81, end=133, lines=numbered[80:], eof=True),
+        ])
+
+        def read(end):
+            return json.dumps(dict(op="read", path=PATH, start=1, end=end))
+
+        result = self.audit("T04", files, read(80), finish("T04", 80), preload=True)
+        self.assertEqual(result["verdict"], "pass")
+        self.assertEqual(len(self.prompts), 2)
+        self.assertEqual(self.prompts[1]["history"], prompt["history"] + prompt["history"][:1])
+        for end in (81, 133):
+            with self.subTest(end=end), self.assertRaises(ValueError):
+                self.audit("T04", files, read(end), finish("T04", end), preload=True)
+
+    def test_preload_utf8_prompt_boundary(self):
+        for view in VIEWS:
+            with self.subTest(view=view):
+                # No definitions to index. Each ASCII padding byte adds one prompt byte.
+                source = "# 雪".encode()
+                self.audit(view, {PATH: source}, finish(view, 1), preload=True)
+                source += b"x" * (65536 - self.prompt_bytes)
+                result = self.audit(view, {PATH: source}, finish(view, 1), preload=True)
+                self.assertEqual(result["verdict"], "pass")
+                prompt, = self.prompts
+                self.assertEqual(self.prompt_bytes, 65536)
+                self.assertIs(prompt["preloaded"], True)
+                self.assertEqual(prompt["history"][0]["lines"], [[1, source.decode()]])
+                with self.assertRaises(ValueError):
+                    self.audit(view, {PATH: source + b"x"}, finish(view, 1), preload=True)
+                prompt, = self.prompts
+                self.assertEqual(prompt["history"], [])
+                self.assertFalse(prompt.get("preloaded", False))
+
     def test_optional_index_cannot_displace_complete_reads(self):
         lines = [f"def test_{'a' * 200}_{i}(): pass" for i in range(180)]
         files = {PATH: "\n".join(lines).encode()}
@@ -91,10 +137,11 @@ class EvidenceTests(unittest.TestCase):
     def test_navigation_has_no_implicit_evidence(self):
         small = {PATH: b"assert True"}
         large = ("assert True\n# " + "雪" * 24000).encode()
-        cases = [(v, small, True) for v in ("T03", "T04", "T05", "T06", "T07", "T08", "T09")]
-        for view in VIEWS:
+        cases = [(v, small, True) for v in NAVIGATION_ONLY]
+        for view in VIEWS + NAVIGATION_ONLY:
             cases.append((view, small, None))
             cases.append((view, small, False))
+        for view in VIEWS:
             for files in ({PATH: b""}, {PATH: b"assert True\n" * 401},
                           {PATH: large}, {**small, "other.py": b"pass"}):
                 cases.append((view, files, True))
@@ -106,6 +153,11 @@ class EvidenceTests(unittest.TestCase):
                 prompt, = self.prompts
                 self.assertEqual(prompt["history"], [])
                 self.assertFalse(prompt.get("preloaded", False))
+                if files[PATH]:
+                    read = json.dumps(dict(op="read", path=PATH, start=1, end=1))
+                    result = self.audit(view, files, read, finish(view, 1), **options)
+                    self.assertEqual(result["verdict"], "pass")
+                    self.assertEqual(len(self.prompts), 2)
 
     def test_blank_lines_are_never_evidence(self):
         read = json.dumps(dict(op="read", path=PATH, start=1, end=3))
