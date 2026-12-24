@@ -93,14 +93,16 @@ class EvidenceTests(unittest.TestCase):
         large = ("assert True\n# " + "雪" * 24000).encode()
         cases = [(v, small, True) for v in ("T03", "T04", "T05", "T06", "T07", "T08", "T09")]
         for view in VIEWS:
+            cases.append((view, small, None))
             cases.append((view, small, False))
             for files in ({PATH: b""}, {PATH: b"assert True\n" * 401},
                           {PATH: large}, {**small, "other.py": b"pass"}):
                 cases.append((view, files, True))
         for view, files, enabled in cases:
             with self.subTest(view=view, size=len(files[PATH]), count=len(files), preload=enabled):
+                options = {} if enabled is None else {"preload": enabled}
                 with self.assertRaises(ValueError):
-                    self.audit(view, files, finish(view, 1), preload=enabled)
+                    self.audit(view, files, finish(view, 1), **options)
                 prompt, = self.prompts
                 self.assertEqual(prompt["history"], [])
                 self.assertFalse(prompt.get("preloaded", False))
@@ -118,8 +120,9 @@ class EvidenceTests(unittest.TestCase):
                                 self.audit(view, files, *replies, finish(view, line, status),
                                            preload=preload)
                             self.assertEqual(len(self.prompts), len(replies) + 1)
-                            self.assertEqual(self.prompts[-1]["history"][0]["lines"][line - 1],
-                                             [line, "" if line == 2 else " \t"])
+                            lines = {n: text for entry in self.prompts[-1]["history"]
+                                     for n, text in entry["lines"]}
+                            self.assertEqual(lines[line], "" if line == 2 else " \t")
 
 
 THREAD = dict(type="thread.started")
@@ -139,6 +142,7 @@ def stream(*events):
 class EventTests(unittest.TestCase):
     def test_recovered_turn(self):
         self.assertEqual(pod._events(stream(THREAD, START, TEXT, DONE)), 0)
+        self.assertEqual(pod._events(stream(THREAD, START, error(), TEXT, DONE)), 1)
         errors = [error(f"Reconnecting... {i}/5") for i in range(1, 6)]
         errors[-1] = error("Reconnecting... 5/5 connection reset")
         self.assertEqual(pod._events(stream(THREAD, START, *errors, TEXT, DONE)), 5)
