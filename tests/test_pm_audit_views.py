@@ -5,7 +5,9 @@ import json
 import re
 import subprocess
 import sys
+from copy import deepcopy
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -209,17 +211,52 @@ def test_cli_rejects_invalid_batch(pinned, tmp_path, tail):
     assert not (output / "T01" / "manifest.json").exists()
 
 
+@pytest.mark.parametrize("options,bad_second", [
+    ([], False),
+    (["--plan-only", "--probe", "--cli-dir", "cli"], False),
+    (["--plan-only", "--auth", "unused", "--model", "test", "--cli-dir", "cli"], False),
+    (["--probe", "--auth", "unused", "--model", "test", "--cli-dir", "cli"], False),
+    (["--probe"], False),
+    (["--auth", "unused"], False),
+    (["--auth", "unused", "--cli-dir", "cli"], False),
+    (["--auth", "unused", "--model", "test"], False),
+    (["--probe", "--cli-dir", "cli"], True),
+])
+def test_cli_rejects_before_dispatch(pinned, tmp_path, monkeypatch, options, bad_second):
+    repo, revision = pinned
+    monkeypatch.chdir(tmp_path)
+    Path("cli").mkdir()
+    plan = batch("T02", "T01")  # batch reverses its arguments, so T01 comes first.
+    if bad_second:
+        plan["T02"]["files"] = ["missing.py"]
+    Path("plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    dispatch = Mock(return_value=None)
+    monkeypatch.setattr(audit, "execute", dispatch)
+    args = ["--repo", str(repo), "--revision", revision, "--plan", "plan.json",
+            "--output", "out", *options]
+    try:
+        status = audit.main(args)
+    except ValueError:
+        pass
+    except SystemExit as exc:
+        assert exc.code not in (None, 0)
+    else:
+        assert isinstance(status, int) and status != 0
+    dispatch.assert_not_called()
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_execute_once_in_order_and_stop_on_error(pinned, tmp_path, fail):
     views = ["T01", "T04", "T09"]
     prepared = audit.prepare(*pinned, batch(*views))
+    approved = deepcopy(prepared)
     output = tmp_path / "results"
     events = []
 
     def launch(view, files, question, destination):
         events.append(("start", view))
         assert output.is_dir() and destination == output / view
-        assert prepared[view] == {"files": files, "question": question}
+        assert approved[view] == {"files": files, "question": question}
         destination.mkdir()
         if fail and view == "T04":
             raise RuntimeError("launch failed")
