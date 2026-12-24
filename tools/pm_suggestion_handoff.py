@@ -1,4 +1,4 @@
-"""Static, single-suggestion Brownfield handoff. No execution or promotion."""
+"""Static Brownfield handoff with optional CLI controls for trusted tests. No promotion."""
 
 import argparse
 from copy import deepcopy
@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from zipfile import BadZipFile
 
 from .pm_coverage import conditions
 from .pm_review_runner import _invalid, _path, _unique
@@ -104,6 +105,15 @@ def _source(repo, revision, ticket):
     if not re.fullmatch("[0-9a-f]{40}", _text(revision)):
         raise ValueError("expected full lowercase commit ID")
 
+    source = _original(_git_reader(repo), revision, path, ticket["source_sha256"])
+    lines = _lines(source)
+    line = item["line"]
+    if type(line) is not int or not 1 <= line <= len(lines) or not lines[line - 1].strip():
+        raise ValueError("invalid line citation")
+    return lines
+
+
+def _git_reader(repo):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
 
@@ -116,6 +126,10 @@ def _source(repo, revision, ticket):
         except (OSError, subprocess.CalledProcessError) as exc:
             raise ValueError("cannot read pinned Git input") from exc
 
+    return git
+
+
+def _original(git, revision, path, digest):
     if git("cat-file", "-t", revision).strip() != b"commit":
         raise ValueError("revision is not a commit")
     entry = git("ls-tree", "-z", "--full-tree", revision, "--", path)
@@ -123,13 +137,9 @@ def _source(repo, revision, ticket):
     if name != path.encode() + b"\0" or not meta.startswith((b"100644 blob ", b"100755 blob ")):
         raise ValueError("expected exact regular Git file")
     source = git("cat-file", "blob", meta.split()[2].decode("ascii"))
-    if _digest(source) != ticket["source_sha256"]:
+    if _digest(source) != digest:
         raise ValueError("stale source digest")
-    lines = _lines(source)
-    line = item["line"]
-    if type(line) is not int or not 1 <= line <= len(lines) or not lines[line - 1].strip():
-        raise ValueError("invalid line citation")
-    return lines
+    return source
 
 
 def _lines(data):
@@ -205,14 +215,22 @@ def _execute(repo, revision, ticket, output, launch, provenance):
                            prompt=prompt_file.name, prompt_sha256=_digest(prompt.encode()))
         return data
 
+    guidance = {
+        "T06": " Add assertions inside the existing "
+               "test_projection_failure_keeps_committed_source_and_old_complete_view "
+               "after its last save. Read the regenerated Markdown via self.body(first) "
+               "and verify observation revision 2.",
+        "T08": " Use self.assertIsInstance(url, str) on the observed monitor URL "
+               "before any parsing or splitting.",
+    }.get(ticket["view"], "")
     design = run("test-design", _REPORT,
                  "Design one minimal test for the proposed improvement. Write only "
                  "role-result.md with concrete setup, action and assertions including "
-                 "expected values.")
+                 "expected values." + guidance)
     candidate = run("test-author", path,
                     "Implement this accepted improvement using the test design. "
                     f"Edit only the staged copy of {path}. Leave the full file. Add only lines "
-                    "for this test. Never delete, replace or reformat any existing line.",
+                    "for this test. Never delete, replace or reformat any existing line." + guidance,
                     "\nUntrusted design:\n" + _text(design.decode()))
     patch = _patch(path, source, candidate)
     digest = _digest(candidate)
@@ -224,7 +242,8 @@ def _execute(repo, revision, ticket, output, launch, provenance):
                  "Markdown or commentary. Include exactly these three string fields once each:\n"
                  '- "verdict": "PASS" or "BLOCKED". Choose "BLOCKED" if uncertain.\n'
                  f'- "sha256": copy the candidate byte digest exactly as "{digest}".\n'
-                 '- "reason": a brief nonblank finding supporting your verdict.',
+                 '- "reason": a brief nonblank finding supporting your verdict.\n'
+                 "After writing the file, conclude with only a short status.",
                  "\nUntrusted candidate unified diff:\n" + patch)
     decision = _json(review)
     _fields(decision, "verdict", "sha256", "reason")
@@ -242,6 +261,37 @@ def _execute(repo, revision, ticket, output, launch, provenance):
     return result
 
 
+def _verify_effectiveness(repo, output, result):
+    from .pm_candidate_controls import TARGETS, evaluate, run_controls
+
+    if result["status"] != "reviewed_candidate":
+        raise ValueError("effectiveness requires a passing review")
+    ticket = result["ticket"]
+    view = ticket["view"]
+    path = ticket["suggestion"]["path"]
+    if view not in TARGETS or path != TARGETS[view][0]:
+        raise ValueError("unsupported effectiveness target")
+
+    revision = result["revision"]
+    rows = []
+    report = dict(revision=revision, view=view, sha256=result["sha256"],
+                  review_sha256=result["review_sha256"], rows=rows, status="ineffective")
+    with (output / "effectiveness.json").open("x", encoding="utf-8") as stream:
+        try:
+            git = _git_reader(repo)
+            baseline = _original(git, revision, path, ticket["source_sha256"])
+            candidate = _read_role(output / "test-author", path)
+            if _digest(candidate) != result["sha256"]:
+                raise ValueError("candidate changed after review")
+            archive = git("archive", "--format=zip", revision, "--", "xrefkit")
+            rows.extend(run_controls(view, archive, baseline, candidate))
+            if evaluate(view, rows):
+                report["status"] = "effective"
+        finally:
+            json.dump(report, stream, indent=2, allow_nan=False)
+    return report["status"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("repo", "audit", "controls", "output", "codex"):
@@ -249,7 +299,11 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--view", required=True)
     parser.add_argument("--index", type=int, required=True)
+    parser.add_argument("--verify-effectiveness", action="store_true",
+                        help="Run locally trusted reviewed T06/T08 tests on host Python")
     args = parser.parse_args()
+    if args.verify_effectiveness and "--verify-effectiveness" not in sys.argv[1:]:
+        parser.error("spell out --verify-effectiveness to enable test execution")
 
     def launch(role, paths, prompt, destination):
         runner = Path(__file__).with_name("brownfield_codex_role.py")
@@ -271,7 +325,13 @@ def main():
         provenance = dict(audit_sha256=_digest(audit), controls_sha256=_digest(controls),
                           index=args.index)
         result = _execute(args.repo, args.revision, ticket, args.output, launch, provenance)
-    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        if args.verify_effectiveness:
+            status = _verify_effectiveness(args.repo, args.output, result)
+            if status != "effective":
+                raise ValueError("ineffective candidate controls")
+            print(status, result["sha256"])
+            return
+    except (ValueError, OSError, subprocess.SubprocessError, BadZipFile) as exc:
         parser.error(str(exc))
     print(result["status"], result["sha256"])
 
