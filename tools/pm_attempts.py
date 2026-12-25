@@ -1,11 +1,13 @@
 import hashlib
 import json
 import math
+import os
 import re
 import secrets
 import sqlite3
 import stat
 import subprocess
+import sys
 import time
 from contextlib import closing, contextmanager
 from numbers import Real
@@ -152,8 +154,10 @@ _SCRIPTS = {
 
 
 def _podman(*args):
+    if sys.platform != "linux" or os.getuid() != 1003 or os.geteuid() != 1003:
+        return None
     try:
-        return subprocess.run(["podman", *args], check=True, timeout=10,
+        return subprocess.run(["podman", "--remote=false", *args], check=True, timeout=10,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL).stdout.decode().strip()
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -182,6 +186,14 @@ def _inspect(aid, cid):
 
 
 class PodmanRunner:
+    """One exclusive PM supervisor serializes commands for a private, trusted root.
+
+    The supervisor must poll check() periodically for revocation and timeout.
+    After replacement or uncertain cleanup, call recover() under exclusive
+    ownership. An ambiguous create can leave the slot held until the supervisor
+    verifies termination and confirms the held attempt.
+    """
+
     def __init__(self, root: Path, authorize):
         self.store = Attempts(root)
         self.authorize = authorize
@@ -198,11 +210,14 @@ class PodmanRunner:
                 or isinstance(seconds, bool) or not isinstance(seconds, Real)
                 or not 0 < seconds < math.inf or not self._allowed(case, revision)):
             return None
+        if _podman("info", "--format", "{{.Host.Security.Rootless}}") != "true":
+            return None
         aid = self.store.begin(case, revision, True)
         if not aid:
             return None
         output = self.store.root / aid / "output"
         cid = _podman("create", "--pull=never", "--restart=no", "--network=none",
+                      "--userns=keep-id", "--cap-drop=all", "--security-opt=no-new-privileges",
                       "--pid=private", "--http-proxy=false", "--read-only",
                       "--read-only-tmpfs=false",
                       "--name", "p3c-" + aid, "--label", f"{_LABEL}={aid}",
@@ -212,7 +227,8 @@ class PodmanRunner:
             with self.store._transaction() as db:
                 db.execute("UPDATE attempts SET cid=? WHERE aid=?", (cid, aid))
             info = _inspect(aid, cid)
-            if info and info[1] in ("created", "configured") and self._allowed(case, revision):
+            if (info and info[1] in ("created", "configured") and self._allowed(case, revision)
+                    and self.store._lookup(aid)["state"] == "active"):
                 self.current = aid
                 self.deadline = time.monotonic() + seconds
                 if _podman("start", cid) is not None:
