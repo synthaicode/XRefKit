@@ -9,6 +9,8 @@ deduplicate effect IDs durably and enforce execution authority at dispatch.
 pending -> review -> applying -> published -> resumed. A return starts another
 pending version. A single-use grant bypasses publication for selected links only.
 An uncertain call stays on hold until resolve supplies a verifiable receipt.
+If supplied, host.permit_call(call_id, role, phase) must return True before
+each new submission, including comparisons. Resolution never spends a permit.
 Use queue/detail to inspect the version and digest before respond. Restore both
 ledger tables together with the host's effect receipts before running recover.
 Never clear a reservation to force a retry. A new database can reuse published
@@ -18,6 +20,7 @@ from collections import Counter
 from contextlib import closing, contextmanager
 from copy import deepcopy
 import hashlib
+import inspect
 import json
 import sqlite3
 import time
@@ -124,7 +127,8 @@ def _select(item, rules, now):
     candidates, trace = [], []
     for r in rules:
         _require(_fields(r, "scope kind target operation policy xid revision approved "
-                            "applies excludes expires priority proposal"))
+                            "applies excludes expires priority proposal",
+                         "decision_id digest version"))
         if any(r[k] != item[k] for k in _SELECTORS):
             continue
         _require(_pin(r) and type(r["approved"]) is bool and type(r["priority"]) is int
@@ -140,7 +144,8 @@ def _select(item, rules, now):
             trace.append(dict(rule=r, match="excluded"))
             continue
         _require(applies is True and excluded is False, "unknown applicability")
-        trace.append(dict(rule=r, match="match"))
+        trace.append(dict(rule=r, match="match", rule_name=r["proposal"]["rule"],
+                          reason="conditions_met_no_exclusion"))
         candidates.append(r)
     candidates.sort(key=lambda r: (-r["priority"], _json(r)))
     leaders = [r for r in candidates if r["priority"] == candidates[0]["priority"]]
@@ -465,7 +470,8 @@ class SpecialJudgment:
             if rule and item["trigger"] != "recheck":
                 d.update(status="published", xid=rule["xid"], revision=rule["revision"],
                          reason="formal_rule_available")
-                _event(d, now, "superseded", trace=trace)
+                _event(d, now, "superseded", trace=trace, reason=d["reason"],
+                       rule_name=rule["proposal"]["rule"])
             else:
                 d.update(status="hold", reason="rules_changed")
                 _event(d, now, "hold", reason=d["reason"], trace=trace)
@@ -479,15 +485,35 @@ class SpecialJudgment:
                 return None
             slot = _json([d["version"], step, role])
             call = d["calls"].get(slot)
-            fresh = call is None
-            if fresh:
-                call = dict(call_id=uuid4().hex, role=role, phase=phase, packet=packet,
+            if call and "reply" in call:
+                return call["reply"]
+        fresh = call is None
+        cid = uuid4().hex if fresh else call["call_id"]
+        if fresh:
+            # The host may block or use the ledger itself. Fence again afterwards.
+            missing = object()
+            reason = None
+            try:
+                permit = getattr(self.host, "permit_call", missing)
+                if permit is missing:
+                    # A configured descriptor raising AttributeError is not an opt-out.
+                    if inspect.getattr_static(self.host, "permit_call", missing) is not missing:
+                        reason = "budget_unavailable"
+                elif permit(cid, role, phase) is not True:
+                    reason = "budget_denied"
+            except Exception:
+                reason = "budget_unavailable"
+            with self._owned(did, owner) as (d, now):
+                if d["status"] != "pending" or slot in d["calls"]:
+                    return None
+                if reason:
+                    d.update(status="hold", reason=reason)
+                    _event(d, now, "hold", reason=reason, role=role, phase=phase, call_id=cid)
+                    return None
+                call = dict(call_id=cid, role=role, phase=phase, packet=packet,
                             fingerprint=_digest(packet), seconds=None, tokens=None)
                 d["calls"][slot] = call
                 _event(d, now, "submitted", **call)
-            elif "reply" in call:
-                return call["reply"]
-            cid = call["call_id"]
         start = time.monotonic()
         reply = None
         try:
@@ -558,6 +584,16 @@ class SpecialJudgment:
             if not disputed or step == d["rounds"]:
                 break
             roles = [r for r, v in opinions.items() if v["claim"] in disputed]
+            audit = dict(version=d["version"], step=step + 1)
+            if not any(e["event"] == "recheck" and all(e.get(k) == v for k, v in audit.items())
+                       for e in d["history"]):
+                with self._owned(did, owner) as (current, now):
+                    _event(current, now, "recheck", **audit, reason=comparison["reason"],
+                           disputed=sorted(disputed), dissent=sorted(dissent),
+                           claims=[dict(role=r, claim=opinions[r]["claim"],
+                                        rule_name=opinions[r]["proposal"]["rule"],
+                                        conditions=opinions[r]["conditions"],
+                                        reason=opinions[r]["reason"]) for r in roles])
             # Share only the challenged claims, never sibling material paths.
             differences = [{k: opinions[r][k] for k in ("claim", "position", "conditions",
                                                         "counterexample", "reservations")}
@@ -791,16 +827,15 @@ class SpecialJudgment:
                     reasons[e["reason"]] += 1
             for call in d["calls"].values():
                 role = call["role"]
-                if role == "compare":
-                    continue
                 calls[role] += 1
                 for totals, field in ((seconds, "seconds"), (tokens, "tokens")):
                     value = call[field]
                     previous = totals.get(role, 0)
                     totals[role] = None if value is None or previous is None else previous + value
+        comparison = dict(calls=calls.pop("compare", 0), seconds=seconds.pop("compare", None),
+                          tokens=tokens.pop("compare", None))
         return dict(requests=len(requests), reused=routes["reused"], started=routes["started"],
                     joined=routes["joined"], suppressed=routes["suppressed"],
                     decisions=len(decisions), tickets=tickets, events=events, resumes=resumes,
                     calls=dict(calls), seconds=seconds, tokens=tokens, open=len(ages),
-                    wait_seconds=ages, reasons=dict(reasons))
-
+                    comparison=comparison, wait_seconds=ages, reasons=dict(reasons))
