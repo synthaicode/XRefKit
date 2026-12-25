@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -131,6 +132,7 @@ class Attempts:
         return row["receipt"] if row else None
 
 
+_LOG = logging.getLogger(__name__)
 _IMAGE = "0e5f10e5de2b14379e457261a748add8e527b1829d85fcaf4178bcc2daa9213b"
 _LABEL = "p3c.attempt"
 _SCRIPTS = {
@@ -156,12 +158,25 @@ _SCRIPTS = {
 def _podman(*args):
     if sys.platform != "linux" or os.getuid() != 1003 or os.geteuid() != 1003:
         return None
+    operation = "inspect" if args[:2] == ("container", "inspect") else "unknown"
+    if args and args[0] in ("info", "create", "start", "rm", "kill", "wait", "ps"):
+        operation = args[0]
+    timeout = 30 if operation in ("info", "create", "start") else 10
+    started = time.monotonic()
     try:
-        return subprocess.run(["podman", "--remote=false", *args], check=True, timeout=10,
+        return subprocess.run(["podman", "--remote=false", *args], check=True, timeout=timeout,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL).stdout.decode().strip()
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+    except subprocess.TimeoutExpired:
+        failure = "timeout"
+    except subprocess.CalledProcessError as exc:
+        failure = f"returncode={exc.returncode:d}"
+    except OSError:
+        failure = "OSError"
+    except (subprocess.SubprocessError, ValueError):
+        failure = "invalid response"
+    _LOG.warning("podman %s failed: %s elapsed=%.3fs", operation, failure, time.monotonic() - started)
+    return None
 
 
 def _inspect(aid, cid):
@@ -173,6 +188,7 @@ def _inspect(aid, cid):
                 or info["Name"].lstrip("/") != name or info["Config"]["Labels"][_LABEL] != aid
                 or info["Image"].removeprefix("sha256:") != _IMAGE
                 or info["HostConfig"]["RestartPolicy"]["Name"] not in ("", "no", "none")):
+            _LOG.warning("podman inspect identity or policy mismatch")
             return None
         state = info["State"]
         if state["Status"] == "running" and state["Running"] is True:
@@ -182,6 +198,7 @@ def _inspect(aid, cid):
             return full, state["Status"], state.get("ExitCode")
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         pass
+    _LOG.warning("podman inspect returned unexpected state")
     return None
 
 
@@ -276,21 +293,47 @@ class PodmanRunner:
             return "inactive"
 
         def permitted():
-            return self._allowed(row["subject"], row["revision"]) and time.monotonic() < self.deadline
+            return (self._allowed(row["subject"], row["revision"])
+                    and id == self.current and time.monotonic() < self.deadline)
 
         if not permitted():
             return "rejected" if self.stop(id) else "held"
-        info = _inspect(id, row["cid"])
-        if not info:
+
+        # Podman can report stopped before cleanup publishes the final exit.
+        until = time.monotonic() + 3
+
+        def remaining():
+            if not permitted() or self.store._lookup(id)["state"] != "active":
+                return 0
+            return min(until, self.deadline) - time.monotonic()
+
+        def hold():
             self.store.stop(id)
             return "held"
-        cid, status, code = info
+
+        for observation in range(31):
+            info = _inspect(id, row["cid"])
+            if not info or info[0] != row["cid"]:
+                return hold()
+            cid, status, code = info
+            if status != "stopped" or type(code) is not int or code != 0:
+                if observation and remaining() <= 0:
+                    return hold()
+                break
+            delay = min(0.1, remaining())
+            if delay <= 0 or observation == 30:
+                _LOG.warning("podman inspect still stopped at end of wait")
+                return hold()
+            time.sleep(delay)
+            if remaining() <= 0:
+                _LOG.warning("podman inspect wait ended without confirmation")
+                return hold()
+
         if status == "running":
             if permitted():
                 return "running"
             return "rejected" if self.stop(id) else "held"
         if not self._remove(id, cid):
-            self.store.stop(id)
-            return "held"
+            return hold()
         accepted = self.store.finish(id, True, code, status == "exited" and permitted())
         return "accepted" if accepted else "rejected"
