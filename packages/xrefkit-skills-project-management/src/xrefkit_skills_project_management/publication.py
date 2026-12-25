@@ -1,4 +1,4 @@
-"""Opt-in synthetic publication for PR 1, independent of desktop permissions.
+"""Opt-in synthetic publication for the target PR, independent of desktop permissions.
 
 The trusted PM coordinator owns the durable database, grant issuance and
 transport. It authenticates evidence and pins the current base and head.
@@ -56,7 +56,7 @@ def accepted(identity, review, ledger, ci) -> bool:
     try:
         target = _record(identity, _IDENTITY)
         pins = _pins(target)
-        if target["repo"] != _REPO or target["number"] != 1:
+        if target["repo"] != _REPO or target["number"] < 1:
             return False
 
         report = _record(review, _REVIEW)
