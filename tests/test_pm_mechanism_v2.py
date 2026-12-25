@@ -7,11 +7,16 @@ import re
 import socket
 import subprocess
 import unicodedata
+from contextlib import nullcontext
 from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from tools.pm_mechanism import aggregate_verified, analyze, instructions
+from tools import pm_review_podman as pod
+from tools.pm_mechanism import aggregate_verified, analyze, instructions, review
 
 
 TRIAL = "trial-732"
@@ -433,16 +438,109 @@ def test_reserve_final(case):
     assert len(case.prompts) == 2 and not case.queries
 
 
-@pytest.mark.parametrize("size", [11999, 12000])
+def padded_reply(value, size):
+    text = raw(value)
+    text += " " * (size - len(text.encode("utf-8")))
+    assert len(text) < size == len(text.encode("utf-8"))
+    return text
+
+
+@pytest.mark.parametrize("size", [11999, 12000, 262144])
 def test_reply_bytes(case, size):
-    text = raw(finding(reason="あ" * 3000))
-    text += " " * (size - len(text.encode()))
-    assert len(text.encode()) == size
+    case.run(final=padded_reply(finding(reason="あ" * 3000), size))
+
+
+def test_reply_one_byte_over(case):
+    text = padded_reply(finding(reason="あ" * 3000), 262144)
+    case.reject(final=text + " ")
+    case.snapshot()
+
+
+def test_mr02_reply_prompt(case):
+    case.run(QUERY, final=finding(claim="product", refs=[cite(), PUBLIC]))
+    for prompt in case.prompts:
+        text = " ".join(prompt.lower().split())
+        assert "12000" not in text
+        assert re.search(r"\b262144\b", text)
+        start = text.index("262144")
+        limit = text[max(0, start - 60):start + 100]
+        assert "utf-8" in limit and "bytes" in limit
+        assert re.search(r"at most|no more than|up to|inclusive|maximum|<=|≤|not exceed", limit)
+        assert re.search(r"includ\w* (?:all )?whitespace|whitespace (?:is )?(?:included|counts)",
+                         limit)
+
+
+@pytest.mark.parametrize("size", [11999, 12000])
+def test_legacy_reply_bytes_and_prompt(case, size):
+    initial = dict(methods=[dict(id="m1", path="x.py", line=1, premise="ready",
+                                 question="When?")])
+    check = dict(id="m1", path="x.py", line=1, status="unknown", policy="unknown",
+                 refs=[], reason="あ" * 3000)
+    invoke = Mock(side_effect=[raw(initial), padded_reply(dict(checks=[check]), size)])
+    args = ("reader", {"x.py": LINES[0]}, invoke, None, case.out)
     if size == 11999:
-        case.run(final=text)
+        assert review(*args)["checks"] == [check]
     else:
-        case.reject(final=text)
-        case.snapshot()
+        with pytest.raises(ValueError, match="reply exceeds byte budget"):
+            review(*args)
+    case.snapshot(initial)
+    assert invoke.call_count == 2
+    for call in invoke.call_args_list:
+        assert "under 12000 UTF-8 bytes" in call.args[0]
+        assert "262144" not in call.args[0]
+
+
+def test_mr02_result_bytes(tmp_path):
+    path = tmp_path / "result.json"
+    text = padded_reply(finding(reason="あ" * 3000), 262144)
+    path.write_bytes(text.encode("utf-8"))
+    assert pod.read_result(tmp_path, mr02=True) == text
+    path.write_bytes((text + " ").encode("utf-8"))
+    with pytest.raises(ValueError):
+        pod.read_result(tmp_path, mr02=True)
+
+
+@pytest.mark.parametrize("options", [{}, {"mr02": True}])
+def test_result_minimum(tmp_path, options):
+    path = tmp_path / "result.json"
+    path.write_bytes(b"")
+    with pytest.raises(ValueError):
+        pod.read_result(tmp_path, **options)
+    path.write_bytes(b"0")
+    assert pod.read_result(tmp_path, **options) == "0"
+
+
+def test_default_result_bytes(tmp_path):
+    path = tmp_path / "result.json"
+    text = padded_reply(finding(reason="あ"), 16384)
+    path.write_bytes(text.encode("utf-8"))
+    assert pod.read_result(tmp_path) == text
+    path.write_bytes((text + " ").encode("utf-8"))
+    with pytest.raises(ValueError):
+        pod.read_result(tmp_path)
+
+
+@pytest.mark.parametrize("options", [{}, {"mr02": False}, {"mr02": True}])
+def test_step_result_mode(tmp_path, monkeypatch, options):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(pod.tempfile, "TemporaryDirectory", lambda dir: nullcontext("step"))
+    monkeypatch.setattr(pod, "_auth", lambda path: path)
+    monkeypatch.setattr(socket, "gethostbyname", lambda host: "192.0.2.1")
+    cid = "a" * 64
+    inspected = raw([dict(Id=cid, Image=pod.IMAGE, Mounts=[])])
+    monkeypatch.setattr(pod, "_podman", Mock(side_effect=[cid, inspected, "", ""]))
+    monkeypatch.setattr(pod, "validate_mounts", Mock())
+    monkeypatch.setattr(pod, "_inspect_exit", Mock())
+    monkeypatch.setattr(pod, "_events", Mock(return_value=0))
+    reader = Mock(return_value="reply")
+    monkeypatch.setattr(pod, "read_result", reader)
+    opts = SimpleNamespace(probe=False, auth="auth", cli_dir="cli", model="test", **options)
+    assert pod._step(opts, Path("sources"), "prompt", {}, {}) == "reply"
+    folder = Path("step/output")
+    if options.get("mr02"):
+        reader.assert_called_once_with(folder, mr02=True)
+    else:
+        reader.assert_called_once_with(folder)
 
 
 def test_inclusive_limits(case):
