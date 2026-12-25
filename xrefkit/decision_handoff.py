@@ -339,10 +339,18 @@ def pm_restart(*, root, journal, parent_log, pm_log, source_log, current, assess
     """
     def restart(effect_id, item, card):
         name = item["request_id"]
-        decision = dict(disposition="decided", decision=card["proposal"]["rule"],
-                        approval_ref=card["digest"], evidence=[card["decision_id"]])
         try:
             _require_text(effect_id, "effect_id")
+            # A superseding Knowledge pin alone cannot bind a PM return.
+            proposal = card.get("proposal")
+            if not isinstance(proposal, dict):
+                raise OSError("PM delivery held pending a bound decision")
+            decision = dict(
+                disposition="decided",
+                decision=_require_text(proposal.get("rule"), "rule"),
+                approval_ref=_require_text(card.get("digest"), "digest"),
+                evidence=[_require_text(card.get("decision_id"), "decision_id")],
+            )
             path = _within(root.resolve(), str(journal))
             binding = _digest([name, decision])
             with closing(sqlite3.connect(path)) as db, db:
