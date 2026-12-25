@@ -68,20 +68,21 @@ def validate_mounts(mounts: list[dict], expected: dict[str, tuple[str, bool]]) -
         raise ValueError("missing bind")
 
 
-def read_result(folder: Path) -> str:
+def read_result(folder: Path, *, mr02=False) -> str:
     """Read a single bounded regular file after the container has stopped."""
+    limit = 262144 if mr02 is True else 16384
     try:
         path = folder / "result.json"
         if folder.is_symlink() or list(folder.iterdir()) != [path]:
             raise ValueError("unexpected output directory")
         info = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or not 1 <= info.st_size <= 16384):
+                or not 1 <= info.st_size <= limit):
             raise ValueError("unsafe result")
         with path.open("rb") as stream:
             if not os.path.samestat(info, os.fstat(stream.fileno())):
                 raise ValueError("changed result")
-            data = stream.read(16385)
+            data = stream.read(limit + 1)
         if len(data) != info.st_size:
             raise ValueError("changed result size")
         return data.decode()
@@ -255,7 +256,10 @@ def _step(args, sources, prompt, record, hashes):
                 record["stage"] = "events"
                 record["reconnects"] = _events(events)
                 record["stage"] = "result"
-                reply = read_result(output)
+                if getattr(args, "mr02", False) is True:
+                    reply = read_result(output, mr02=True)
+                else:
+                    reply = read_result(output)
             succeeded = True
             return reply
         finally:

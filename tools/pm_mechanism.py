@@ -225,6 +225,12 @@ def aggregate(expected, results):
 
 
 # MR02. Only the host holds the evidence manifest and verified outcomes.
+_MR02_REPLY_BYTES = 262144
+_MR02_TASK = _TASK.replace(
+    "under 12000 UTF-8 bytes",
+    f"of at most {_MR02_REPLY_BYTES} UTF-8 bytes (including all whitespace)",
+)
+
 _PAIR_FIELDS = ("guarantee", "remaining", "begin", "accept", "commit", "uncertain",
                 "counterexample", "limitation", "expected", "observe")
 _RAW_VERSIONS = {
@@ -496,7 +502,7 @@ def _evaluate(initial, final, condition, evidence, ids):
 
 def _prompt(trial, revision, condition, remaining, evidence, initial, history, queries, read):
     paired = condition in ("C2", "C3")
-    parts = [_TASK, instructions(condition),
+    parts = [_MR02_TASK, instructions(condition),
              _json(dict(trial=trial, revision=revision, condition=condition, remaining=remaining)),
              "Use globally unique method, question and check IDs. METHOD = " + _schema(paired)]
     lines = evidence.lines
@@ -641,7 +647,7 @@ class _Session:
         self.tick()
         _shape(result, "event", "usage", "text")
         self.reason = "reply_size"
-        _require(len(data) < 12000, self.reason)
+        _require(len(data) <= _MR02_REPLY_BYTES, self.reason)
         self.reason = "invalid_response"
         reply = json.loads(text, object_pairs_hook=_unique_object)
         _require(type(reply) is dict, self.reason)
