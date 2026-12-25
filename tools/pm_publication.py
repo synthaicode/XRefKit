@@ -24,6 +24,7 @@ def submit_once(gate: Gate, grant_id, operation, send):
 def worker_environment(source):
     """Copy trusted Windows launch settings, preserving key spelling and values."""
     allowed = {
+        "SYSTEMDRIVE",  # Required to launch the MXC sandbox on Windows.
         "SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP",
         "LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
         "PROGRAMFILES", "PROGRAMDATA", "NUMBER_OF_PROCESSORS",
