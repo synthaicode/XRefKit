@@ -756,7 +756,7 @@ def analyze(trial, revision, condition, sources, invoke, lookup, out, *,
         raise ValueError(session.reason) from None
 
 
-def aggregate_verified(expected, receipts, trial, revision):
+def aggregate_verified(expected, receipts, trial, revision, *, judgment=None):
     """Recheck the issued byte commitments before using host-derived outcomes."""
     _text(trial)
     _text(revision)
@@ -776,4 +776,9 @@ def aggregate_verified(expected, receipts, trial, revision):
         _verify(directory, manifest)
         statuses.append(verdict)
         actions[role] = dict(items)
-    return dict(verdict=_verdict(statuses), missing=missing, actions=actions)
+    summary = dict(verdict=_verdict(statuses), missing=missing, actions=actions)
+    if judgment is not None:
+        from copy import deepcopy
+
+        summary["judgments"] = judgment.assess(trial, revision, deepcopy(summary))
+    return summary
