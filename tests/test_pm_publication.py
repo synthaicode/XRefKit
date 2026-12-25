@@ -291,16 +291,30 @@ class AcceptanceTests(unittest.TestCase):
                             target[key] = value
                             self.check(records)
 
+    def test_matching_positive_pr_numbers(self):
+        for n in (1, 2, 3, 2**100):
+            with self.subTest(number=n):
+                self.check(evidence(number=n), True)
+
     def test_agreement_cannot_override_scope_or_types(self):
         for key, values in {
             "repo": ("other/repo", REPO.lower()),
-            "number": (2, True, 1.0, "1"),
+            "number": (0, -1, True, False, "1", 1.0),
             "base": (HEAD, *invalid_shas()),
             "head": (BASE, *invalid_shas()),
         }.items():
             for value in values:
                 with self.subTest(key=key, value=value):
                     self.check(evidence(**{key: value}))
+
+    def test_same_commits_on_different_pr(self):
+        for replaced in (("review",), ("ledger",), ("review", "ledger")):
+            with self.subTest(replaced=replaced):
+                records = evidence(number=2)
+                other = evidence(number=3)
+                for name in replaced:
+                    records[name] = other[name]
+                self.check(records)
 
     def test_new_commits_require_fresh_review_and_ledger(self):
         for key in ("base", "head"):
