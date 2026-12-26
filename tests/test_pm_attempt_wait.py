@@ -115,12 +115,10 @@ def test_fast_exit(active, removed):
     outcome = s.runner.check(s.aid)
     assert s.sleeps == pytest.approx([0.1, 0.1])
     assert not s.script and s.calls == [RM]
-    if removed:
-        assert outcome == "accepted"
-        assert s.store.receipt(s.aid) == s.raw
-    else:
-        assert outcome == "held"
-        s.assert_held([RM])
+    assert outcome == "accepted"
+    assert s.store.receipt(s.aid) == s.raw
+    if not removed:
+        assert s.store.begin("next", "rev", True) is None
 
 
 @pytest.mark.parametrize("start_cost", [0, 2])
@@ -146,7 +144,7 @@ def test_stopped_is_bounded_and_holds_slot(active, frozen, cost, count):
     s = active
     s.frozen, s.inspect_cost = frozen, cost
     s.script = [STOPPED] * count
-    assert s.runner.check(s.aid) == "held"
+    assert s.runner.check(s.aid) == "running"
     # A deadline check may prevent the final inspect exactly at 3 seconds.
     if not frozen and not cost:
         assert len(s.observations) in (30, 31)
@@ -155,7 +153,9 @@ def test_stopped_is_bounded_and_holds_slot(active, frozen, cost, count):
     assert s.sleeps == pytest.approx([0.1] * (count - 1))
     if not frozen:
         assert s.now >= 3
-    s.assert_held()
+    assert s.store._lookup(s.aid)["state"] == "active"
+    assert not s.calls and s.store.receipt(s.aid) is None
+    assert s.store.begin("next", "rev", True) is None
 
 
 def inspect_json(aid, status, cid=CID):
@@ -199,20 +199,21 @@ def test_eligibility_race(active, when, loss):
         elif loss == "current":
             s.runner.current = "f" * 32
         else:
-            assert s.store.stop(s.aid)
+            assert s.store.stop(s.aid) is (when == "sleep")
 
     s.change_at, s.change = when, change
-    assert s.runner.check(s.aid) in ("inactive", "held", "rejected")
-    assert s.store.receipt(s.aid) is None
+    outcome = s.runner.check(s.aid)
     assert s.sleeps == pytest.approx([0.1])
     if when == "rm":
         assert s.observations == ["active", "active"] and s.calls == [RM]
-    else:
-        # Only explicit stop cleanup may inspect after losing eligibility.
-        assert s.observations in (["active"], ["active", "held"])
-        assert s.calls == ([RM] if len(s.observations) == 2 else [])
+        assert outcome == "accepted" and s.store.receipt(s.aid) == s.raw
+        return
+    assert outcome in ("inactive", "held", "rejected")
+    assert s.store.receipt(s.aid) is None
+    assert s.observations in (["active"], ["active", "held"])
+    assert s.calls == ([RM] if len(s.observations) == 2 else [])
     if loss == "held":
-        s.assert_held([RM] if when == "rm" else [])
+        s.assert_held()
     elif loss in ("deadline", "authorization"):
         state = s.store._lookup(s.aid)["state"]
         assert state == "held" or (state == "closed" and s.calls == [RM])
@@ -239,14 +240,16 @@ def test_nonzero_exit_after_stopped(active):
 ])
 def test_existing_outcomes(active, info, bad_output):
     s = active
-    s.script = [info]
+    running = info == RUNNING or type(info[2]) is not int
+    s.script = [info] * (31 if running else 1)
     if bad_output:
         s.path.write_text(bad_output, encoding="utf-8")
-    running = info == RUNNING
     assert s.runner.check(s.aid) == ("running" if running else "rejected")
     assert s.store._lookup(s.aid)["state"] == ("active" if running else "closed")
     assert s.calls == ([] if running else [RM])
-    assert not s.sleeps and s.store.receipt(s.aid) is None
+    if not running or info == RUNNING:
+        assert not s.sleeps
+    assert s.store.receipt(s.aid) is None
 
 
 def test_stop_and_recover_need_termination_proof(active):
