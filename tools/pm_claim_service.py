@@ -15,7 +15,8 @@ from tools.pm_document_plan import _json
 
 _SENTENCE = re.compile(r"[^。！？!?\r\n]+[。！？!?]*")
 _COMPARISON = re.compile(
-    r"同じ|同一|一致|相違|異な|違う|違い|差異|差分|表記差|差[がは]|そろ|揃|"
+    r"同じ|同一|一致|相違|異な|違う|違い|差異|表記差|差[がは]|そろ|揃|"
+    r"差分(?=\s*(?:[がはも]|あり|ある|なし|ない|有無|だ|です|である|[。！？!?]|$))|"
     r"原票(?:どおり|通り|から変更)|転記の誤り|等しい|不等|同等|食い違|ずれて|ズレ"
 )
 # Match the entire context. A partial predicate could omit scope, doubt or negation.
@@ -69,13 +70,17 @@ def _topics(aliases, report):
 
 def _parse(span, topics):
     matches = [(name, cid) for name, cid in topics if name in span]
-    if not matches and not _COMPARISON.search(span):
-        return None
-    if len(matches) != 1:
-        return None, None
-    name, cid = matches[0]
+    if not matches:
+        return (None, None) if _COMPARISON.search(span) else None
+    name, cid = max(matches, key=lambda match: len(match[0]))
     before, _, after = span.partition(name)
-    if not _PREFIX.fullmatch(before.strip()) or name in after:
+    start = len(before)
+    end = start + len(name)
+    # Both extremes must fit, including occurrences overlapping either boundary.
+    for alias, owner in matches:
+        if owner != cid or span.find(alias) < start or span.rfind(alias) + len(alias) > end:
+            return None, None
+    if not _PREFIX.fullmatch(before.strip()):
         return cid, None
     tail = after.removesuffix("。").strip()
     subject = _SUBJECT.match(tail)
