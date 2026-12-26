@@ -1,7 +1,9 @@
 """Offline launch histories through run_selected and both real review runners."""
 
+from contextlib import nullcontext
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -27,7 +29,10 @@ def finish(view, verdict="pass", line=1):
 
 
 class BoundedReviewTests(unittest.TestCase):
-    def review(self, view, script, statuses, verdict=None, *, notify=False):
+    def review(self, view, script, statuses, verdict=None, *, notify=False,
+               adapter=False, cleanup=None):
+        if adapter and os.name == "nt":
+            self.skipTest("Linux bind mounts reject Windows drive letters")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             cli = root / "cli"
@@ -67,6 +72,73 @@ class BoundedReviewTests(unittest.TestCase):
                     raise ValueError(action)
                 return action
 
+            outputs, lifecycle, inspected = [], [], []
+            mounts = []
+            cid = action = None
+
+            def run(cmd, **kwargs):
+                nonlocal now, cid, action, mounts
+                self.assertEqual(cmd[0], "podman")
+                args = cmd[2:] if cmd[1] == "--remote=false" else cmd[1:]
+                code, stdout = 0, ""
+                if args[0] == "info":
+                    stdout = "true"
+                elif args[0] == "create":
+                    lifecycle.append("create")
+                    cid = f"{len(outputs) + 1:064x}"
+                    mounts = []
+                    for i, arg in enumerate(args):
+                        if arg == "--volume":
+                            src, dest, mode = args[i + 1].split(":")
+                            mounts.append(dict(Type="bind", Source=src, Destination=dest, RW=mode == "rw"))
+                            if dest == "/output":
+                                outputs.append(Path(src).resolve())
+                            if dest == "/input/request":
+                                prompts.append(Path(src).read_bytes().decode())
+                    action = None
+                    now += 3
+                    stdout = cid
+                elif args == ["container", "inspect", cid]:
+                    if action is None:
+                        now += 2
+                    else:
+                        inspected.append(action)
+                    if action == "inspect_error":
+                        code = 125
+                    state = dict(Status="running" if action == "running" else "exited",
+                                 ExitCode=17 if action in ("running", "exit") else 0)
+                    stdout = json.dumps([dict(Id=cid, Image=pod.IMAGE, Mounts=mounts, State=state)])
+                elif args == ["start", "-a", cid]:
+                    lifecycle.append("start")
+                    self.assertEqual(kwargs.get("timeout"), pod.HARD_SECONDS - 5)
+                    action = script[len(outputs) - 1]
+                    if action == "timeout":
+                        now += kwargs["timeout"]
+                        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+                    if action in ("exit", "running", "inspect_error"):
+                        code = 17
+                    else:
+                        (outputs[-1] / "result.json").write_bytes(action.encode())
+                        stdout = "\n".join(map(json.dumps, [
+                            dict(type="thread.started"), dict(type="turn.started"),
+                            dict(type="item.completed", item=dict(type="agent_message", text=action)),
+                            dict(type="turn.completed"),
+                        ]))
+                elif args == ["rm", "-f", cid]:
+                    lifecycle.append("rm")
+                    if len(outputs) == len(script) and cleanup == "rm":
+                        code = 125
+                elif args == ["container", "exists", cid]:
+                    lifecycle.append("exists")
+                    code = cleanup if len(outputs) == len(script) and cleanup in (0, 125) else 1
+                else:
+                    lifecycle.append(args)
+                    self.fail(f"unexpected Podman arguments {args}")
+                result = subprocess.CompletedProcess(cmd, code, stdout.encode())
+                if kwargs.get("check"):
+                    result.check_returncode()
+                return result
+
             # Keep the Linux adapter's /tmp and UID checks local to this fixture.
             with (
                 patch.object(pod, "sys", SimpleNamespace(platform="linux")),
@@ -74,10 +146,12 @@ class BoundedReviewTests(unittest.TestCase):
                 patch.object(pod.os, "geteuid", return_value=1003, create=True),
                 patch.object(pod, "CLI_SHA", hashlib.sha256(b"fixture").hexdigest()),
                 patch.object(pod, "_auth", return_value=args.auth),
-                patch.object(pod, "_podman", return_value="true"),
+                patch.object(pod.socket, "gethostbyname", return_value="192.0.2.1"),
+                patch.object(subprocess, "run", side_effect=run),
+                nullcontext() if adapter else patch.object(pod, "_podman", return_value="true"),
                 patch.object(pod, "tempfile") as temp,
                 patch.object(pod.time, "monotonic", side_effect=lambda: now),
-                patch.object(pod, "_step", step),
+                nullcontext() if adapter else patch.object(pod, "_step", step),
             ):
                 temp.TemporaryDirectory.side_effect = lambda **kw: tempfile.TemporaryDirectory(dir=root)
                 try:
@@ -86,6 +160,15 @@ class BoundedReviewTests(unittest.TestCase):
                     if verdict is not None:
                         raise
 
+            if adapter:
+                expected = ["create", "start", "rm", "exists"] * len(script)
+                if cleanup == "rm" and lifecycle[-1:] == ["rm"]:
+                    expected.pop()
+                self.assertEqual(lifecycle, expected)
+                self.assertEqual(len(set(outputs)), len(script))
+                for action in script:
+                    if action in ("exit", "running", "inspect_error"):
+                        self.assertIn(action, inspected)
             self.assertEqual(len(prompts), len(script))
             paths = [out / f"step-{i}.json" for i in range(1, len(script) + 1)]
             self.assertCountEqual(out.glob("step-*.json"), paths)
@@ -117,6 +200,29 @@ class BoundedReviewTests(unittest.TestCase):
 
     def test_defaults(self):
         self.assertEqual((pod.SOFT_SECONDS, pod.HARD_SECONDS), (600, 1200))
+
+    def test_adapter_remaining_deadline_and_confirmed_retries(self):
+        for view in VIEWS:
+            for hard in (1200, 12):
+                with (self.subTest(view=view, hard=hard), patch.object(pod, "HARD_SECONDS", hard),
+                      patch.object(pod, "SOFT_SECONDS", hard // 2)):
+                    rows = self.review(view, ["timeout", "exit", READ, finish(view)],
+                                       "timeout abnormal_exit completed completed", "pass", adapter=True)
+                    self.assertEqual(rows[1]["exit_code"], 17)
+
+    def test_adapter_unconfirmed_exit_stops(self):
+        for view in VIEWS:
+            for action in ("running", "inspect_error"):
+                with self.subTest(view=view, action=action):
+                    self.review(view, [action], "failed", adapter=True)
+
+    def test_adapter_cleanup_failure_blocks_retry_and_publication(self):
+        for view in VIEWS:
+            for cleanup in ("rm", 0, 125):
+                for script, statuses in ((["timeout"], "timeout|failed"),
+                                         ([READ, finish(view)], "completed failed")):
+                    with self.subTest(view=view, cleanup=cleanup, statuses=statuses):
+                        self.review(view, script, statuses, adapter=True, cleanup=cleanup, notify=True)
 
     def test_navigation_and_final_verdicts(self):
         for view in VIEWS:
