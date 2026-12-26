@@ -203,7 +203,7 @@ def rpc(ident, method, **params):
 
 
 def call(ident, name="check", **extra):
-    return rpc(ident, "tools/call", name=name, arguments=dict(requests=REQUESTS, **extra))
+    return rpc(ident, "tools/call", name=name, arguments={"requests": REQUESTS, **extra})
 
 
 def rejected(reply):
