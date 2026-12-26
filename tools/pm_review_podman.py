@@ -1,10 +1,12 @@
 """Opt-in Linux review adapter. Host mappings do not enforce egress filtering."""
 
 import argparse
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -13,6 +15,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+from threading import Timer
+import time
+from uuid import uuid4
 
 from . import pm_coverage
 from .pm_review_runner import _check_names, _invalid, _unique, run, select
@@ -20,6 +25,9 @@ from .pm_review_runner import _check_names, _invalid, _unique, run, select
 
 IMAGE = "0e5f10e5de2b14379e457261a748add8e527b1829d85fcaf4178bcc2daa9213b"
 CLI_SHA = "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316"
+SOFT_SECONDS = 600
+HARD_SECONDS = 1200
+_deadline = ContextVar("review_deadline", default=None)
 CA = "/etc/ssl/certs/ca-certificates.crt"
 HOME = "/home/j5"
 AUTH = HOME + "/.codex/auth.json"
@@ -103,11 +111,23 @@ class _StartFailed(ValueError):
 
 
 def _podman(*args):
+    attached = args[:2] == ("start", "-a") and _deadline.get() is not None
+    timeout = 300
+    if attached:
+        timeout = _deadline.get() - time.monotonic()
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired(["podman", *args], 0)
     result = subprocess.run(
         ["podman", "--remote=false", *args], stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=300)
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE if attached else subprocess.DEVNULL,
+        timeout=timeout)
     if result.returncode:
         if args[:2] == ("start", "-a"):
+            # Never treat an untrusted event stream or authentication error
+            # as a plain process crash. Keep diagnostics out of the history.
+            if attached and (result.stdout or re.search(
+                    rb"auth|login|credential|token|401|403|forbidden", result.stderr or b"", re.I)):
+                raise ValueError("untrusted start failure")
             raise _StartFailed("Podman start failed")
         raise ValueError("Podman command failed")
     return result.stdout.decode()
@@ -165,11 +185,20 @@ def _events(output):
 
 def _inspect_exit(cid, record):
     record["stage"] = "inspect"
-    state = json.loads(_podman("container", "inspect", cid))[0]["State"]
+    inspected, = json.loads(_podman("container", "inspect", cid),
+                            object_pairs_hook=_unique, parse_constant=_invalid)
+    controlled = _deadline.get() is not None
+    if controlled and inspected.get("Id") != cid:
+        raise ValueError("container identity mismatch")
+    state = inspected["State"]
     code = state["ExitCode"]
     if type(code) is not int:
         raise ValueError("invalid exit code")
     record["exit_code"] = code
+    if controlled and state.get("Error"):
+        raise ValueError("container runtime error")
+    if controlled and state["Status"] == "exited":
+        record["exit_status"] = "exited"
     if state["Status"] != "exited" or code != 0:
         raise ValueError("container failed")
 
@@ -215,6 +244,11 @@ def _step(args, sources, prompt, record, hashes):
                 raise ValueError("ambiguous mount")
             binds.extend(["--volume", f"{src}:{dest}:{'rw' if rw else 'ro'}"])
         record["stage"] = "create"
+        controlled = _deadline.get() is not None
+        script = CHECK + ("test ! -s /home/j5/.codex/auth.json\n" if args.probe else "") + VERSION
+        if controlled:
+            # Reserve a terminal exit for shell preflight failures before exec.
+            script = "trap 'exit 125' EXIT\n" + script + "trap - EXIT\n"
         cid = _podman(
             "create", "--userns=keep-id", "--cap-drop", "all", "--read-only",
             "--security-opt", "no-new-privileges", "--http-proxy=false", "--pull=never",
@@ -222,8 +256,7 @@ def _step(args, sources, prompt, record, hashes):
             "--env", f"MODEL={args.model}", "--env", f"CLI_SHA={CLI_SHA}",
             "--env", f"SOURCE_ENTRIES={len(hashes) + len(directories)}",
             *network, *binds, "--entrypoint", "/bin/sh", IMAGE, "-ec",
-            CHECK + ("test ! -s /home/j5/.codex/auth.json\n" if args.probe else "")
-            + VERSION + ("" if args.probe else EXEC)
+            script + ("" if args.probe else EXEC)
         ).strip()
         if not re.fullmatch("[0-9a-f]{64}", cid):
             raise ValueError("missing full container ID")
@@ -231,7 +264,8 @@ def _step(args, sources, prompt, record, hashes):
         succeeded = False
         try:
             record["stage"] = "mounts"
-            inspected, = json.loads(_podman("container", "inspect", cid))
+            inspected, = json.loads(_podman("container", "inspect", cid),
+                                    object_pairs_hook=_unique, parse_constant=_invalid)
             if inspected["Id"] != cid or inspected["Image"].removeprefix("sha256:") != IMAGE:
                 raise ValueError("container identity mismatch")
             validate_mounts(inspected["Mounts"], expected)
@@ -243,7 +277,7 @@ def _step(args, sources, prompt, record, hashes):
             try:
                 events = _podman("start", "-a", cid)
             except _StartFailed:
-                # Inspection is diagnostic only. Keep the original start failure.
+                # Keep the original failure. Only verified exits authorize retry.
                 try:
                     _inspect_exit(cid, record)
                 except Exception:
@@ -267,10 +301,18 @@ def _step(args, sources, prompt, record, hashes):
             record["stage"] = "cleanup"
             try:
                 _podman("rm", "-f", cid)
+                if controlled:
+                    exists = subprocess.run(
+                        ["podman", "--remote=false", "container", "exists", cid],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, timeout=300)
+                    if exists.returncode != 1:
+                        raise ValueError("container removal unconfirmed")
+                    record["cleanup_confirmed"] = True
             except Exception:
+                record["cleanup_failed"] = True
                 if succeeded:
                     raise
-                record["cleanup_failed"] = True
             finally:
                 if not succeeded:
                     record["stage"] = previous
@@ -280,6 +322,95 @@ def _save(path, value):
     with path.open("x", encoding="utf-8") as stream:
         json.dump(value, stream, sort_keys=True, indent=2)
         stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _fields(value, **types):
+    return (isinstance(value, dict) and value.keys() == types.keys()
+            and all(type(value[key]) is kind for key, kind in types.items()))
+
+
+def _well_formed(raw, conditions):
+    """Intercept format errors before either runner's legacy retry loop.
+
+    The runners still own path, range, navigation and citation authorization.
+    """
+    if not isinstance(raw, str):
+        return False
+    try:
+        request = json.loads(raw, object_pairs_hook=_unique, parse_constant=_invalid)
+        json.dumps(request, ensure_ascii=False, allow_nan=False).encode()
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(request, dict):
+        return False
+    op = request.get("op")
+    if op == "search":
+        return _fields(request, op=str, query=str)
+    if op == "read":
+        eof = conditions is not None and request.get("end") == "EOF"
+        return _fields(request, op=str, path=str, start=int, end=str if eof else int)
+    if op != "finish":
+        return False
+    if conditions is None:
+        return (_fields(request, op=str, verdict=str, path=str, line=int, reason=str)
+                and request["verdict"] in ("pass", "fail") and bool(request["reason"].strip()))
+
+    if "suggestions" in request:
+        suggestions = request.pop("suggestions")
+        if not isinstance(suggestions, list) or len(suggestions) > 5:
+            return False
+        for item in suggestions:
+            if (not _fields(item, related_id=str, path=str, line=int, proposal=str)
+                    or not item["proposal"].strip()):
+                return False
+    if not _fields(request, op=str, checks=list) or len(request["checks"]) != len(conditions):
+        return False
+    for check in request["checks"]:
+        if (not _fields(check, id=str, status=str, path=str, line=int, reason=str)
+                or check["status"] not in ("covered", "gap", "unknown")
+                or not check["reason"].strip()):
+            return False
+    return {check["id"] for check in request["checks"]} == set(conditions)
+
+
+def _attempt(args, sources, prompt, record, manifest):
+    """Return None only for retryable outcomes. Cleanup is gated by the caller."""
+    started = time.monotonic()
+    deadline = started + HARD_SECONDS
+    alarm = Timer(SOFT_SECONDS, logging.warning,
+                  args=("Review attempt %s exceeded soft wait", record["attempt_id"]))
+    alarm.daemon = True
+    alarm.start()
+    token = _deadline.set(deadline)
+    try:
+        response = _step(args, sources, prompt, record, manifest["files"])
+    except subprocess.TimeoutExpired:
+        if record.get("stage") != "start":
+            raise
+        record["status"] = "timeout"
+        return None
+    except _StartFailed:
+        code = record.get("exit_code")
+        if (record.get("stage") != "start" or record.get("exit_status") != "exited"
+                or type(code) is not int or not 1 <= code <= 255 or code in (125, 126, 127)):
+            raise
+        record["status"] = "abnormal_exit"
+        return None
+    finally:
+        _deadline.reset(token)
+        alarm.cancel()
+        ended = time.monotonic()
+        record["soft_wait"] = ended - started >= SOFT_SECONDS
+
+    if ended >= deadline:
+        record["status"] = "timeout"
+        return None
+    if not _well_formed(response, manifest.get("conditions")):
+        record["status"] = "malformed"
+        return None
+    return response
 
 
 def main():
@@ -345,19 +476,41 @@ def run_selected(args, files, view_id=None):
             with target.open("xb") as stream:
                 stream.write(data)
         step = 0
+        retries = 2
 
         def invoke(prompt):
-            nonlocal step
-            step += 1
-            record = dict(started=_utc(), model=args.model, prompt_sha256=_digest(prompt.encode()),
-                          status="failed")
-            try:
-                response = _step(args, sources, prompt, record, manifest["files"])
-                record.update(response_sha256=_digest(response.encode()), status="completed")
-                return response
-            finally:
-                record["ended"] = _utc()
-                _save(args.output / f"step-{step}.json", record)
+            nonlocal step, retries
+            while True:
+                step += 1
+                record = dict(started=_utc(), model=args.model, prompt_sha256=_digest(prompt.encode()),
+                              status="failed")
+                notify = None
+                try:
+                    if args.probe:
+                        response = _step(args, sources, prompt, record, manifest["files"])
+                    else:
+                        record.update(attempt_id=uuid4().hex, soft_wait=False, cleanup_confirmed=False)
+                        response = _attempt(args, sources, prompt, record, manifest)
+                        if record["cleanup_confirmed"] is not True or record.get("cleanup_failed"):
+                            raise ValueError("review cleanup unconfirmed")
+                        if response is None:
+                            if not retries:
+                                notify = "retries_exhausted"
+                                raise ValueError("review retries exhausted")
+                            retries -= 1
+                            continue
+                    record.update(response_sha256=_digest(response.encode()), status="completed")
+                    return response
+                finally:
+                    if (not args.probe and record.get("stage") != "setup"
+                            and (record.get("cleanup_failed") or record.get("cleanup_confirmed") is not True)):
+                        notify = "cleanup_unconfirmed"
+                        record["status"] = "failed"
+                    record["ended"] = _utc()
+                    _save(args.output / f"step-{step}.json", record)
+                    if notify:
+                        _save(args.output / "notification.json",
+                              dict(reason=notify, attempt_id=record["attempt_id"], step=step))
 
         if args.probe:
             invoke("offline probe")
