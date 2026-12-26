@@ -147,8 +147,10 @@ def test_technical_gap(signal, owner):
     ("provider_gap", "design_owner", "unknown", "unknown"),
     ("policy_limit", "requirements_owner", "gap", "fail"),
 ])
-def test_trusted_routing_and_reuse(monkeypatch, tmp_path, signal, owner, vote, verdict):
+@pytest.mark.parametrize("kind", ["A", "B", "C"])
+def test_trusted_routing_and_reuse(monkeypatch, tmp_path, signal, owner, vote, verdict, kind):
     plan, reports = case(dict(timeout=signal), vote, vote)
+    plan["topics"]["timeout"]["kind"] = kind
     authority = Mock()
     store = routing.KnowledgeStore(tmp_path / "review.sqlite", authority)
     original = routing.route
@@ -173,13 +175,24 @@ def test_trusted_routing_and_reuse(monkeypatch, tmp_path, signal, owner, vote, v
     row, ctx, dependency, returned = calls[0]
     assert dependency is store and ticket == returned
     assert (row["kind"], row["verdict"], row["reasons"]) == (
-        "B", "unresolved", ["outside_contract"])
+        kind, "unresolved", ["outside_contract"])
     expected = dict(META, condition="timeout", evaluated_at=100, domain="delivery",
                     signal=signal, facts="No receipt", impact="Delivery delayed")
     assert expected.items() <= ctx.items()
     assert ctx["evidence"].strip()
+    for report in reports:
+        assert report["review_id"] in ctx["evidence"]
+        for check in report["candidate"]["checks"]:
+            assert check["id"] in ctx["evidence"]
     assert checked(plan, reports[::-1], store=store) == result
     assert calls[-1][1]["evidence"] == ctx["evidence"]
+    for i in range(len(reports)):
+        changed = deepcopy(reports)
+        check = changed[i]["candidate"]["checks"][0]
+        check["line"] = 3 if check["line"] == 1 else 1
+        calls.clear()
+        checked(plan, changed, store=store)
+        assert calls[-1][1]["evidence"] != ctx["evidence"]
 
     authority.return_value = dict(receipt_id="R", actor="Alice", role=owner, human=True,
                                   approved=True, revoked=False, scope=deepcopy(ticket["scope"]),
@@ -195,6 +208,21 @@ def test_trusted_routing_and_reuse(monkeypatch, tmp_path, signal, owner, vote, v
 
 def suggest(check):
     return dict(related_id=check["id"], path=PATH, line=3, proposal="Add a receipt assertion")
+
+
+def test_covered_suggestion_preserves_pass_and_provenance():
+    plan, reports = case(dict(code="implementation"), "covered")
+    report, = reports
+    candidate = report["candidate"]
+    item = suggest(candidate["checks"][0])
+    candidate["suggestions"] = [item]
+    result = checked(plan, reports)
+    assert result["verdict"] == "pass"
+    assert result["policy"] == result["other"] == []
+    suggestion, = result["suggestions"]
+    assert item.items() <= suggestion.items()
+    for key in ("review_id", "view", "attempt_id"):
+        assert suggestion[key] == report[key]
 
 
 def test_suggestions_order_and_redelivery():
@@ -243,12 +271,21 @@ def test_reject_invalid_coverage_or_replay(change):
         audit.aggregate(plan, reports)
 
 
+@pytest.mark.parametrize("key", ["rules_rev", "attempt_id"])
+def test_reject_matching_blank_identity(key):
+    plan, reports = case(dict(code="implementation"), "gap")
+    record = plan if key == "rules_rev" else plan["reviews"]["review-0"]
+    record[key] = reports[0][key] = " "
+    with pytest.raises(ValueError):
+        audit.aggregate(plan, reports)
+
+
 @pytest.mark.parametrize("target,patch", [
     *(("plan", dict(evaluated_at=t)) for t in (True, 0, -1, 1.5, "100")),
     *(("report", {key: "different"}) for key in (*META, "view", "attempt_id", "review_id")),
-    ("plan", {"rules_rev": " "}), ("plan", {"owner": "tester"}),
+    ("plan", {"owner": "tester"}),
     ("topic", {"kind": "D"}), ("topic", {"signal": "other"}),
-    ("topic", {"route": "runtime"}), ("review", {"attempt_id": " "}),
+    ("topic", {"route": "runtime"}),
     ("report", {"approved": True}), ("report", {"extra": 1}),
     ("candidate", {"op": "read"}), ("candidate", {"checks": {}}),
     ("candidate", {"suggestions": {}}), ("candidate", {"verdict": "pass"}),
