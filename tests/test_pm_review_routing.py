@@ -415,3 +415,34 @@ def test_tampered_sqlite_value(path, field):
                     fresh(checked(phase(), CONTEXT, routing.KnowledgeStore(path, authority)))
                     return
     pytest.skip(f"No directly editable scalar or JSON {field} in this SQLite layout")
+
+
+def test_reject_receipt_for_another_project(path):
+    ticket = checked(phase(), CONTEXT)
+    record = receipt(ticket)
+    record["scope"]["project"] = "P2"
+    rejected(path, routing.KnowledgeStore(path, Mock(return_value=record)), ticket)
+
+
+def test_invalid_utf8_scope_binds_original_signal(path):
+    row = oracle("C", dict(key="k", requested="\ud800", prior=None),
+                 "reject", dict(success=False, stored=None))
+    ctx = dict(CONTEXT, signal="trace_gap")
+    store, _, ticket, _ = seed(path, ctx, row)
+    fresh(ticket)
+    assert checked(row, ctx, store)["status"] == "reused"
+    changed = checked(row, dict(ctx, signal="provider_gap"), store)
+    fresh(changed)
+    assert changed["scope"] != ticket["scope"]
+
+
+@pytest.mark.parametrize("signal,label,subject", [
+    ("policy_limit", "要件", "待機|待つ|期限|上限|継続|打ち切|終了|保留|タイムアウト|いつまで"),
+    ("provider_gap", "保証", "受領|受理|到達|配信|通知|応答|結果照会|状態照会|確定時期|確定期限"),
+])
+def test_question_names_missing_commitment(signal, label, subject):
+    question = checked(phase(), dict(CONTEXT, signal=signal))["question"]
+    assert CONTEXT["facts"] in question
+    ask = question.replace(CONTEXT["facts"], "")
+    assert label in ask
+    assert re.search(subject, ask)
