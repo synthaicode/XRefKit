@@ -1,12 +1,13 @@
 """Offline signal review. Callbacks are trusted Python, their reports are data.
 
-Discovery is conservative: unresolved calls may cross a process boundary.
-Only the coordinator supplies knowledge. Citation checks validate the report's
-structure and version; the independent reviewer checks the cited material.
+Use audit with coordinator-supplied execution rows for provider coverage.
+Discovery keeps unresolved calls in inventory. Structured report grades check
+claims and citation metadata only, and do not establish execution behavior.
 """
 
 import ast
 from copy import deepcopy
+from types import MappingProxyType
 
 
 RULES = """対象は外部の結果や状態を受けて判定または変更する処理。該当しなければ理由を1行記して終了する。
@@ -15,7 +16,8 @@ RULES = """対象は外部の結果や状態を受けて判定または変更す
 3. 実行結果（成功・失敗・未確定）と受領可否（可・不可・未確定）を分ける。観測不能、期限切れ、想定外の値は失敗の根拠がなければ実行未確定。一時的な照会不能で不可を確定しない。
 4. 取り消せない操作（削除、上書き、送信、台帳閉鎖などの内部確定も含む）ごとに実行条件と結果の確定条件を値の組合せで列挙し、必要な前提が未確定のまま操作できないか調べる。
 5. 観測から操作までに遅延、中断、失敗、重複、期限切れ、他者による変更が起きた場合の結果を書く。「保証なし」には結果を判別できる試験を付ける。
-6. 成立する違反は不合格、発生未確認の防御上の指摘、根拠や方針が不足する評価不可を分け、問題がなければ合格。コードの挙動は試験へ、要件・方針は人へ回し、推測で埋めない。"""
+6. 成立する違反は不合格、発生未確認の防御上の指摘、根拠や方針が不足する評価不可を分け、問題がなければ合格。コードの挙動は試験へ、要件・方針は人へ回し、推測で埋めない。
+コードの挙動は、読解だけで確定しない。実行結果を添えられなければ、未確認とする。"""
 
 _FIELDS = frozenset("""
     signal expectation guarantee citation observations execution admissibility
@@ -25,7 +27,7 @@ _WAIT = set("sleep wait wait_for wait_until join poll backoff".split())
 _EFFECT = set("""
     rm remove unlink delete rmdir rmtree replace overwrite rename truncate write
     send sendall post put publish submit commit finish finalize finalise close
-    seal settle decide accept reject confirm record terminate kill
+    seal settle decide accept reject confirm record terminate kill stop
 """.split())
 _PURE = set("""
     Path len range enumerate zip sorted reversed min max sum abs all any
@@ -77,44 +79,249 @@ def _call_kind(call, aliases):
     return "external"
 
 
-def _sites(sources):
-    """Keep one site per file, line and kind without importing supplied code."""
-    sites = set()
+# Unknown calls belong in inventory. Only recognized observations seed flow.
+_OBSERVATIONS = set("""
+    podman inspect run call check_call check_output popen system communicate
+    authorize allowed lookup execute fetchone fetchall fetchmany read read_text read_bytes
+    recv receive request urlopen exists stat monotonic time
+""".split())
+
+
+def _decision(node):
+    if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+        return False
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    def terminal(value):
+        if isinstance(value, ast.IfExp):
+            return terminal(value.body) or terminal(value.orelse)
+        return (isinstance(value, ast.Constant) and isinstance(value.value, str)
+                and value.value.lower() in ("closed", "accepted", "rejected", "finalized"))
+
+    for target in targets:
+        if isinstance(target, ast.Attribute):
+            field = target.attr
+        elif isinstance(target, ast.Subscript):
+            field = getattr(target.slice, "value", None)
+        else:
+            continue
+        if terminal(node.value) or field in ("decision", "accepted", "rejected", "finalized"):
+            return True
+    return False
+
+
+class _Flow:
+    """Track possible observation dependencies within one lexical scope."""
+
+    def __init__(self, filename, inventory, selected, aliases):
+        self.filename = filename
+        self.inventory = inventory
+        self.selected = selected
+        self.aliases = aliases.copy()
+
+    def site(self, node, kind, dependent=False):
+        if kind:
+            site = self.filename, node.lineno, kind
+            self.inventory.add(site)
+            if dependent and kind == "irreversible":
+                self.selected.add(site)
+
+    def name(self, node):
+        if isinstance(node, ast.Name):
+            return self.aliases.get(node.id, node.id)
+        return getattr(node, "attr", "")
+
+    def bind(self, target, names, dependent):
+        if isinstance(target, (ast.Tuple, ast.List)):
+            for item in target.elts:
+                self.bind(item, names, dependent)
+        elif isinstance(target, ast.Starred):
+            self.bind(target.value, names, dependent)
+        elif isinstance(target, (ast.Name, ast.Attribute, ast.Subscript)):
+            key = ast.unparse(target)
+            if isinstance(target, ast.Name):
+                self.aliases.pop(key, None)
+            if dependent:
+                names.add(key)
+            else:
+                names.discard(key)
+
+    def expr(self, node, names, guard):
+        if node is None or isinstance(node, ast.Lambda):
+            return False
+        if isinstance(node, ast.Name):
+            return node.id in names
+        if isinstance(node, ast.IfExp):
+            self.site(node, "state")
+            test = self.expr(node.test, names, guard)
+            left = self.expr(node.body, names, guard or test)
+            right = self.expr(node.orelse, names, guard or test)
+            return test or left or right
+        if isinstance(node, ast.BoolOp):
+            dependent = False
+            for value in node.values:
+                dependent |= self.expr(value, names, guard or dependent)
+            return dependent
+        if isinstance(node, ast.NamedExpr):
+            dependent = self.expr(node.value, names, guard)
+            self.bind(node.target, names, guard or dependent)
+            return dependent
+        if isinstance(node, ast.Await):
+            self.site(node, "wait")
+
+        # Visit every child even after a dependent argument (nested effects).
+        dependent = False
+        for child in ast.iter_child_nodes(node):
+            dependent |= self.expr(child, names, guard)
+        if isinstance(node, (ast.Attribute, ast.Subscript)):
+            dependent |= ast.unparse(node) in names
+        if isinstance(node, ast.Call):
+            kind = _call_kind(node, self.aliases)
+            self.site(node, kind, guard or dependent)
+            name = self.name(node.func).lower().strip("_")
+            if kind == "external" and name in _OBSERVATIONS:
+                return True
+            if kind == "wait" or name in ("print", "debug", "info", "warning", "log"):
+                return False
+        return dependent
+
+    def branches(self, node, branch, names, guard):
+        """Evaluate alternatives with the same incoming callable aliases."""
+        incoming = self.aliases.copy()
+        left = self.block(node.body, branch, guard)
+        aliases = self.aliases
+        self.aliases = incoming
+        right = self.block(node.orelse, names.copy(), guard)
+        if right is None:
+            self.aliases = aliases
+        elif left is not None:
+            self.aliases = {key: value for key, value in aliases.items()
+                            if self.aliases.get(key) == value}
+        return left, right
+
+    def block(self, body, names, guard=False):
+        """Return live names and residual control dependency, or None on exit."""
+        for node in body:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for item in node.names:
+                    self.aliases[item.asname or item.name] = item.name
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                scope = _Flow(self.filename, self.inventory, self.selected, self.aliases)
+                scope.block(node.body, set())
+            elif isinstance(node, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+                if isinstance(node, (ast.If, ast.While)):
+                    self.site(node, "state")
+                    test = self.expr(node.test, names, guard)
+                else:
+                    test = self.expr(node.iter, names, guard)
+                branch = names.copy()
+                if isinstance(node, (ast.For, ast.AsyncFor)):
+                    self.bind(node.target, branch, guard or test)
+                left, right = self.branches(node, branch, names, guard or test)
+                if left is None and right is None:
+                    return None
+                if left is None or right is None:
+                    names, guard = left or right
+                else:
+                    names = left[0] | right[0]
+                    if not test:
+                        guard |= left[1] or right[1]
+            elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                dependent = self.expr(node.value, names, guard)
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                alias = self.name(node.value) if isinstance(node, ast.Assign) else ""
+                for target in targets:
+                    if isinstance(node, ast.AugAssign):
+                        dependent |= self.expr(target, names, guard)
+                    if _decision(node):
+                        address = self.expr(target, names, guard)
+                        self.site(node, "irreversible", guard or dependent or address)
+                    self.bind(target, names, guard or dependent)
+                    if alias and isinstance(target, ast.Name):
+                        self.aliases[target.id] = alias
+            elif isinstance(node, ast.Delete):
+                self.site(node, "irreversible", self.expr(node, names, guard) or guard)
+            elif isinstance(node, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+                self.expr(node, names, guard)
+                return None
+            elif isinstance(node, ast.Match):
+                self.site(node, "state")
+                subject = self.expr(node.subject, names, guard)
+                for case in node.cases:
+                    condition = self.expr(case.guard, names, guard or subject)
+                    result = self.block(case.body, names.copy(), guard or subject or condition)
+                    if result:
+                        names |= result[0]
+            elif isinstance(node, ast.Try):
+                live = self.block(node.body, names.copy(), guard)
+                if live:
+                    live = self.block(node.orelse, *live)
+                paths = [live]
+                for handler in node.handlers:
+                    self.site(handler, "state")
+                    paths.append(self.block(handler.body, names.copy(), guard))
+                names = set().union(*(path[0] for path in paths if path))
+                guard |= any(path[1] for path in paths if path)
+                final = self.block(node.finalbody, names, guard)
+                if not final or not any(paths):
+                    return None
+                names, guard = final
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                for item in node.items:
+                    value = self.expr(item.context_expr, names, guard)
+                    self.bind(item.optional_vars, names, guard or value)
+                result = self.block(node.body, names, guard)
+                if not result:
+                    return None
+                names, guard = result
+            else:
+                self.expr(node, names, guard)
+        return names, guard
+
+
+def classify(sources):
+    """Parse filename -> Python text into sorted inventory and dependent effects."""
+    inventory, selected = set(), set()
     for filename, source in sources.items():
         tree = ast.parse(source, filename=filename)
-        aliases = {
-            item.asname: item.name
-            for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-            for item in node.names if item.asname
-        }
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                kind = _call_kind(node, aliases)
-            elif isinstance(node, (ast.If, ast.IfExp, ast.While, ast.Match, ast.ExceptHandler)):
-                kind = "state"
-            elif isinstance(node, ast.Await):
-                kind = "wait"
-            elif isinstance(node, ast.Delete):
-                kind = "irreversible"
-            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-                value = node.value
-                if not (isinstance(value, ast.Constant) and isinstance(value.value, str)
-                        and value.value.lower() in ("closed", "accepted", "rejected", "finalized")):
-                    continue
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                if not any(isinstance(t, (ast.Attribute, ast.Subscript)) for t in targets):
-                    continue
-                kind = "irreversible"
-            else:
-                continue
-            if kind:
-                sites.add((filename, node.lineno, kind))
-    return tuple(sorted(sites))
+        _Flow(filename, inventory, selected, {}).block(tree.body, set())
+    return tuple(sorted(inventory)), tuple(sorted(selected))
+
+
+def _freeze(value):
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, (tuple, list)):
+        return tuple(map(_freeze, value))
+    return value
+
+
+def audit(sources, *, target_version, docs, matrix, reviewers):
+    """Supply version-specific docs and matrix(selected) JSON rows to one reviewer.
+
+    Reviewers propose tests for missing provider inputs and expected handling.
+    Without rows, two independent callbacks receive None and their tests are
+    combined. verified indicates execution evidence availability only.
+    """
+    _, sites = classify(sources)
+    if not sites:
+        return dict(tests=[], verified=False)
+    rows = matrix(sites)
+    if isinstance(rows, dict):
+        rows = rows.get("rows")
+    actual = _freeze(tuple(rows or ())) or None
+    provider = _freeze(docs)
+    count = 1 if actual else 2
+    if len(reviewers) < count:
+        raise ValueError(f"Expected {count} reviewer callbacks")
+    tests = set()
+    for reviewer in reviewers[:count]:
+        tests.update(reviewer(sites, provider, actual, RULES))
+    return dict(tests=sorted(tests), verified=bool(actual))
 
 
 def single_review(sources, *, target_version, explore):
     """Return a single independent free-form response, or a one-line skip reason."""
-    sites = _sites(sources)
+    _, sites = classify(sources)
     if not sites:
         return "外部の結果や状態を受けて判定または変更する処理が見つかりませんでした。"
     return explore(dict(sources), sites, target_version, RULES)
@@ -198,8 +405,15 @@ def _route(site, row, version, knowledge):
 
 
 def review(sources, *, target_version, explore, supplement=None, knowledge=()) -> dict:
-    """Assess one batch. Only keys absent from the first report may be filled."""
-    sites = _sites(sources)
+    """Grade reports only for effects dependent on observations."""
+    _, sites = classify(sources)
+    return review_selected(sources, sites, target_version=target_version, explore=explore,
+                           supplement=supplement, knowledge=knowledge)
+
+
+def review_selected(sources, sites, *, target_version, explore, supplement=None, knowledge=()):
+    """Grade explicit sites, filling only absent fields. Grades assess report structure."""
+    sites = tuple(sites)
     result = dict(sites=sites, original={}, additions={}, findings={})
     if not sites:
         return result
