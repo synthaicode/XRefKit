@@ -157,15 +157,17 @@ def check_rows(report, data, rules, result, status):
     assert bool(report["gaps"]) == (status == "hold")
     assert len(rows) == len(links) == len({r["claim_id"] for r in rows})
     assert sorted([r["rule_id"], r["input_id"], r["output_id"]] for r in rows) == sorted(links)
-    requirements = {r["id"]: r["requirements"] for r in rules}
+    by_id = {r["id"]: r for r in rules}
     for row in rows:
+        rule = by_id[row["rule_id"]]
+        expected = result[rule["id"]] if isinstance(result, dict) else result
         assert isinstance(row["claim_id"], str) and row["claim_id"]
-        assert row["result"] is result
+        assert row["result"] is expected
         text = row["text"]
-        assert ("一致" if result else "相違") in text
-        assert all(x in text for x in requirements[row["rule_id"]])
-        left = sources["before"][row["input_id"]]
-        right = targets["after"][row["output_id"]]
+        assert ("一致" if expected else "相違") in text
+        assert all(x in text for x in rule["requirements"])
+        left = sources[rule["source"]][row["input_id"]]
+        right = targets[rule["target"]][row["output_id"]]
         assert left in text and right in text and (left != right or text.count(left) >= 2)
 
 
@@ -214,7 +216,22 @@ def test_runtime_expansion_and_defects(spec, data):
         held(run(spec, (src, dst, links + [extra])))
 
 
+def test_distinct_rule_fields(spec):
+    _, rules = spec
+    rules[2].update(source="old_size", target="new_size")
+    src = {"before": {"A": "赤"}, "old_size": {"A": "小"}}
+    dst = {"after": {"Y": "赤"}, "new_size": {"Y": "大"}}
+    data = (src, dst, [["r10", "A", "Y"], ["r11", "A", "Y"]])
+    check_rows(run(spec, data, 1), data, rules, {"r10": True, "r11": False}, "checked")
+    del dst["new_size"]
+    held(run(spec, data, 1))
+
+
 def test_shared_fields_per_rule_and_precedence(spec, data):
+    def claims(report):
+        return {(r["rule_id"], r["input_id"], r["output_id"]): r["claim_id"]
+                for r in report["rows"]}
+
     src, dst, links = data
     first, second = [[[rid, a, b] for _, a, b in links] for rid in ("r10", "r11")]
     for partial in ([], [["r11", "A", "Y"], ["r11", "A", "X"]],
@@ -224,6 +241,7 @@ def test_shared_fields_per_rule_and_precedence(spec, data):
     report = run(spec, both, 1)
     check_rows(report, both, spec[1], True, "checked")
     assert report == run(spec, both, 1)
+    assert claims(report) == claims(run(spec, (src, dst, both[2][::-1]), 1))
     mixed = run(spec, (src, dst, first + [["r11", "A", "X"], ["r11", "B", "Y"]]), 1)
     assert mixed["status"] == "checked" and not mixed["gaps"]
     assert len(mixed["rows"]) == 4
