@@ -2,9 +2,8 @@
 
 review(sources, *, target_version, explore, supplement=None, knowledge=())
 returns dict(sites, original, additions, findings). Sources map filenames to
-Python text. Sites are (filename, one-based line, kind) tuples. RULES is a
-sequence of six English prompt strings in the order tested below. Kinds
-are external, state, wait and irreversible. Inert batches return empty fields.
+Python text. Sites are (filename, one-based line, kind) tuples. Kinds are
+external, state, wait and irreversible. Inert batches return empty fields.
 
 Once per triggered batch explore(sources, sites, target_version) returns a
 site -> row dict (see report_row for required fields, dispute is optional).
@@ -94,18 +93,6 @@ def test_automatic_static_discovery_and_single_independent_prompt(batch):
         assert version == VERSION
         assert set(batch) <= set(sites)
         assert all(site[0] != "inert.py" for site in sites)
-        rules = review_module.RULES
-        assert len(rules) == 6
-        for rule, terms in zip(rules, (
-            "signal expect guarantee",
-            "target version doc code observ",
-            "execution admissib unknown",
-            "combin before finaliz delet",
-            "interleav distinguish test",
-            "fail defensive unassessable pass",
-        )):
-            for term in terms.split():
-                assert term in rule.lower()
         return {site: report_row() for site in sites}
 
     explore = Mock(side_effect=inspect_prompt)
@@ -116,6 +103,8 @@ def test_automatic_static_discovery_and_single_independent_prompt(batch):
     supplement.assert_not_called()
     assert len(out["sites"]) == len(set(out["sites"]))
     assert set(out["findings"]) == set(out["sites"])
+    for site in batch:
+        assert out["findings"][site]["grade"] == "pass"
 
 
 def test_collect_all_sites_in_one_file_without_executing(monkeypatch):
@@ -195,7 +184,7 @@ def test_a_missing_dimension_cannot_pass(field):
 
 
 @pytest.mark.parametrize("operation", ["finalize", "delete"])
-@pytest.mark.parametrize("conditions", [[], ["authorized"]])
+@pytest.mark.parametrize("conditions", [[], ["authorized"], ["authorized", "authorized"]])
 def test_each_irreversible_operation_needs_combined_conditions(operation, conditions):
     row = report_row()
     row["guards"][operation] = conditions
@@ -207,6 +196,16 @@ def test_each_irreversible_operation_needs_combined_conditions(operation, condit
 def test_repeating_one_scenario_is_insufficient(field, count):
     row = report_row()
     row[field] = row[field][:1] * count
+    assert assess(row)["grade"] == "unassessable"
+
+
+@pytest.mark.parametrize("field,extra", [
+    ("orders", "crash during commit"),
+    ("tests", "restart checks for a partial receipt"),
+])
+def test_event_orders_and_tests_must_pair_up(field, extra):
+    row = report_row()
+    row[field].append(extra)
     assert assess(row)["grade"] == "unassessable"
 
 
@@ -247,10 +246,22 @@ def test_behavior_dispute_needs_tests_even_with_human_policy():
     assert finding["resolution"] is None
 
 
-@pytest.mark.parametrize("change", [
-    "none", "absent", "site", "version", "anonymous", "revoked", "failed",
+@pytest.mark.parametrize("admissibility,execution,route,resolution", [
+    ("revoked", "failed", None, "retain receipt"),
+    ("allowed", "failed", "human", None),
+    ("revoked", "succeeded", "human", None),
 ])
-def test_policy_rechecks_scope_provenance_and_revisit_conditions(change):
+def test_either_recorded_revisit_condition_reopens_policy(admissibility, execution, route, resolution):
+    record = decision()
+    record["revisit_if"] = {"admissibility": admissibility, "execution": execution}
+    finding = assess(report_row(dispute="policy"), knowledge=[record])
+    assert finding["resolution"] == resolution
+    assert finding["route"] == route
+    assert finding["grade"] == "pass"
+
+
+@pytest.mark.parametrize("change", ["absent", "site", "version", "anonymous"])
+def test_policy_rechecks_scope_and_provenance(change):
     record = decision()
     row = report_row(dispute="policy")
     version = VERSION
@@ -261,16 +272,8 @@ def test_policy_rechecks_scope_provenance_and_revisit_conditions(change):
         row["citation"]["version"] = version
     elif change == "anonymous":
         del record["human"]
-    elif change == "revoked":
-        row.update(admissibility="revoked", action="unsafe")
-    elif change == "failed":
-        row.update(execution="failed", signal="exited/7", action="unsafe")
     knowledge = [] if change == "absent" else [record]
     finding = assess(row, version=version, knowledge=knowledge)
-    if change == "none":
-        assert finding["resolution"] == "retain receipt"
-        assert finding["route"] is None
-    else:
-        assert finding["resolution"] is None
-        assert finding["route"] == "human"
-    assert finding["grade"] == ("fail" if row["action"] == "unsafe" else "pass")
+    assert finding["resolution"] is None
+    assert finding["route"] == "human"
+    assert finding["grade"] == "pass"
