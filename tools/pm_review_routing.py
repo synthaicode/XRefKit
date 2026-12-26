@@ -12,7 +12,7 @@ from xrefkit.runtime_control.ledger import digest
 _SCOPE = ("project", "domain", "target_version", "rules_rev", "condition", "signal")
 _REASONS = {
     "uncertain_phase": "処理状態が未確定です。",
-    "outside_contract": "観測結果が契約の適用範囲外です。",
+    "outside_contract": "この観測結果に適用する判定ルールがありません。",
     "invalid_utf8_input": "入力をUTF-8で表せません。",
     "delivery_race": "配信処理が競合しています。",
 }
@@ -56,20 +56,60 @@ def _classify(kind, code, signal, evidence):
     return "criteria"
 
 
-def _guidance(cause, code):
+def _guidance(kind, cause, condition, code):
     """Return the gap, next action and recommended check for the reader."""
     if cause == "requirements":
         if code == "invalid_utf8_input":
             return ("UTF-8で表せない入力の扱いが未定です。",
                     "要件として入力を拒否しますか、それとも変換して保存しますか？",
                     "変換による情報の欠落と拒否時の通知方法を確認してください。")
-        return ("処理を保留できる期限が未定です。",
-                "要件としていつまで待機し、期限後は処理を継続しますか、終了しますか？",
-                "待機の上限と期限後の通知先を決めてください。")
+        if kind == "A" and condition == "lost_start":
+            return ("起動応答を受け取れなかった場合の再試行条件が未定です。",
+                    "要件として、起動応答が失われた場合、どの条件で起動を再試行できますか？",
+                    "まず要求IDで起動記録を照合し、二重起動を防げる場合に限って再試行を検討してください。")
+        if kind == "A" and condition == "uncertain_open_24h":
+            return ("処理を保留できる期限が未定です。",
+                    "要件としていつまで待機し、期限後は処理を継続しますか、終了しますか？",
+                    "待機の上限と期限後の通知先を決めてください。")
+        return ("この条件で求められる処理を特定できません。",
+                "この条件では、要件としてどのような処理と結果を求めますか？",
+                "観測内容と要件を照合し、許容する結果を明記してください。")
     if cause == "guarantee":
-        return ("提供側が受領を確定する期限を確認できません。",
-                "提供側はいつまでに受領を確定し、結果を通知することを保証しますか？",
-                "提供側の契約で応答期限と結果照会の方法を確認してください。")
+        if kind == "A" and condition == "uncertain_open_24h":
+            return ("提供側が受領を確定する期限を確認できません。",
+                    "提供側はいつまでに受領を確定し、結果を通知することを保証しますか？",
+                    "提供側の契約で応答期限と結果照会の方法を確認してください。")
+        if kind == "A" and condition == "initialized":
+            return ("initialized が実行開始を意味するか確認できません。",
+                    "提供側は initialized の時点で実行が始まっていることを保証しますか？",
+                    "状態遷移の仕様で初期化と実行開始を区別し、開始を示す記録を確認してください。")
+        if kind == "A" and condition == "exit_range":
+            return ("終了コードに許される数値範囲が不明です。",
+                    "提供側は終了コードがどの数値範囲に収まることを保証しますか？",
+                    "仕様で終了コードの下限と上限を確認し、境界値を含むか明記してください。")
+        if kind == "B" and condition == "unexpected_status":
+            return ("送信時の応答から送信要求が受理されたか判断できません。",
+                    "提供側はこの送信ステータスで要求の受理を保証しますか？",
+                    "送信時のステータス定義と提供側の受付記録を照合してください。")
+        if kind == "B" and condition == "unexpected_poll":
+            return ("状態照会の応答から配信が完了したか判断できません。",
+                    "提供側はこの照会ステータスで配信の完了を保証しますか？",
+                    "照会結果の定義を確認し、配信完了を示す状態と照合してください。")
+        if kind == "B" and condition == "expired":
+            return ("照会の有効期限切れが未配信を意味するか確認できません。",
+                    "照会期限が切れた場合、提供側は未配信であることを保証しますか？",
+                    "照会の有効期間と配信結果を区別し、再送前に配信記録を照合してください。")
+        if kind == "B" and condition == "after_done_timeout":
+            return ("完了後のタイムアウトでも完了記録が残るか確認できません。",
+                    "提供側は完了後にタイムアウトしても完了状態が永続化されることを保証しますか？",
+                    "完了記録を書き込む時点を確認し、保存先で完了状態を照合してください。")
+        if kind == "B" and condition == "before_retry_timeout":
+            return ("再試行前のタイムアウト時に再試行が予約されたか確認できません。",
+                    "提供側はこのタイムアウト時点で再試行が予約済みであることを保証しますか？",
+                    "再試行の予約記録を照合し、予約の有無が判明するまで追加の予約を控えてください。")
+        return ("この条件で提供側が保証する結果を特定できません。",
+                "この条件で提供側はどのような結果を保証しますか？",
+                "提供側の仕様と観測内容を照合し、保証の範囲を明記してください。")
     if cause == "behavior":
         gap = ("完了順序を確定できません。"
                if code == "delivery_race" else "処理の経過を追える記録が不足しています。")
@@ -77,7 +117,7 @@ def _guidance(cause, code):
                 "処理の開始、完了、受領の記録を時刻順に照合してください。")
     if cause == "environment":
         return ("実行エラーで結果を確認できません。", "実行環境のエラーを調査してください。",
-                "ログで失敗箇所を特定し、環境を復旧して再実行してください。")
+                "ログと処理先の記録を照合し、処理済みの内容と再実行の安全性を確認するまで再試行を控えてください。")
     return ("この条件に適用できる判定基準を特定できません。",
             "テスト設計者が判定条件と根拠を確認してください。",
             "理由コードと観測記録を照合し、期待する結果を明記してください。")
@@ -85,7 +125,7 @@ def _guidance(cause, code):
 
 def route(row, context, *, store=None):
     """Use only oracle codes and coordinator-supplied context for routing."""
-    verdict = row.get("verdict")
+    verdict = _text(row.get("verdict"))
     if verdict in ("pass", "fail"):
         return dict(verdict=verdict, status="unchanged")
 
@@ -102,11 +142,11 @@ def route(row, context, *, store=None):
     facts = _text(context.get("facts"))
     impact = _text(context.get("impact"))
     when = context.get("evaluated_at")
-    complete = all(scope.values()) and facts and impact and _positive(when)
+    complete = verdict == "unresolved" and all(scope.values()) and facts and impact and _positive(when)
     cause = _classify(kind, code, scope["signal"], evidence) if complete else "criteria"
     scope.update(kind=kind, reason=code, cause=cause)
     human = cause in ("requirements", "guarantee")
-    gap, action, recommendation = _guidance(cause, code)
+    gap, action, recommendation = _guidance(kind, cause, scope["condition"], code)
     subject = f"条件「{scope['condition'] or '未指定'}」での観測内容は「{facts or '記録なし'}」です。"
     reason = _REASONS.get(code, "理由コードを特定できません。") + subject
     ticket = dict(
