@@ -16,6 +16,10 @@ from xrefkit.operations_cli import _build_parser
 from xrefkit.skill_definition import load_skill_definition
 from xrefkit_skills_project_management import process, schedule, task_runner, task_skill
 
+from integration.brownfield_project_management.quality_plan import (
+    _definition_goals, _fixed_checks, _section_markdown, build as build_quality_plan,
+    quality_plan,
+)
 from tools import pm_domain_outputs as outputs
 from tools.pm_document_plan import _json, _require, _seal, _text
 
@@ -50,99 +54,6 @@ def _definition(repo, skill):
     return definition
 
 
-def _section_markdown(section):
-    return f"## {section['title']}\n{section['body']}"
-
-
-def _fixed_checks(sections):
-    _require(isinstance(sections, list) and sections, "Expected nonempty fixed_sections")
-    checks, titles = {}, set()
-    for section in sections:
-        _require(isinstance(section, dict) and set(section) == {"section_id", "title", "body"},
-                 "Invalid fixed section fields")
-        section_id = _text(section["section_id"])
-        title = _text(section["title"])
-        body = _text(section["body"])
-        _require(re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", section_id),
-                 "Invalid fixed section ID")
-        _require(title.splitlines() == [title] and "\x00" not in title,
-                 "Invalid fixed section title")
-        _require("\r" not in body and "\x00" not in body, "Invalid fixed section body")
-        key = f"fixed.{section_id}"
-        _require(key not in checks and title.strip() not in titles, "Duplicate fixed section")
-        titles.add(title.strip())
-        checks[key] = _section_markdown(section)
-    return checks
-
-
-def _definition_goals(plan):
-    fixed = any("fixed_sections" in node["extensions"] for node in plan["outputs"])
-    goals = {}
-    for node in plan["outputs"]:
-        checks = {f"contents.{i}": text for i, text in enumerate(node["contents"])}
-        checks["completion"] = node["completion"]
-        if fixed:
-            checks.update(_fixed_checks(node["extensions"].get("fixed_sections")))
-        goals[node["id"]] = checks
-    return goals
-
-
-def _inherit_requirements(snapshot, revision):
-    states = {"requirements": "confirmed", "confirmations": "answered",
-              "approach": "approved", "knowledge_requirements": "satisfied"}
-    for section, expected in states.items():
-        rows = snapshot[section]
-        _require(rows or section == "knowledge_requirements", f"Missing {section}")
-        for row in rows:
-            _require(row["status"] == expected,
-                     f"{section} {row['id']} must be {expected}, owner={row['owner']}")
-
-    inherited = {}
-    for row in snapshot["requirements"]:
-        for xid in row["requirement_xids"]:
-            inherited.setdefault(xid, []).append(row["text"])
-    covered = {x for row in snapshot["approach"] for x in row["requirement_xids"]}
-    _require(covered == inherited.keys(), "Approved approach must cover all requirement XIDs")
-    _require(len(snapshot["artifacts"]) == 1, "Expected one target artifact mapping")
-    artifact = snapshot["artifacts"][0]
-    _require(artifact["revision"] == revision, "Stale artifact revision")
-    _require(artifact["evidence_refs"], "Missing artifact evidence")
-    _require(set(artifact["requirement_xids"]) == inherited.keys(),
-             "Target artifact must cover all requirement XIDs")
-    return artifact["ref"], {f"requirement.{x}": "\n".join(v) for x, v in inherited.items()}
-
-
-def quality_plan(root, domain, revision, request, snapshot, materials):
-    """Resolve explicit Brownfield scope against published Knowledge without scheduling."""
-    from xrefkit_skills_brownfield.understanding import validate_understanding
-
-    try:
-        _require(isinstance(request, dict) and set(request) == {"project", "version", "text"},
-                 "Expected project, version and original request text")
-        request = deepcopy(request)
-        for value in request.values():
-            _text(value)
-        _text(materials)
-        snapshot = validate_understanding(snapshot)
-        _require(snapshot["project_id"] == request["project"], "Project mismatch")
-        _require(snapshot["reason"] == "background", "Expected background reason")
-        target, requirements = _inherit_requirements(snapshot, revision)
-        plan = outputs.plan(root, _text(domain), revision, dict(request, text=target), [])
-        _require(plan["target"] == target, "Artifact ref must be an output ID")
-        context = dict(request=request, snapshot=snapshot, domain=domain,
-                       revision=revision, target=target)
-        goals = _definition_goals(plan)
-        for checks in goals.values():
-            checks.update(
-                identity="The exact first-line header identifies domain, Knowledge revision, "
-                         "output ID, original request digest, requirement XIDs and target.",
-                dependency="Direct predecessor evidence must match accepted PM receipts.")
-            checks.update(requirements)
-        return _seal(plan=plan, context=context, materials=materials, goals=goals)
-    except ValueError as exc:
-        raise ValueError(f"Brownfield understanding or target mapping (owner=Brownfield): {exc}") from exc
-
-
 def bind(root, repo, plan, pin, materials):
     """Freeze the Knowledge plan pinned by pin, synthetic dossier and fixed checks."""
     canonical = outputs._rederive(root, plan, pin)
@@ -174,8 +85,9 @@ def select_methods(root, repo, quality, pin):
     _require(isinstance(quality, dict) and isinstance(quality.get("context"), dict),
              "Missing Quality context")
     ctx = quality["context"]
-    canonical = quality_plan(root, ctx.get("domain"), ctx.get("revision"), ctx.get("request"),
-                             ctx.get("snapshot"), quality.get("materials"))
+    planner = build_quality_plan if "stages" in quality else quality_plan
+    canonical = planner(root, ctx.get("domain"), ctx.get("revision"), ctx.get("request"),
+                        ctx.get("snapshot"), quality.get("materials"))
     _require(canonical["digest"] == pin and _json(canonical) == _json(quality), "Quality changed")
     plan = canonical["plan"]
     binding = bind(root, repo, plan, plan["digest"], canonical["materials"])
@@ -406,8 +318,11 @@ def _run(root, repo, folder, request, binding, node, invoke):
                   checks=route["checks"], task=request["work"])
     quality = binding.get("quality")
     if quality:
-        common.update(context=quality["context"], goals=quality["goals"][key],
-                      methods=binding["methods"][key])
+        common.update(goals=quality["goals"][key], methods=binding["methods"][key])
+        if "stages" in quality:
+            common["context"] = common["stage_context"] = quality["stages"][key]
+        else:
+            common["context"] = quality["context"]
 
     def start(stage, skill, capability, responsibility):
         digest = route["hashes"][skill]
