@@ -5,6 +5,7 @@ trusted inputs. Document checks never confer project or external authority.
 """
 
 import json
+import re
 from copy import deepcopy
 from datetime import datetime
 from hashlib import sha256
@@ -49,6 +50,31 @@ def _definition(repo, skill):
     return definition
 
 
+def _section_markdown(section):
+    return f"## {section['title']}\n{section['body']}"
+
+
+def _fixed_checks(sections):
+    _require(isinstance(sections, list) and sections, "Expected nonempty fixed_sections")
+    checks, titles = {}, set()
+    for section in sections:
+        _require(isinstance(section, dict) and set(section) == {"section_id", "title", "body"},
+                 "Invalid fixed section fields")
+        section_id = _text(section["section_id"])
+        title = _text(section["title"])
+        body = _text(section["body"])
+        _require(re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", section_id),
+                 "Invalid fixed section ID")
+        _require(title.splitlines() == [title] and "\x00" not in title,
+                 "Invalid fixed section title")
+        _require("\r" not in body and "\x00" not in body, "Invalid fixed section body")
+        key = f"fixed.{section_id}"
+        _require(key not in checks and title.strip() not in titles, "Duplicate fixed section")
+        titles.add(title.strip())
+        checks[key] = _section_markdown(section)
+    return checks
+
+
 def bind(root, repo, plan, pin, materials):
     """Freeze the Knowledge plan pinned by pin, synthetic dossier and fixed checks."""
     canonical = outputs._rederive(root, plan, pin)
@@ -62,6 +88,7 @@ def bind(root, repo, plan, pin, materials):
         hashes[skill] = definition["content_hash"]
         for item in definition["metadata"]["criteria"]:
             criteria[f"{skill}.{item['id']}"] = item["statement"] + "\n" + item["verification"]
+    fixed = any("fixed_sections" in node["extensions"] for node in canonical["outputs"])
     for node in canonical["outputs"]:
         key = node["id"]
         _require(capabilities.get(key) == node["capability"]
@@ -70,6 +97,8 @@ def bind(root, repo, plan, pin, materials):
         _require(node["action"] != "reuse", "Reuse requires verified approved bytes")
         checks = {f"contents.{i}": text for i, text in enumerate(node["contents"])}
         checks.update(criteria, completion=node["completion"])
+        if fixed:
+            checks.update(_fixed_checks(node["extensions"].get("fixed_sections")))
         routes[key] = dict(skill=creator, reviewer=_QA, runner="native",
                            hashes=hashes.copy(), checks=checks)
     return _seal(plan=canonical, materials=materials, routes=routes)
@@ -175,6 +204,9 @@ def _call(root, folder, stage, invoke, payload):
     instructions = (task_runner.INSTRUCTIONS + "No tools, Azure access or external operations. "
                     "Document review only. Stakeholder acceptance remains separate. "
                     "Follow the supplied Skill procedure within these limits. " + _FORMATS[stage] + "\n")
+    if stage == "create" and "fixed_sections" in payload["definition"]["extensions"]:
+        instructions += ("Omit the reserved headings and bodies listed in extensions.fixed_sections. "
+                         "The host will append them in order before review.\n")
     data = deepcopy(dict(payload, instructions=instructions))
     name = "execution" if stage == "create" else "quality"
     try:
@@ -209,6 +241,19 @@ def _review(reply, checks):
                  "Insufficient review evidence")
 
 
+def _render(content, sections):
+    if not sections:
+        return content
+    titles = {section["title"].strip() for section in sections}
+    for line in content.splitlines():
+        heading = re.fullmatch(r"\s*##\s+(.+)", line)
+        if heading:
+            title = heading.group(1).strip()
+            _require(title not in titles and re.sub(r"\s+#+$", "", title) not in titles,
+                     "Creator supplied a reserved heading")
+    return content + "".join("\n\n" + _section_markdown(section) for section in sections)
+
+
 def _run(root, repo, folder, request, binding, node, invoke):
     dispatch, key = request["dispatch_id"], node["id"]
     route = binding["routes"][key]
@@ -226,7 +271,8 @@ def _run(root, repo, folder, request, binding, node, invoke):
 
     author, assignment = start("create", route["skill"], node["capability"], "Draft document only")
     draft, create = _call(root, folder, "create", invoke, assignment)
-    product = task_runner._save(root, folder / "document.md", draft["content"])
+    content = _render(draft["content"], node["extensions"].get("fixed_sections"))
+    product = task_runner._save(root, folder / "document.md", content)
     reviewer, review_task = start("review", _QA, "quality_review", "Review fixed checks independently")
     review_task["content"] = _read(root, product)
     review_task["creator_procedure"] = assignment["procedure"]
