@@ -215,12 +215,18 @@ def test_eligibility_race(active, when, loss):
     if loss == "held":
         s.assert_held()
     elif loss in ("deadline", "authorization"):
+        assert outcome == "rejected"
+        reason = "revoked" if loss == "authorization" else "deadline"
+        evidence = pm.Attempts(s.store.root).evidence(s.aid)
+        assert (evidence["decision"], evidence["reason"]) == ("rejected", reason)
         state = s.store._lookup(s.aid)["state"]
         assert state == "held" or (state == "closed" and s.calls == [RM])
         s.change_at = None
         s.allowed = True
         assert s.runner.check(s.aid) != "accepted"
         assert s.store.receipt(s.aid) is None
+        persisted = pm.Attempts(s.store.root).evidence(s.aid)
+        assert (persisted["decision"], persisted["reason"]) == ("rejected", reason)
 
 
 def test_nonzero_exit_after_stopped(active):

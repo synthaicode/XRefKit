@@ -441,27 +441,48 @@ def test_p8_restart_after_deletion(decided_case, ambiguous):
 def test_p9_commit_acknowledgement(decided_case, monkeypatch, fault):
     t = decided_case
     transaction = pm.Attempts._transaction
-    connect = sqlite3.connect
     attempts = []
+    unreadable = fault == "unreadable"
+    reads = {}
+    removal_reads = []
+    observe = t.on_remove
 
-    def trace(sql):
-        if is_decision(sql):
-            attempts.append(sql)
-        if ("fault" in t.events and sql.lstrip().lower().startswith("select")
-                and "attempts" in sql.lower()):
-            t.events.append("reread")
+    def removing():
+        removal_reads.append(reads.copy())
+        reads.clear()
+        # The fixture's independent receipt and slot probes cannot count as runner reads.
+        with monkeypatch.context() as probe:
+            probe.setattr(pm.Attempts, "_transaction", transaction)
+            observe()
 
-    def traced(*args, **kwargs):
-        if fault == "unreadable" and "fault" in t.events:
-            raise sqlite3.OperationalError("unavailable")
-        db = connect(*args, **kwargs)
-        db.set_trace_callback(trace)
-        return db
+    t.on_remove = removing
 
     @contextmanager
     def inject(store):
         before = len(attempts)
         with transaction(store) as db:
+            factory = db.row_factory
+            selecting = False
+
+            def trace(sql):
+                nonlocal selecting
+                if is_decision(sql):
+                    attempts.append(sql)
+                selecting = sql.lstrip().lower().startswith("select") and "attempts" in sql.lower()
+
+            def fetched(cursor, row):
+                if selecting and "fault" in t.events:
+                    fields = {col[0].lower(): value for col, value in zip(cursor.description, row)}
+                    if unreadable and "decision" in fields:
+                        t.events.append("decision unavailable")
+                        raise sqlite3.OperationalError("decision unavailable")
+                    for key in ("decision", "cleanup"):
+                        if key in fields:
+                            reads[key] = fields[key]
+                return factory(cursor, row) if factory else row
+
+            db.set_trace_callback(trace)
+            db.row_factory = fetched
             yield db
             decision = len(attempts) > before and "fault" not in t.events
             if decision and fault == "rollback":
@@ -471,19 +492,21 @@ def test_p9_commit_acknowledgement(decided_case, monkeypatch, fault):
             t.events.append("fault")
             raise sqlite3.OperationalError("lost acknowledgement")
 
-    with monkeypatch.context() as patch:
-        patch.setattr(sqlite3, "connect", traced)
-        patch.setattr(pm.Attempts, "_transaction", inject)
-        try:
-            outcome = t.check()
-        except sqlite3.OperationalError:
-            outcome = None
-        assert "fault" in t.events and len(attempts) == 1
-        if fault != "lost":
-            assert "rm" not in t.events
-        elif "rm" in t.events:
-            assert t.events.index("fault") < t.events.index("reread") < t.events.index("rm")
-            assert outcome == t.decision
+    def run(operation):
+        reads.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(pm.Attempts, "_transaction", inject)
+            return operation()
+
+    try:
+        outcome = run(t.check)
+    except sqlite3.OperationalError:
+        outcome = MISSING
+    assert "fault" in t.events and len(attempts) == 1
+    if fault != "lost":
+        assert "rm" not in t.events
+    elif "rm" in t.events and outcome is not MISSING:
+        assert outcome == t.decision
 
     if fault == "rollback":
         assert outcome not in ("accepted", "rejected")
@@ -495,6 +518,21 @@ def test_p9_commit_acknowledgement(decided_case, monkeypatch, fault):
     durable = snapshot(t, cleanup)
     if cleanup == "removing":
         assert t.store.begin("next", "rev", True) is None
-        assert t.restart().recover() is None
+        if unreadable:
+            with inject(t.store) as db:
+                row = db.execute("SELECT cid FROM attempts WHERE aid=?", (t.aid,)).fetchone()
+                assert row[0] == CID
+            before = len(t.events)
+            try:
+                run(lambda: t.restart().recover())
+            except sqlite3.OperationalError:
+                pass
+            assert "decision unavailable" in t.events[before:]
+            assert "rm" not in t.events
+            assert snapshot(t, "removing") == durable
+            unreadable = False
+        assert run(lambda: t.restart().recover()) is None
+    assert removal_reads == [{"decision": t.decision, "cleanup": "removing"}]
+    assert len(attempts) == 1
     assert snapshot(t, "done") == dict(durable, cleanup="done")
     verify_done(t, 1)
