@@ -206,6 +206,10 @@ def _unique(pairs):
 
 
 def _call(params):
+    if type(params) is dict and "_meta" in params:
+        _require(type(params["_meta"]) is dict, "Invalid _meta")
+        params = params.copy()
+        del params["_meta"]
     _object(params, "name", "arguments")
     _require(params["name"] == "check", "Unknown tool")
     args = params["arguments"]
