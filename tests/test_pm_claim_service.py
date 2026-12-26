@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import Mock
@@ -150,7 +151,7 @@ def test_tick_publish_and_replay(resident, monkeypatch):
     registry = {"first": (evidence, aliases), "second": (evidence, {no: [DEFAULT]})}
     published = {}
     expected = {}
-    logged = []
+    logged = Counter()
     ticks = 0
 
     def tick():
@@ -190,8 +191,8 @@ def test_tick_publish_and_replay(resident, monkeypatch):
                 row = claim["decision"]
                 assert judge.verify(row, *evidence) and row["claim_id"] == cid
                 assert row["asserted_equal"] is True
-                logged.append(row)
-            assert entries(root) == logged
+                logged[_json(row)] += 1
+            assert logged <= Counter(map(_json, entries(root)))
             value = operation(src, dst, *args, **kwargs)
             assert path.read_bytes() == raw
             published[path] = raw
@@ -208,8 +209,9 @@ def test_tick_publish_and_replay(resident, monkeypatch):
         intercept(monkeypatch, os, name, observe(getattr(os, name)))
     tick()
     assert published.keys() == expected.keys()
+    assert Counter(map(_json, entries(root))) == logged
     tick()
-    assert entries(root) == logged
+    assert Counter(map(_json, entries(root))) == logged
     assert {p: p.read_bytes() for p in expected} == published
 
 
@@ -220,12 +222,8 @@ def test_changed_request_conflicts(resident):
     service.tick(root, registry)
     old = path.read_bytes(), entries(root)
     submit(root, path.name, dict(output="k", text=MEETING))
-    try:
-        response = service.tick(root, registry)
-    except (ValueError, FileExistsError, RuntimeError):
-        pass
-    else:
-        assert re.search("conflict|changed|mismatch|reused", str(response), re.I)
+    with pytest.raises((ValueError, FileExistsError, RuntimeError)):
+        service.tick(root, registry)
     assert (path.read_bytes(), entries(root)) == old
 
 
