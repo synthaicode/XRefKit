@@ -89,10 +89,16 @@ def tree(root):
     return {p: pin(p) if p.is_file() else None for p in root.rglob("*")}
 
 
+def test_quality_plan_preserves_project_background(inputs):
+    reason = "移行後の出力で一部の行が欠落したため、移行前後のデータを比較する。"
+    inputs.snapshot["reason"] = reason
+    assert quality(inputs)["context"]["snapshot"]["reason"] == reason
+
+
 @pytest.mark.parametrize("field,value,issue", [
     ("schema", "unknown", "schema|understanding"),
     ("recorded_at", "yesterday", "recorded|timestamp|understanding"),
-    ("project_id", "other", "project"), ("reason", "delivery", "reason|background"),
+    ("project_id", "other", "project"), ("reason", "  \n", "reason|background"),
     ("requirements", [], "requirement|orphan"), ("confirmations", [], "confirm"),
     ("approach", [], "approach"), ("materials", "  \n", "material|blank|text"),
     ("requirements.status", "candidate", "require|confirm"),
