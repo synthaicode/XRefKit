@@ -1,6 +1,6 @@
 """Offline contract for tools.pm_signal_review.
 
-review(sources, *, target_version, explore, supplement=None, knowledge=())
+review_selected(sources, sites, *, target_version, explore, supplement=None, knowledge=())
 returns dict(sites, original, additions, findings). Sources map filenames to
 Python text. Sites are (filename, one-based line, kind) tuples. Kinds are
 external, state, wait and irreversible. Inert batches return empty fields.
@@ -69,12 +69,16 @@ def review_rows(rows, *, version=VERSION, **kwargs):
     sources = {site[0]: SNIPPETS[site] for site in rows}
     snapshot = deepcopy(rows)
     explore = Mock(return_value=rows)
-    result = review_module.review(sources, target_version=version, explore=explore, **kwargs)
+    sites = tuple(sorted(rows))
+    result = review_module.review_selected(
+        sources, sites, target_version=version, explore=explore, **kwargs
+    )
+    assert set(result) == {"sites", "original", "additions", "findings"}
+    assert result["sites"] == sites
+    assert set(result["findings"]) == set(sites)
     explore.assert_called_once_with(sources, result["sites"], version)
     assert result["original"] == snapshot
     assert rows == snapshot
-    for site in rows:
-        assert site in result["findings"]
     return result
 
 
@@ -82,29 +86,23 @@ def assess(row, **kwargs):
     return review_rows({FINAL: row}, **kwargs)["findings"][FINAL]
 
 
+def test_explicit_selection_does_not_expand_to_other_sites():
+    sources = {"decision.py": SNIPPETS[FINAL], "cleanup.py": SNIPPETS[DELETE]}
+    explore = Mock(return_value={FINAL: report_row()})
+    result = review_module.review_selected(sources, (FINAL,), target_version=VERSION,
+                                           explore=explore)
+    explore.assert_called_once_with(sources, (FINAL,), VERSION)
+    assert result["sites"] == (FINAL,)
+    assert set(result["findings"]) == {FINAL}
+
+
 @pytest.mark.parametrize("batch", [(site,) for site in SNIPPETS] + [tuple(SNIPPETS)])
-def test_automatic_static_discovery_and_single_independent_prompt(batch):
+def test_isolated_sites_are_inventory_only(batch):
     sources = {site[0]: SNIPPETS[site] for site in batch}
     sources["inert.py"] = "raise AssertionError\n# time.sleep(1)\ns = 'store.finish()'"
-    expected = sources.copy()
-
-    def inspect_prompt(texts, sites, version):
-        assert texts == expected
-        assert version == VERSION
-        assert set(batch) <= set(sites)
-        assert all(site[0] != "inert.py" for site in sites)
-        return {site: report_row() for site in sites}
-
-    explore = Mock(side_effect=inspect_prompt)
-    supplement = Mock(side_effect=AssertionError)
-    out = review_module.review(sources, target_version=VERSION, explore=explore,
-                               supplement=supplement)
-    explore.assert_called_once_with(expected, out["sites"], VERSION)
-    supplement.assert_not_called()
-    assert len(out["sites"]) == len(set(out["sites"]))
-    assert set(out["findings"]) == set(out["sites"])
-    for site in batch:
-        assert out["findings"][site]["grade"] == "pass"
+    inventory, selected = review_module.classify(sources)
+    assert inventory == tuple(sorted(batch))
+    assert selected == ()
 
 
 def test_collect_all_sites_in_one_file_without_executing(monkeypatch):
@@ -118,14 +116,33 @@ def test_collect_all_sites_in_one_file_without_executing(monkeypatch):
         "    store.finish(aid, True, code, allowed)\n"
         "    _podman('rm', cid)\n"
     )
-    explore = Mock(side_effect=lambda sources, sites, version: {s: report_row() for s in sites})
-    out = review_module.review({"worker.py": source}, target_version=VERSION, explore=explore)
+    inventory, selected = review_module.classify({"worker.py": source})
     probe.assert_not_called()
-    explore.assert_called_once()
+    assert selected == ()
     assert {
         ("worker.py", 2, "state"), ("worker.py", 3, "wait"),
         ("worker.py", 5, "irreversible"), ("worker.py", 6, "irreversible"),
-    } <= set(out["sites"])
+    } <= set(inventory)
+
+
+def test_one_structured_review_for_all_selected_sites():
+    sources = {
+        "worker.py": "if _podman('inspect', cid):\n    store.finish(aid)\n    path.unlink()",
+        "poll.py": "time.sleep(1)",
+    }
+    sites = (("worker.py", 2, "irreversible"), ("worker.py", 3, "irreversible"))
+    rows = {site: report_row() for site in sites}
+    explore, supplement = Mock(return_value=rows), Mock(side_effect=AssertionError)
+    out = review_module.review(sources, target_version=VERSION, explore=explore,
+                               supplement=supplement)
+    explore.assert_called_once_with(sources, sites, VERSION)
+    supplement.assert_not_called()
+    assert out["sites"] == sites
+    assert out["original"] == rows and out["additions"] == {}
+    assert out["findings"] == {
+        site: dict(row, missing=set(), grade="pass", route=None, resolution=None)
+        for site, row in rows.items()
+    }
 
 
 def test_inert_text_does_not_trigger_review():
