@@ -266,7 +266,7 @@ class BoundedReviewTests(unittest.TestCase):
         for view in VIEWS:
             with self.subTest(view=view):
                 self.review(view, ["{", SEARCH, READ, '{"op":"finish"}', SEARCH, READ, finish(view)],
-                            "malformed completed completed malformed completed completed", "pass")
+                            "malformed completed completed malformed completed completed completed", "pass")
 
     def test_strict_json_and_field_types(self):
         duplicate = '{"op":"search","op":"search","query":"flag"}'
