@@ -19,18 +19,26 @@ OTHER = "cloud weaving"
 SOURCE = "notes/工房.md"
 QUOTE = "Record clay\nCheck glaze"
 FILES = {SOURCE: f"# 工房\nBatch\n{QUOTE}\nBatch\n", "空.md": "# 空\nCount threads\n"}
-REQUEST = dict(project="studio", version="v3", text="join")
-GRAPH = {"kiln": [], "clay": [], "join": ["kiln", "clay"]}
+REQUEST = dict(project="studio", version="v3", text="release")
+GRAPH = {"kiln": [], "clay": [], "join": ["kiln", "clay"], "release": ["join"]}
+NAMES = {"kiln": "Firing log", "clay": "Material sheet", "join": "Batch summary",
+         "release": "Dispatch certificate", "spare": "Inventory list"}
+SOURCES = {"kiln": SOURCE, "clay": "notes/material.md", "join": "notes/batch.md",
+           "release": "notes/dispatch.md", "spare": "notes/inventory.md"}
+QUOTES = {key: f"Record {name}\nCheck details" for key, name in NAMES.items()}
+QUOTES["kiln"] = QUOTE
+FILES.update({path: f"# Workshop\nBatch\n{QUOTES[key]}\n"
+              for key, path in SOURCES.items() if path != SOURCE})
 
 
 def definitions():
     return [
-        dict(id=key, name=f"{key.title()} sheet", purpose=f"Document {key}",
+        dict(id=key, name=NAMES[key], purpose=f"Document {key}",
              consumer="maker", granularity="one batch", method="inspect samples",
              completion=f"{key} checked", review_ref=f"reviews/{key}",
              capability=f"inspect_{key}", approval_policy="human" if key == "kiln" else "automatic",
              contents=[f"{key} measurements"], depends=deps.copy(),
-             evidence=[dict(source=SOURCE, quote=QUOTE)], extensions={"phase": "trial"})
+             evidence=[dict(source=SOURCES[key], quote=QUOTES[key])], extensions={"phase": "trial"})
         for key, deps in (GRAPH | {"spare": []}).items()
     ]
 
@@ -178,37 +186,43 @@ def receipts(rev):
                  approval=f"decisions/{k}", evidence=f"checks/{k}") for k in GRAPH]
 
 
-def test_target_and_reuse(active):
+def test_target_and_dependencies(active):
     root, rev, _ = active
     learned = indexed(adapter.load(root, DOMAIN, rev)["definitions"])
-    for text in ("join", "Please deliver the Join sheet today"):
+    for text, target in (("join", "join"), ("Please deliver the Batch summary today", "join"),
+                         ("release", "release"), ("Please send the Dispatch certificate", "release")):
         req = dict(REQUEST, text=text)
         plan = adapter.plan(root, DOMAIN, rev, req, [])
         assert plan["request"] == req and plan["receipts"] == []
         assert plan["domain"] == DOMAIN and plan["revision"] == rev
         assert plan["digest"] == digest(plan) and plan["start"] == ["clay", "kiln"]
         nodes = indexed(plan["outputs"])
-        assert nodes.keys() == GRAPH.keys()
+        assert nodes.keys() == (GRAPH.keys() if target == "release" else {"kiln", "clay", "join"})
         for key, node in nodes.items():
             assert node["action"] == "create" and node["reason"]
             assert sorted(node["depends"]) == sorted(GRAPH[key])
-            assert node["name"] == f"{key.title()} sheet"
+            assert node["name"] == NAMES[key]
             definition = node.get("definition", node)
             for field in ("purpose", "contents", "review_ref", "extensions"):
                 assert definition[field] == learned[key][field]
+
+
+def test_transitive_reuse(active):
+    root, rev, _ = active
     for change in (dict(version="v2"), dict(revision="old"), dict(approval=None), dict(evidence=None)):
         prior = receipts(rev)
-        prior[0].update(change)
+        indexed(prior)["kiln"].update(change)
         plan = adapter.plan(root, DOMAIN, rev, REQUEST, prior)
         assert indexed(plan["receipts"]) == indexed(prior)
         assert plan["start"] == ["kiln"]
         assert {n["id"]: n["action"] for n in plan["outputs"]} == {
-            "kiln": "revise", "clay": "reuse", "join": "revise"}
+            "kiln": "revise", "clay": "reuse", "join": "revise", "release": "revise"}
 
 
 def test_invalid_plan_inputs(active):
     root, rev, _ = active
-    for change in (dict(text="lost"), dict(text="Clay sheet and Join sheet"),
+    for change in (dict(text="lost"), dict(text="Material sheet and Batch summary"),
+                   dict(text="Please deliver join today"), dict(text="Please send release today"),
                    dict(project=" "), dict(version=""), dict(extra=True)):
         with pytest.raises(ValueError):
             adapter.plan(root, DOMAIN, rev, REQUEST | change, [])
@@ -269,9 +283,11 @@ def test_native_proposal_and_human_hold(active, metadata):
         assert {edge["task"] for edge in slot["depends_on"]} == set(deps)
         assert f"{key} checked" in task["completion"]
         assert slot["evidence_refs"] and task["verification"]
-        trace = json.dumps([slot, task], ensure_ascii=False)
-        for ref in (SOURCE, xid, rev, f"reviews/{key}"):
-            assert ref in trace
+        refs = slot["evidence_refs"]
+        for ref in (SOURCES[key], xid, rev, f"reviews/{key}"):
+            assert any(ref in entry for entry in refs), (key, ref, refs)
+        for other in GRAPH.keys() - {key}:
+            assert not any(SOURCES[other] in entry or f"reviews/{other}" in entry for entry in refs)
     assert scheduled["kiln"]["hold_refs"] and not scheduled["clay"]["hold_refs"]
     calls = []
 
