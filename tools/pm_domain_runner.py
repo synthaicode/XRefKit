@@ -229,6 +229,7 @@ def _run(root, repo, folder, request, binding, node, invoke):
     product = task_runner._save(root, folder / "document.md", draft["content"])
     reviewer, review_task = start("review", _QA, "quality_review", "Review fixed checks independently")
     review_task["content"] = _read(root, product)
+    review_task["creator_procedure"] = assignment["procedure"]
     _, review = _call(root, folder, "review", invoke, review_task)
     for ref in (product, create, review):
         _read(root, ref)
