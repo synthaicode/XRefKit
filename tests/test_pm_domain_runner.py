@@ -313,6 +313,7 @@ def test_native_receipts_and_direct_inputs(approved, gates):
             method = load_skill_definition(source(b.repo, skill))["method"]
             assert any(method.strip() in text for text in strings(payload))
             if stage == "review":
+                assert payload["creator_procedure"] == load_skill_definition(source(b.repo, b.skill))["method"]
                 assert payload["content"] == product(key)
             raw.append(archived(b.root, reply(stage, payload)))
         assert raw[0].parent == raw[1].parent
