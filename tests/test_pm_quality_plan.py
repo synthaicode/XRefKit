@@ -168,6 +168,16 @@ def test_mapping_goals_and_method_selection(bound):
         assert all(isinstance(v, str) and v.strip() for v in goals.values())
         required = {"requirement." + xid for xid in XIDS}
         assert set(goals) == (checks.keys() - skills) | {"identity", "dependency"} | required
+        identity = goals["identity"].casefold()
+        dependency = goals["dependency"].casefold()
+        for goal in (identity, dependency):
+            assert "exact_header" not in goal and "pm_receipts" not in goal
+        for field in ("header", "domain", "revision", "output|key", "request",
+                      "digest|hash|sha-?256", "xid", "target"):
+            assert re.search(field, identity), field
+        for concept in (r"\b(direct|immediate)", "predecessor|upstream", r"\bpm\b|project management",
+                        "evidence|receipt", r"\b(match|agree|correspond|consistent)"):
+            assert re.search(concept, dependency), concept
         for name in checks.keys() - skills:
             assert goals[name] == checks[name]
         for row in b.snapshot["requirements"]:
@@ -365,7 +375,7 @@ def test_dispatch_and_measured_receipts(approved, gates):
 
 @pytest.mark.parametrize("failure", [
     "method", "goal", "source", "header", "section", "unknown", "fail",
-    "missing", "blank", "override", "blocked",
+    "missing", "blank", "weak", "override", "blocked",
 ])
 def test_no_review_can_bypass_gates(approved, monkeypatch, failure):
     b = approved
@@ -402,6 +412,8 @@ def test_no_review_can_bypass_gates(approved, monkeypatch, failure):
                 del row["evidence"]
             elif failure == "blank":
                 row["evidence"] = "  "
+            elif failure == "weak":
+                row["evidence"] = "ok"
             elif failure == "override":
                 checks["identity"] = row.copy()
             elif failure == "blocked":
