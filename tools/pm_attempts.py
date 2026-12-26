@@ -52,6 +52,17 @@ def _result(folder, aid):
     return None
 
 
+def _exit_code(value):
+    # SQLite binds bool as an integer and cannot bind oversized integers.
+    return value if type(value) is int and -(1 << 63) <= value < (1 << 63) else None
+
+
+def _execution(status, code):
+    if status != "exited" or code is None:
+        return "unknown"
+    return "succeeded" if code == 0 else "failed"
+
+
 class Attempts:
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -62,6 +73,16 @@ class Attempts:
                 receipt BLOB, digest TEXT, cid TEXT, terminal INTEGER DEFAULT 0)""")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS slot ON attempts ((1))
                           WHERE state IN ('active','held')""")
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(attempts)")}
+            if "decision" not in columns:
+                for field in ("status TEXT", "exit_code INTEGER",
+                              "execution TEXT DEFAULT 'unknown'", "decision TEXT DEFAULT 'open'",
+                              "reason TEXT", "cleanup TEXT DEFAULT 'pending'"):
+                    db.execute(f"ALTER TABLE attempts ADD COLUMN {field}")
+                # Legacy rows have no inspect evidence. Preserve all receipt bytes.
+                db.execute("""UPDATE attempts SET cleanup='done', reason='legacy',
+                              decision=CASE WHEN receipt IS NULL THEN 'rejected' ELSE 'accepted' END
+                              WHERE state='closed'""")
 
     @contextmanager
     def _transaction(self):
@@ -97,7 +118,9 @@ class Attempts:
     def confirm(self, id, ended):
         with self._transaction() as db:
             return ended is True and db.execute(
-                "UPDATE attempts SET state='closed' WHERE aid=? AND state='held'",
+                """UPDATE attempts SET state='closed', cleanup='done',
+                   decision='rejected', reason='stopped'
+                   WHERE aid=? AND state='held' AND cleanup='pending'""",
                 (_key(id),)).rowcount == 1
 
     def recover(self):
@@ -111,17 +134,32 @@ class Attempts:
             self.stop(id)
             return False
         with self._transaction() as db:
-            if not db.execute("UPDATE attempts SET state='closed' WHERE aid=? AND state='active'",
-                              (_key(id),)).rowcount:
+            if not db.execute("SELECT 1 FROM attempts WHERE aid=? AND state='active'",
+                              (_key(id),)).fetchone():
                 return False
-            if authorized is not True or type(exit_code) is not int or exit_code != 0:
-                return False
-            raw = _result(self.root / id / "output", id)
-            if raw is None:
-                return False
-            db.execute("UPDATE attempts SET receipt=?, digest=? WHERE aid=?",
-                       (raw, hashlib.sha256(raw).hexdigest(), id))
-            return True
+            exit_code = _exit_code(exit_code)
+            execution = _execution("exited", exit_code)
+            raw = None
+            if authorized is not True:
+                reason = "unauthorized"
+            elif execution != "succeeded":
+                reason = "nonzero" if execution == "failed" else "invalid_exit"
+            else:
+                raw = _result(self.root / id / "output", id)
+                reason = None if raw else "invalid_output"
+            db.execute("""UPDATE attempts SET state='closed', cleanup='done', status='exited',
+                          exit_code=?, execution=?, decision=?, reason=?, receipt=?, digest=? WHERE aid=?""",
+                       (exit_code, execution,
+                        "accepted" if raw else "rejected", reason, raw,
+                        hashlib.sha256(raw).hexdigest() if raw else None, id))
+            return raw is not None
+
+    def evidence(self, aid):
+        row = self._lookup(aid)
+        if row is None:
+            return None
+        return {key: row[key] for key in ("status", "exit_code", "execution", "decision",
+                                          "reason", "cleanup", "cid", "digest")}
 
     def _lookup(self, aid):
         with self._transaction() as db:
@@ -218,9 +256,10 @@ class PodmanRunner:
 
     def _allowed(self, case, revision):
         try:
-            return self.authorize(case, revision) is True
+            value = self.authorize(case, revision)
+            return value if type(value) is bool else None
         except Exception:
-            return False
+            return None
 
     def begin(self, case, revision, mode, seconds):
         if (not _valid(case, revision) or type(mode) is not str or mode not in _SCRIPTS
@@ -253,27 +292,53 @@ class PodmanRunner:
         self.stop(aid)
         return None
 
-    def _remove(self, aid, cid):
-        # Preserve proof across a crash between removal and slot release.
-        with self.store._transaction() as db:
-            db.execute("UPDATE attempts SET terminal=1,cid=? WHERE aid=?", (cid, aid))
-        return _podman("rm", cid) is not None
-
-    def _clean(self, aid):
+    def _clean(self, aid, info=None):
+        # A fresh transaction is mandatory even when check just committed.
         row = self.store._lookup(aid)
+        if not row or row["state"] != "held":
+            return False
         cid = row["cid"]
-        info = _inspect(aid, cid)
+        if info is None:
+            info = _inspect(aid, cid)
+        if info and cid and info[0] != cid:
+            return False
         if info and info[1] == "running":
             cid = info[0]
             if _podman("kill", "--signal", "KILL", cid) is not None:
                 _podman("wait", cid)
             info = _inspect(aid, cid)
-        if info:
-            if info[1] == "running" or not self._remove(aid, info[0]):
+
+        if not info:
+            # Only a previously recorded termination permits absence as proof.
+            if (not row["terminal"] or not cid
+                    or _podman("ps", "-aq", "--no-trunc", "--filter", "id=" + cid) != ""):
                 return False
-        elif not row["terminal"] or _podman("ps", "-aq", "--no-trunc", "--filter", "id=" + cid) != "":
+        elif info[1] == "running" or (cid and info[0] != cid):
             return False
-        return self.store.confirm(aid, True)
+        else:
+            cid = info[0]
+
+        # Stops, interrupted starts and running timeouts may still need proof.
+        if row["cleanup"] == "pending" or not row["terminal"]:
+            with self.store._transaction() as db:
+                if row["cleanup"] == "pending":
+                    db.execute("""UPDATE attempts SET decision='rejected', reason='stopped',
+                                  cleanup='removing', terminal=1, cid=?
+                                  WHERE aid=? AND state='held' AND cleanup='pending'""", (cid, aid))
+                else:
+                    db.execute("""UPDATE attempts SET terminal=1 WHERE aid=? AND cid=?
+                                  AND state='held' AND cleanup='removing'""", (aid, cid))
+            row = self.store._lookup(aid)
+
+        if (row["decision"] not in ("accepted", "rejected") or row["cleanup"] != "removing"
+                or not row["terminal"] or row["cid"] != cid):
+            return False
+        if info and _podman("rm", cid) is None:
+            return False
+        with self.store._transaction() as db:
+            return db.execute("""UPDATE attempts SET state='closed', cleanup='done'
+                                 WHERE aid=? AND state='held' AND cleanup='removing' AND cid=?""",
+                              (aid, cid)).rowcount == 1
 
     def stop(self, id):
         return self.store.stop(id) and self._clean(id)
@@ -283,57 +348,84 @@ class PodmanRunner:
         self.current = None
         return aid if aid and not self._clean(aid) else None
 
+    def _record(self, aid, info, revoked=False):
+        """Record an observation or a poll-time denial under the writer lock."""
+        raw = None
+        if info:
+            _, status, code = info
+            code = _exit_code(code)
+            execution = _execution(status, code)
+            if execution == "succeeded":
+                raw = _result(self.store.root / aid / "output", aid)
+        digest = hashlib.sha256(raw).hexdigest() if raw else None
+
+        with self.store._transaction() as db:
+            row = db.execute("SELECT * FROM attempts WHERE aid=?", (aid,)).fetchone()
+            if row["state"] != "active":
+                return "held" if row["state"] == "held" else "inactive"
+            if info is None:
+                status, code, execution = row["status"], row["exit_code"], row["execution"]
+            elif info[0] != row["cid"]:
+                db.execute("UPDATE attempts SET state='held' WHERE aid=?", (aid,))
+                return "held"
+
+            terminal = bool(info and status != "running")
+            allowed = False if revoked else self._allowed(row["subject"], row["revision"])
+            if self.current != aid:
+                return "inactive"
+            if time.monotonic() >= self.deadline:
+                reason = "deadline"
+            elif allowed is False:
+                reason = "revoked"
+            elif allowed is None or execution == "unknown" or info is None:
+                db.execute("""UPDATE attempts SET status=?, exit_code=?, execution=?
+                              WHERE aid=?""", (status, code, execution, aid))
+                return "poll" if allowed and status == "stopped" else "running"
+            elif execution == "failed":
+                reason = "nonzero"
+            else:
+                reason = None if raw else "invalid_output"
+
+            decision = "rejected" if reason else "accepted"
+            db.execute("""UPDATE attempts SET state='held', status=?, exit_code=?, execution=?,
+                          decision=?, reason=?, receipt=?, digest=?, cleanup='removing', terminal=?
+                          WHERE aid=?""",
+                       (status, code, execution, decision, reason, None if reason else raw,
+                        None if reason else digest, terminal, aid))
+
+        self._clean(aid, info)
+        return decision
+
     def check(self, id):
-        row = self.store._lookup(id)
-        if not row or row["state"] == "closed":
-            return "inactive"
-        if row["state"] == "held":
-            return "held"
-        if id != self.current:
-            return "inactive"
-
-        def permitted():
-            return (self._allowed(row["subject"], row["revision"])
-                    and id == self.current and time.monotonic() < self.deadline)
-
-        if not permitted():
-            return "rejected" if self.stop(id) else "held"
-
-        # Podman can report stopped before cleanup publishes the final exit.
         until = time.monotonic() + 3
-
-        def remaining():
-            if not permitted() or self.store._lookup(id)["state"] != "active":
-                return 0
-            return min(until, self.deadline) - time.monotonic()
-
-        def hold():
-            self.store.stop(id)
-            return "held"
-
         for observation in range(31):
+            row = self.store._lookup(id)
+            if not row or row["state"] == "closed":
+                return "inactive"
+            if row["state"] == "held":
+                return "held"
+            if id != self.current:
+                return "inactive"
+            allowed = self._allowed(row["subject"], row["revision"])
+            now = time.monotonic()
+            if allowed is False or now >= self.deadline:
+                return self._record(id, None, revoked=allowed is False)
+            if allowed is None or now >= until:
+                return "running"
+
             info = _inspect(id, row["cid"])
             if not info or info[0] != row["cid"]:
-                return hold()
-            cid, status, code = info
-            if status != "stopped" or type(code) is not int or code != 0:
-                if observation and remaining() <= 0:
-                    return hold()
-                break
-            delay = min(0.1, remaining())
-            if delay <= 0 or observation == 30:
-                _LOG.warning("podman inspect still stopped at end of wait")
-                return hold()
-            time.sleep(delay)
-            if remaining() <= 0:
-                _LOG.warning("podman inspect wait ended without confirmation")
-                return hold()
+                self.store.stop(id)
+                return "held"
+            outcome = self._record(id, info)
+            if outcome != "poll":
+                return outcome
 
-        if status == "running":
-            if permitted():
+            # Stopped can precede publication of the final exit. Exhausting
+            # this short window leaves the same attempt active for check().
+            now = time.monotonic()
+            if now >= self.deadline:
+                return self._record(id, info)
+            if observation == 30 or now >= until:
                 return "running"
-            return "rejected" if self.stop(id) else "held"
-        if not self._remove(id, cid):
-            return hold()
-        accepted = self.store.finish(id, True, code, status == "exited" and permitted())
-        return "accepted" if accepted else "rejected"
+            time.sleep(min(0.1, min(until, self.deadline) - now))
