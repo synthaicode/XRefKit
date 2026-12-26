@@ -1,6 +1,7 @@
 """Opt-in Linux review adapter. Host mappings do not enforce egress filtering."""
 
 import argparse
+import ast
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import hashlib
@@ -111,10 +112,11 @@ class _StartFailed(ValueError):
 
 
 def _podman(*args):
-    attached = args[:2] == ("start", "-a") and _deadline.get() is not None
+    deadline = _deadline.get()
+    attached = args[:2] == ("start", "-a") and deadline is not None
     timeout = 300
-    if attached:
-        timeout = _deadline.get() - time.monotonic()
+    if attached or (deadline is not None and args[:2] == ("container", "inspect")):
+        timeout = deadline - time.monotonic()
         if timeout <= 0:
             raise subprocess.TimeoutExpired(["podman", *args], 0)
     result = subprocess.run(
@@ -183,24 +185,43 @@ def _events(output):
     return reconnects
 
 
-def _inspect_exit(cid, record):
+def _remaining(deadline, cid):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(["podman", "container", "inspect", cid], 0)
+    return remaining
+
+
+def _inspect_exit(cid, record, *, poll=False):
     record["stage"] = "inspect"
-    inspected, = json.loads(_podman("container", "inspect", cid),
-                            object_pairs_hook=_unique, parse_constant=_invalid)
-    controlled = _deadline.get() is not None
-    if controlled and inspected.get("Id") != cid:
-        raise ValueError("container identity mismatch")
-    state = inspected["State"]
-    code = state["ExitCode"]
-    if type(code) is not int:
-        raise ValueError("invalid exit code")
-    record["exit_code"] = code
-    if controlled and state.get("Error"):
-        raise ValueError("container runtime error")
-    if controlled and state["Status"] == "exited":
-        record["exit_status"] = "exited"
-    if state["Status"] != "exited" or code != 0:
-        raise ValueError("container failed")
+    deadline = _deadline.get()
+    while True:
+        if deadline is not None:
+            _remaining(deadline, cid)
+        inspected, = json.loads(_podman("container", "inspect", cid),
+                                object_pairs_hook=_unique, parse_constant=_invalid)
+        if deadline is not None and inspected.get("Id") != cid:
+            raise ValueError("container identity mismatch")
+        state = inspected["State"]
+        status = state.get("Status")
+        code = state.get("ExitCode")
+        record["inspection_count"] = record.get("inspection_count", 0) + 1
+        if not isinstance(status, str) or status not in ("created", "running", "stopped", "exited"):
+            raise ValueError("unexpected container status")
+        if "ExitCode" in state and type(code) is not int:
+            raise ValueError("invalid exit code")
+        if deadline is not None and state.get("Error"):
+            raise ValueError("container runtime error")
+        record.update(exit_status=status, exit_code=code)
+        if poll and deadline is not None:
+            _remaining(deadline, cid)
+        if status == "exited" and code is not None:
+            if code != 0:
+                raise ValueError("container failed")
+            return
+        if deadline is None or not poll:
+            raise ValueError("container exit unconfirmed")
+        time.sleep(min(1.0, _remaining(deadline, cid)))
 
 
 def _step(args, sources, prompt, record, hashes):
@@ -284,7 +305,7 @@ def _step(args, sources, prompt, record, hashes):
                     pass
                 record["stage"] = "start"
                 raise
-            _inspect_exit(cid, record)
+            _inspect_exit(cid, record, poll=controlled)
             reply = ""
             if not args.probe:
                 record["stage"] = "events"
@@ -377,7 +398,7 @@ def _well_formed(raw, conditions):
     return {check["id"] for check in request["checks"]} == set(conditions)
 
 
-def _attempt(args, sources, prompt, record, manifest):
+def _attempt(args, sources, prompt, record, manifest, validate):
     """Return None only for retryable outcomes. Cleanup is gated by the caller."""
     started = time.monotonic()
     deadline = started + HARD_SECONDS
@@ -389,7 +410,7 @@ def _attempt(args, sources, prompt, record, manifest):
     try:
         response = _step(args, sources, prompt, record, manifest["files"])
     except subprocess.TimeoutExpired:
-        if record.get("stage") != "start":
+        if record.get("stage") not in ("start", "inspect"):
             raise
         record["status"] = "timeout"
         return None
@@ -411,7 +432,7 @@ def _attempt(args, sources, prompt, record, manifest):
     if ended >= deadline:
         record["status"] = "timeout"
         return None
-    if not _well_formed(response, manifest.get("conditions")):
+    if not validate(response):
         record["status"] = "malformed"
         return None
     return response
@@ -449,6 +470,89 @@ def write_manifest(args, files, view_id=None):
     return manifest
 
 
+def review_invoker(args, sources, manifest, *, validate=None):
+    """Share two extra attempts across all prompts in one review."""
+    if validate is None:
+        def validate(raw):
+            return _well_formed(raw, manifest.get("conditions"))
+
+    step = 0
+    retries = 2
+
+    def invoke(prompt):
+        nonlocal step, retries
+        while True:
+            step += 1
+            record = dict(started=_utc(), model=args.model, prompt_sha256=_digest(prompt.encode()),
+                          status="failed")
+            notify = None
+            try:
+                if args.probe:
+                    response = _step(args, sources, prompt, record, manifest["files"])
+                else:
+                    record.update(attempt_id=uuid4().hex, soft_wait=False, cleanup_confirmed=False)
+                    response = _attempt(args, sources, prompt, record, manifest, validate)
+                    if record["cleanup_confirmed"] is not True or record.get("cleanup_failed"):
+                        raise ValueError("review cleanup unconfirmed")
+                    if response is None:
+                        if not retries:
+                            notify = "retries_exhausted"
+                            raise ValueError("review retries exhausted")
+                        retries -= 1
+                        continue
+                record.update(response_sha256=_digest(response.encode()), status="completed")
+                return response
+            finally:
+                if (not args.probe and record.get("stage") != "setup"
+                        and (record.get("cleanup_failed") or record.get("cleanup_confirmed") is not True)):
+                    notify = "cleanup_unconfirmed"
+                    record["status"] = "failed"
+                record["ended"] = _utc()
+                _save(args.output / f"step-{step}.json", record)
+                if notify:
+                    _save(args.output / "notification.json",
+                          dict(reason=notify, attempt_id=record["attempt_id"], step=step))
+
+    return invoke
+
+
+def _mechanism_format(raw):
+    """Check only the response envelope and Python syntax."""
+    if not isinstance(raw, str):
+        return False
+    text = raw.strip()
+    if text.startswith("```"):
+        fence = re.fullmatch(r"```(?:json)?(.*)```", text, re.I | re.S)
+        if not fence:
+            return False
+        text = fence.group(1).strip()
+    try:
+        data = json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)
+        if not isinstance(data, dict):
+            return False
+        for key in ("inputs", "invariants", "hypothesis"):
+            value = data.get(key)
+            if isinstance(value, str):
+                value = value.strip()
+            if not isinstance(value, (str, list, dict)) or not value:
+                return False
+        script = data.get("script")
+        if not isinstance(script, str) or not script.strip():
+            return False
+        ast.parse(script)
+    except (ValueError, SyntaxError, RecursionError, OverflowError):
+        return False
+    return True
+
+
+def run_mechanism(args, sources, manifest, prompt):
+    """Return the original MR02 reply without running or grading its script."""
+    if getattr(args, "mr02", False) is not True:
+        raise ValueError("MR02 mode required")
+    invoke = review_invoker(args, sources, manifest, validate=_mechanism_format)
+    return invoke(prompt)
+
+
 def run_selected(args, files, view_id=None):
     """Run a single isolated review using only the caller's selected blobs."""
     if args.probe == (args.auth is not None) or not files:
@@ -479,43 +583,7 @@ def run_selected(args, files, view_id=None):
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as stream:
                 stream.write(data)
-        step = 0
-        retries = 2
-
-        def invoke(prompt):
-            nonlocal step, retries
-            while True:
-                step += 1
-                record = dict(started=_utc(), model=args.model, prompt_sha256=_digest(prompt.encode()),
-                              status="failed")
-                notify = None
-                try:
-                    if args.probe:
-                        response = _step(args, sources, prompt, record, manifest["files"])
-                    else:
-                        record.update(attempt_id=uuid4().hex, soft_wait=False, cleanup_confirmed=False)
-                        response = _attempt(args, sources, prompt, record, manifest)
-                        if record["cleanup_confirmed"] is not True or record.get("cleanup_failed"):
-                            raise ValueError("review cleanup unconfirmed")
-                        if response is None:
-                            if not retries:
-                                notify = "retries_exhausted"
-                                raise ValueError("review retries exhausted")
-                            retries -= 1
-                            continue
-                    record.update(response_sha256=_digest(response.encode()), status="completed")
-                    return response
-                finally:
-                    if (not args.probe and record.get("stage") != "setup"
-                            and (record.get("cleanup_failed") or record.get("cleanup_confirmed") is not True)):
-                        notify = "cleanup_unconfirmed"
-                        record["status"] = "failed"
-                    record["ended"] = _utc()
-                    _save(args.output / f"step-{step}.json", record)
-                    if notify:
-                        _save(args.output / "notification.json",
-                              dict(reason=notify, attempt_id=record["attempt_id"], step=step))
-
+        invoke = review_invoker(args, sources, manifest)
         if args.probe:
             invoke("offline probe")
         else:
