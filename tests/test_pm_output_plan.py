@@ -162,6 +162,25 @@ def test_import_rejects_before_writing(tmp_path, metadata, fault):
     assert not list(tmp_path.iterdir())
 
 
+def test_observed_dependency_in_ready_and_import(tmp_path, metadata):
+    plan = build_plan(REQUEST, [doc("current"), doc("design"),
+                                doc("fixtures", depends=["test_design"], approval=None)])
+    assert plan["start"] == ready(plan, []) == ["test_design"]
+    assert ready(plan, iter(["test_design"])) == ["fixtures"]
+    with pytest.raises(ValueError):
+        ready(plan, iter(["fixtures"]))
+
+    import_plan(tmp_path, plan, plan["digest"], metadata)
+    event, = process._events(tmp_path)
+    master = event["value"]
+    detail, = master["detail_plans"]
+    saved = process._read(tmp_path / detail["source"])
+    fixtures = indexed(saved["plan"]["tasks"])["fixtures"]
+    assert fixtures["depends_on"] == [dict(task="test_design", type="FS", lag=0)]
+    order = [step["task"] for step in master["execution_order"]]
+    assert order.index("test_design") < order.index("fixtures")
+
+
 def propose(root, metadata, project="migration", **design):
     plan = build_plan(dict(REQUEST, project=project), [doc("current"), doc("design", **design)])
     result = import_plan(root, plan, plan["digest"], metadata)
@@ -251,7 +270,8 @@ def test_understanding_snapshot():
         schema="brownfield.understanding/v1", project_id="migration", revision=1,
         recorded_at=f"{DAY}T10:00:00+09:00", reason="inventory", evidence_refs=["brief/1"],
         decision_refs=[], approval_refs=[], confirmations=[], knowledge_requirements=[],
-        requirements=[dict(row, id="req", text=REQUEST["text"], status="confirmed")],
+        requirements=[dict(row, id="req", text=REQUEST["text"], status="confirmed",
+                           approval_refs=["decisions/requirement"])],
         approach=[dict(row, id="method", text="Use samples", status="approved")],
         artifacts=[dict(id="fixtures", ref=source, revision="sha256:" + sha256(body.encode()).hexdigest(),
                         requirement_xids=[XID], evidence_refs=["scan/1"])])
@@ -274,6 +294,8 @@ def test_understanding_snapshot():
             convert(body)
     snapshot["confirmations"] = []
     method = snapshot["approach"][0]
+    snapshot["approach"] = [dict(method, status="proposed", approval_refs=[])]
+    assert indexed(convert(body)["documents"])["fixtures"]["approval"] is None
     snapshot["approach"] = [dict(method, status="hold", approval_refs=[])]
     with pytest.raises(ValueError):
         convert(body)
