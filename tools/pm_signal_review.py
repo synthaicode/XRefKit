@@ -153,13 +153,18 @@ def _decision(node):
     return False
 
 
+class _MethodName(str):
+    """Preserve bound method provenance through the existing alias map."""
+
+
 class _Flow:
     """Track possible observation dependencies within one lexical scope."""
 
-    def __init__(self, filename, inventory, selected, aliases):
+    def __init__(self, filename, inventory, selected, aliases, unclassified=None):
         self.filename = filename
         self.inventory = inventory
         self.selected = selected
+        self.unclassified = unclassified
         self.aliases = aliases.copy()
         self.before_success = set()
 
@@ -173,6 +178,8 @@ class _Flow:
     def name(self, node):
         if isinstance(node, ast.Name):
             return self.aliases.get(node.id, node.id)
+        if self.unclassified is not None and isinstance(node, ast.Attribute):
+            return _MethodName(node.attr)
         return getattr(node, "attr", "")
 
     def bind(self, target, names, dependent):
@@ -215,13 +222,18 @@ class _Flow:
 
         # Visit every child even after a dependent argument (nested effects).
         dependent = False
+        argument = False
         for child in ast.iter_child_nodes(node):
-            dependent |= self.expr(child, names, guard)
+            observed = self.expr(child, names, guard)
+            dependent |= observed
+            if isinstance(node, ast.Call) and child is not node.func:
+                argument |= observed
         if isinstance(node, (ast.Attribute, ast.Subscript)):
             dependent |= ast.unparse(node) in names
         if isinstance(node, ast.Call):
             kind = _call_kind(node, self.aliases)
-            name = self.name(node.func).lower().strip("_")
+            target = self.name(node.func)
+            name = target.lower().strip("_")
             silent = (node in self.before_success and name in _SQL_CALLS
                       and kind == "irreversible" and _may_skip_write(node))
             self.site(node, kind, guard or dependent or silent)
@@ -230,6 +242,10 @@ class _Flow:
                 return True
             if kind == "wait" or name in ("print", "debug", "info", "warning", "log"):
                 return False
+            if (self.unclassified is not None and kind == "external" and (guard or argument)
+                    and isinstance(target, _MethodName) and target not in _PURE
+                    and name not in ("warn", "error", "exception", "critical", "fatal")):
+                self.unclassified.add((self.filename, node.lineno, "unclassified"))
         return dependent
 
     def branches(self, node, branch, names, guard):
@@ -253,7 +269,8 @@ class _Flow:
                 for item in node.names:
                     self.aliases[item.asname or item.name] = item.name
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                scope = _Flow(self.filename, self.inventory, self.selected, self.aliases)
+                scope = _Flow(self.filename, self.inventory, self.selected, self.aliases,
+                              self.unclassified)
                 _success_paths(node.body, scope.before_success)
                 scope.block(node.body, set())
             elif isinstance(node, (ast.If, ast.While, ast.For, ast.AsyncFor)):
@@ -341,6 +358,15 @@ def classify(sources):
         tree = ast.parse(source, filename=filename)
         _Flow(filename, inventory, selected, {}).block(tree.body, set())
     return tuple(sorted(inventory)), tuple(sorted(selected))
+
+
+def unclassified(sources):
+    """Return observation-dependent unknown methods without selecting review sites."""
+    sites = set()
+    for filename, source in sources.items():
+        tree = ast.parse(source, filename=filename)
+        _Flow(filename, set(), set(), {}, sites).block(tree.body, set())
+    return tuple(sorted(sites))
 
 
 def _freeze(value):
