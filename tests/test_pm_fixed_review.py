@@ -272,7 +272,7 @@ def test_prompt_byte_limit(tmp_path):
     fixed.execute(plan, root, tmp_path / "baseline", invoke=invoke)
     entry = plan["files"]["tests"]
     path = root / entry["path"]
-    data = path.read_bytes() + b"x" * (65536 - len(prompts[0]))
+    data = path.read_bytes()[:-2] + b"x" * (65536 - len(prompts[0])) + b"\r\n"
     path.write_bytes(data)
     entry["sha256"] = digest(data)
     fixed.execute(plan, root, out, invoke=invoke)
@@ -484,6 +484,9 @@ def test_pinned_collection(repository, monkeypatch, omitted):
         git(repo, "add", "pytest.ini")
         sha = commit(repo)
     pinned = (repo / MCP).read_bytes()
+    (repo / MCP).write_bytes(b"def test_head():\n    assert False\n")
+    git(repo, "add", MCP)
+    head = commit(repo)
     (repo / MCP).write_bytes(b"def test_dirty():\n    assert False\n")
     (repo / "tests/mcp_extra.py").write_bytes(b"# untracked\n")
     before = sources_in_repo(repo)
@@ -542,7 +545,7 @@ def test_pinned_collection(repository, monkeypatch, omitted):
     assert report["outcomes"] == {NODE: "passed"}
     assert sources_in_repo(repo) == before
     assert git(repo, "status", "--porcelain") == status
-    assert git(repo, "rev-parse", "HEAD") == sha
+    assert git(repo, "rev-parse", "HEAD") == head
 
 
 def sources_in_repo(repo):
