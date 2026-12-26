@@ -75,6 +75,74 @@ def _fixed_checks(sections):
     return checks
 
 
+def _definition_goals(plan):
+    fixed = any("fixed_sections" in node["extensions"] for node in plan["outputs"])
+    goals = {}
+    for node in plan["outputs"]:
+        checks = {f"contents.{i}": text for i, text in enumerate(node["contents"])}
+        checks["completion"] = node["completion"]
+        if fixed:
+            checks.update(_fixed_checks(node["extensions"].get("fixed_sections")))
+        goals[node["id"]] = checks
+    return goals
+
+
+def _inherit_requirements(snapshot, revision):
+    states = {"requirements": "confirmed", "confirmations": "answered",
+              "approach": "approved", "knowledge_requirements": "satisfied"}
+    for section, expected in states.items():
+        rows = snapshot[section]
+        _require(rows or section == "knowledge_requirements", f"Missing {section}")
+        for row in rows:
+            _require(row["status"] == expected,
+                     f"{section} {row['id']} must be {expected}, owner={row['owner']}")
+
+    inherited = {}
+    for row in snapshot["requirements"]:
+        for xid in row["requirement_xids"]:
+            inherited.setdefault(xid, []).append(row["text"])
+    covered = {x for row in snapshot["approach"] for x in row["requirement_xids"]}
+    _require(covered == inherited.keys(), "Approved approach must cover all requirement XIDs")
+    _require(len(snapshot["artifacts"]) == 1, "Expected one target artifact mapping")
+    artifact = snapshot["artifacts"][0]
+    _require(artifact["revision"] == revision, "Stale artifact revision")
+    _require(artifact["evidence_refs"], "Missing artifact evidence")
+    _require(set(artifact["requirement_xids"]) == inherited.keys(),
+             "Target artifact must cover all requirement XIDs")
+    return artifact["ref"], {f"requirement.{x}": "\n".join(v) for x, v in inherited.items()}
+
+
+def quality_plan(root, domain, revision, request, snapshot, materials):
+    """Resolve explicit Brownfield scope against published Knowledge without scheduling."""
+    from xrefkit_skills_brownfield.understanding import validate_understanding
+
+    try:
+        _require(isinstance(request, dict) and set(request) == {"project", "version", "text"},
+                 "Expected project, version and original request text")
+        request = deepcopy(request)
+        for value in request.values():
+            _text(value)
+        _text(materials)
+        snapshot = validate_understanding(snapshot)
+        _require(snapshot["project_id"] == request["project"], "Project mismatch")
+        _require(snapshot["reason"] == "background", "Expected background reason")
+        target, requirements = _inherit_requirements(snapshot, revision)
+        plan = outputs.plan(root, _text(domain), revision, dict(request, text=target), [])
+        _require(plan["target"] == target, "Artifact ref must be an output ID")
+        context = dict(request=request, snapshot=snapshot, domain=domain,
+                       revision=revision, target=target)
+        goals = _definition_goals(plan)
+        for checks in goals.values():
+            checks.update(
+                identity="The exact first-line header identifies domain, Knowledge revision, "
+                         "output ID, original request digest, requirement XIDs and target.",
+                dependency="Direct predecessor evidence must match accepted PM receipts.")
+            checks.update(requirements)
+        return _seal(plan=plan, context=context, materials=materials, goals=goals)
+    except ValueError as exc:
+        raise ValueError(f"Brownfield understanding or target mapping (owner=Brownfield): {exc}") from exc
+
+
 def bind(root, repo, plan, pin, materials):
     """Freeze the Knowledge plan pinned by pin, synthetic dossier and fixed checks."""
     canonical = outputs._rederive(root, plan, pin)
@@ -88,38 +156,69 @@ def bind(root, repo, plan, pin, materials):
         hashes[skill] = definition["content_hash"]
         for item in definition["metadata"]["criteria"]:
             criteria[f"{skill}.{item['id']}"] = item["statement"] + "\n" + item["verification"]
-    fixed = any("fixed_sections" in node["extensions"] for node in canonical["outputs"])
+    goals = _definition_goals(canonical)
     for node in canonical["outputs"]:
         key = node["id"]
         _require(capabilities.get(key) == node["capability"]
                  and node["review_ref"] == f"candidate/{key}", "Unsupported route")
         _require(node["approval_policy"] == "automatic", "Human review required")
         _require(node["action"] != "reuse", "Reuse requires verified approved bytes")
-        checks = {f"contents.{i}": text for i, text in enumerate(node["contents"])}
-        checks.update(criteria, completion=node["completion"])
-        if fixed:
-            checks.update(_fixed_checks(node["extensions"].get("fixed_sections")))
+        checks = goals[key] | criteria
         routes[key] = dict(skill=creator, reviewer=_QA, runner="native",
                            hashes=hashes.copy(), checks=checks)
     return _seal(plan=canonical, materials=materials, routes=routes)
+
+
+def select_methods(root, repo, quality, pin):
+    """Bind verified goals and both Skill criteria to host or reviewer checks."""
+    _require(isinstance(quality, dict) and isinstance(quality.get("context"), dict),
+             "Missing Quality context")
+    ctx = quality["context"]
+    canonical = quality_plan(root, ctx.get("domain"), ctx.get("revision"), ctx.get("request"),
+                             ctx.get("snapshot"), quality.get("materials"))
+    _require(canonical["digest"] == pin and _json(canonical) == _json(quality), "Quality changed")
+    plan = canonical["plan"]
+    binding = bind(root, repo, plan, plan["digest"], canonical["materials"])
+    methods = {}
+    for key, route in binding["routes"].items():
+        criteria = route["checks"] | canonical["goals"][key]
+        selected = dict.fromkeys(criteria, "independent_review")
+        selected.update(identity="exact_header", dependency="pm_receipts")
+        selected.update({k: "exact_section" for k in criteria if k.startswith("fixed.")})
+        methods[key] = selected
+        route["checks"] = {k: v for k, v in criteria.items() if selected[k] == "independent_review"}
+    return _seal(plan=plan, materials=canonical["materials"], routes=binding["routes"],
+                 quality=canonical, methods=methods)
 
 
 def _validate(root, repo, binding, pin):
     _require(isinstance(binding, dict) and isinstance(binding.get("plan"), dict),
              "Expected domain binding")
     plan = binding["plan"]
-    frozen = bind(root, repo, plan, plan.get("digest"), binding.get("materials"))
+    if "quality" in binding:
+        quality = binding["quality"]
+        _require(isinstance(quality, dict), "Invalid Quality plan")
+        frozen = select_methods(root, repo, quality, quality.get("digest"))
+    else:
+        frozen = bind(root, repo, plan, plan.get("digest"), binding.get("materials"))
     _require(frozen["digest"] == pin and _json(frozen) == _json(binding), "Binding changed")
     return frozen
 
 
 def _proposal(binding, start):
     detail, master = outputs._proposal(binding["plan"], start)
-    detail["rules_ref"] = master["rules_ref"] = "sha256:" + binding["digest"]
+    rules = "sha256:" + binding["digest"]
+    if "quality" in binding:
+        rules += " quality:sha256:" + binding["quality"]["digest"]
+    detail["rules_ref"] = master["rules_ref"] = rules
     for task in master["work_groups"][0]["tasks"]:
         route = binding["routes"][task["id"]]
         skill = route["skill"]
         task.update(skill=skill, skill_version=route["hashes"][skill])
+        if "quality" in binding:
+            goals = "\nQuality goals: " + ", ".join(binding["quality"]["goals"][task["id"]])
+            task["purpose"] += goals
+            task["verification"] += goals
     return detail, master
 
 
@@ -186,9 +285,20 @@ def _prior(root, request, binding, dependencies):
                  and record["plan_hash"] == request["plan_hash"]
                  and record["binding"] == binding["digest"]
                  and record["revision"] == binding["plan"]["revision"], "Wrong predecessor")
-        for name in ("create", "review", "creator_log", "reviewer_log"):
+        draft = _read(root, record["create"])
+        review = _read(root, record["review"])
+        for name in ("creator_log", "reviewer_log"):
             _read(root, record[name])
         prior[key] = _read(root, record["product"])
+        if "quality" in binding:
+            ref = record.get("quality")
+            _require(isinstance(ref, dict) and ref.get("path") == f"work/domain/{dispatch}/quality.json",
+                     "Missing predecessor Quality reference")
+            report = json.loads(_read(root, ref))
+            node = next(n for n in binding["plan"]["outputs"] if n["id"] == key)
+            expected = _quality_report(binding, node, prior[key], json.loads(draft),
+                                       record["inputs"], json.loads(review))
+            _require(report == expected, "Wrong predecessor Quality report")
     return prior
 
 
@@ -207,6 +317,10 @@ def _call(root, folder, stage, invoke, payload):
     if stage == "create" and "fixed_sections" in payload["definition"]["extensions"]:
         instructions += ("Omit the reserved headings and bodies listed in extensions.fixed_sections. "
                          "The host will append them in order before review.\n")
+    if "methods" in payload:
+        instructions += ("The host supplies and verifies the exact first-line header, fixed sections "
+                         "and PM receipts. Do not draft the header. Only checks are semantic criteria "
+                         "for independent review. Never report verdicts for host checks.\n")
     data = deepcopy(dict(payload, instructions=instructions))
     name = "execution" if stage == "create" else "quality"
     try:
@@ -254,12 +368,46 @@ def _render(content, sections):
     return content + "".join("\n\n" + _section_markdown(section) for section in sections)
 
 
+def _header(context, key):
+    xids = sorted({x for row in context["snapshot"]["requirements"] for x in row["requirement_xids"]})
+    request_digest = sha256(_json(context["request"])).hexdigest()
+    return (f"# Domain {context['domain']} | Knowledge revision {context['revision']} | "
+            f"Output {key} | Request SHA-256 {request_digest} | "
+            f"Requirement XIDs {', '.join(xids)} | Target {context['target']}")
+
+
+def _quality_report(binding, node, document, draft, inputs, review):
+    key = node["id"]
+    quality = binding["quality"]
+    _review(review, binding["routes"][key]["checks"])
+    header, newline, body = document.partition("\n")
+    _require(newline and header == _header(quality["context"], key), "Incorrect document header")
+    sections = node["extensions"].get("fixed_sections")
+    _require(body == _render(draft["content"], sections), "Changed draft or fixed sections")
+    _require(inputs.keys() == set(node["depends"]), "Wrong direct predecessor receipts")
+    evidence = {"identity": header, "dependency": inputs or "No direct predecessors required"}
+    # The full byte-equivalent render above verifies each section in its reserved position.
+    if sections:
+        evidence.update(_fixed_checks(sections))
+    evidence.update({k: row["evidence"] for k, row in review["checks"].items()})
+    methods = binding["methods"][key]
+    _require(evidence.keys() == methods.keys(), "Missing Quality evidence")
+    results = {k: dict(method=m, verdict="pass", evidence=evidence[k]) for k, m in methods.items()}
+    return dict(output=key, quality_digest=quality["digest"], results=results)
+
+
 def _run(root, repo, folder, request, binding, node, invoke):
     dispatch, key = request["dispatch_id"], node["id"]
+    pin = binding["digest"]
+    _require(request["task"] == request["work"]["id"] == key, "Changed task ID")
     route = binding["routes"][key]
     prior = _prior(root, request, binding, node["depends"])
     common = dict(definition=node, materials=binding["materials"], prior=prior,
                   checks=route["checks"], task=request["work"])
+    quality = binding.get("quality")
+    if quality:
+        common.update(context=quality["context"], goals=quality["goals"][key],
+                      methods=binding["methods"][key])
 
     def start(stage, skill, capability, responsibility):
         digest = route["hashes"][skill]
@@ -272,23 +420,34 @@ def _run(root, repo, folder, request, binding, node, invoke):
     author, assignment = start("create", route["skill"], node["capability"], "Draft document only")
     draft, create = _call(root, folder, "create", invoke, assignment)
     content = _render(draft["content"], node["extensions"].get("fixed_sections"))
+    if quality:
+        header = _header(quality["context"], key)
+        _require(not content.startswith(header), "Creator supplied reserved header")
+        content = header + "\n" + content
     product = task_runner._save(root, folder / "document.md", content)
     reviewer, review_task = start("review", _QA, "quality_review", "Review fixed checks independently")
     review_task["content"] = _read(root, product)
     review_task["creator_procedure"] = assignment["procedure"]
-    _, review = _call(root, folder, "review", invoke, review_task)
+    verdict, review = _call(root, folder, "review", invoke, review_task)
     for ref in (product, create, review):
         _read(root, ref)
-    _validate(root, repo, binding, binding["digest"])
+    _validate(root, repo, binding, pin)
+    _require(request["task"] == request["work"]["id"] == node["id"] == key, "Changed task ID")
     _require(prior == _prior(root, request, binding, node["depends"]), "Inputs changed")
+    inputs = {k: sha256(v.encode()).hexdigest() for k, v in prior.items()}
+    if quality:
+        report = _quality_report(binding, node, _read(root, product), draft, inputs, verdict)
     logs = [_finish(root, log, {key: product}, review, create) for log in (author, reviewer)]
     for ref in (product, create, review, *logs):
         _read(root, ref)
     record = dict(dispatch_id=dispatch, task=key, plan_hash=request["plan_hash"],
                   binding=binding["digest"], revision=binding["plan"]["revision"],
                   materials=sha256(binding["materials"].encode()).hexdigest(),
-                  inputs={k: sha256(v.encode()).hexdigest() for k, v in prior.items()},
+                  inputs=inputs,
                   product=product, create=create, review=review, creator_log=logs[0], reviewer_log=logs[1])
+    if quality:
+        record["quality"] = task_runner._save(root, folder / "quality.json", task_runner._encode(report))
+        _read(root, record["quality"])
     saved = task_runner._save(root, folder / "accepted.json", task_runner._encode(record))
     _read(root, saved)
     return dict(dispatch_id=dispatch, status="done", finished_on=request["as_of"],
