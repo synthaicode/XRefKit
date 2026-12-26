@@ -133,4 +133,3 @@ def build(root, domain, revision, request, snapshot, materials):
             knowledge_requirements=snapshot["knowledge_requirements"],
             sources=node["evidence"], goals=quality["goals"][key], **applicable))
     return _seal(**quality, stages=stages)
-
