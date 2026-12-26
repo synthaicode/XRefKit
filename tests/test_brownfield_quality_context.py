@@ -18,7 +18,7 @@ from test_pm_quality_plan import (
     validate_understanding,
 )
 
-from tools import brownfield_quality_plan as brownfield
+from integration.brownfield_project_management import quality_plan as brownfield
 
 
 A, B, C, D = DOMAINS["migration"][1]
