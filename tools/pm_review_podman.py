@@ -294,6 +294,8 @@ def _step(args, sources, prompt, record, hashes):
                     reply = read_result(output, mr02=True)
                 else:
                     reply = read_result(output)
+                if controlled:
+                    record["_reply_ready"] = time.monotonic()
             succeeded = True
             return reply
         finally:
@@ -401,7 +403,9 @@ def _attempt(args, sources, prompt, record, manifest):
     finally:
         _deadline.reset(token)
         alarm.cancel()
-        ended = time.monotonic()
+        ended = record.pop("_reply_ready", None)
+        if ended is None:
+            ended = time.monotonic()
         record["soft_wait"] = ended - started >= SOFT_SECONDS
 
     if ended >= deadline:
