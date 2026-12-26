@@ -254,6 +254,14 @@ class BoundedReviewTests(unittest.TestCase):
                                    "timeout completed completed abnormal_exit completed", "pass")
                 self.assertEqual(rows[3]["exit_code"], 17)
 
+    def test_malformed_finish_recovers_after_read(self):
+        coverage = json.loads(finish("T03"))
+        del coverage["checks"][0]["reason"]
+        for view, malformed in ((None, finish(None, line="1")), ("T03", json.dumps(coverage))):
+            with self.subTest(view=view):
+                self.review(view, [READ, malformed, finish(view)],
+                            "completed malformed completed", "pass")
+
     def test_format_retries_leave_all_five_navigation_and_finish_calls(self):
         for view in VIEWS:
             with self.subTest(view=view):
