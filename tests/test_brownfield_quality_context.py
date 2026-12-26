@@ -168,7 +168,7 @@ def test_selection_verifies_serialized_stages_in_brownfield(staged):
     assert tree(b.root) == before
 
 
-@pytest.mark.parametrize("change", ["missing", "extra", "lineage", "rationale", "goals"])
+@pytest.mark.parametrize("change", ["missing", "extra", "lineage", "rationale", "confirmation", "goals"])
 def test_resealed_stage_forgery(staged, change):
     q = deepcopy(staged.q)
     stages = q["stages"]
@@ -178,6 +178,9 @@ def test_resealed_stage_forgery(staged, change):
         stages[E] = dict(stages[D], output=E)
     elif change == "lineage":
         stages[C]["lineage"].append(B)
+    elif change == "confirmation":
+        right, = (row for row in stages[C]["confirmations"] if row["id"] == "confirmations_right")
+        stages[B]["confirmations"].append(deepcopy(right))
     elif change == "rationale":
         stages[B]["approach"][0]["reason"] = "Unrecorded exception"
     else:
