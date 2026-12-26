@@ -362,12 +362,20 @@ def test_replaced_knowledge(approved, publication, gates):
     assert not events(b.root, "dispatch") and not gates.events
 
 
-def assert_no_acceptance(b):
-    advance(b, forbidden)
+def assert_no_acceptance(b, *, explicit_block=False):
     claim, = events(b.root, "dispatch")
     assert claim["task"] == b.plan["start"][0]
-    assert all(r["status"] == "blocked" for r in events(b.root, "task_result"))
     dispatch_id = process._hash(process._bytes(claim))
+    results = events(b.root, "task_result")
+    if explicit_block:
+        result, = results
+        assert result["dispatch_id"] == dispatch_id
+        assert result["status"] == "blocked"
+    else:
+        assert all(r["status"] == "blocked" for r in results)
+    advance(b, forbidden)
+    assert events(b.root, "dispatch") == [claim]
+    assert events(b.root, "task_result") == results
     for path in (b.root / "work").rglob("*.json"):
         body = path.read_text(encoding="utf8")
         assert not (dispatch_id in body and '"product"' in body and '"review"' in body)
@@ -390,6 +398,7 @@ def test_failed_skill_gate(approved, gates, gate):
 
 @pytest.mark.parametrize("failure", [
     "create_blocked", "create_extra", "create_empty", "review_blocked", "review_extra",
+    "create_status", "review_status",
     "missing", "additional", "weak", "nonpass", "extra_field", "mutation",
 ])
 def test_invalid_response_preserved_without_retry(approved, failure):
@@ -400,6 +409,8 @@ def test_invalid_response_preserved_without_retry(approved, failure):
         result = reply(stage, payload)
         if failure == f"{stage}_blocked":
             result = dict(status="blocked", reason="Export R2 lacks an owner identifier")
+        elif failure == f"{stage}_status":
+            result["status"] = "blocked" if stage == "create" else "conditional"
         elif failure == f"{stage}_extra":
             result["approval"] = True
         elif failure == "create_empty" and stage == "create":
@@ -423,30 +434,54 @@ def test_invalid_response_preserved_without_retry(approved, failure):
         return result
 
     advance(b, invoke)
-    assert_no_acceptance(b)
+    assert_no_acceptance(b, explicit_block=failure in {"create_blocked", "review_blocked"})
     expected = ["create"] if failure.startswith("create_") else ["create", "review"]
     assert [stage for stage, _ in replies] == expected
     for _, result in replies:
         archived(b.root, result)
 
 
-def test_unconfirmed_predecessor_bytes(approved, gates):
+@pytest.mark.parametrize("tamper", ["pm_digest", "product"])
+def test_unconfirmed_predecessor_bytes(approved, gates, monkeypatch, tamper):
     b = approved
     key = b.plan["start"][0]
-    path = b.root / "work" / "forged.md"
-    path.write_bytes(product(key).encode())
-    fake = b.root / "work" / "forged.json"
-    ref = dict(path="work/forged.md", sha256=sha256(path.read_bytes()).hexdigest())
-    fake.write_text(json.dumps(dict(product=ref)), encoding="utf8")
-    claim = dict(plan_hash=b.master, detail_plan="delivery", task=key,
-                 as_of=DAY, confirmation_inputs=[])
-    process.record(b.root, "dispatch", claim)
-    process.record(b.root, "task_result", dict(
-        dispatch_id=process._hash(process._bytes(claim)), status="done", finished_on=DAY,
-        evidence_refs=["work/forged.json", "sha256:" + BAD]))
+    record = process.record
+
+    class FirstResultRecorded(RuntimeError):
+        pass
+
+    def pause_after_result(root, operation, value, **kwargs):
+        if operation != "task_result":
+            return record(root, operation, value, **kwargs)
+        assert value["status"] == "done"
+        refs = value["evidence_refs"]
+        manifest, = [p for p in root.rglob("*.json")
+                     if p.relative_to(root).as_posix() in json.dumps(refs)
+                     and value["dispatch_id"] in p.read_text(encoding="utf8")
+                     and sha256(p.read_bytes()).hexdigest() in json.dumps(refs)]
+        pin = sha256(manifest.read_bytes()).hexdigest()
+        assert pin != BAD
+        assert sha256(product(key).encode()).hexdigest() in manifest.read_text(encoding="utf8")
+        if tamper == "pm_digest":
+            value = dict(value, evidence_refs=[ref.replace(pin, BAD) for ref in refs])
+        record(root, operation, value, **kwargs)
+        raise FirstResultRecorded
+
+    with monkeypatch.context() as patch:
+        patch.setattr(process, "record", pause_after_result)
+        with pytest.raises(FirstResultRecorded):
+            advance(b, reply)
+
+    first, = events(b.root, "task_result")
+    assert first["status"] == "done"
+    path = candidate(b.root, product(key))
+    if tamper == "product":
+        path.write_bytes(b"substituted after PM confirmation")
+    assert gates.events.count("open") == 2
+    before = gates.events.copy()
     advance(b, forbidden)
     advance(b, forbidden)
-    assert not gates.events
+    assert gates.events == before
     assert len(events(b.root, "dispatch")) == 2
     assert [r["status"] for r in events(b.root, "task_result")].count("done") == 1
 
