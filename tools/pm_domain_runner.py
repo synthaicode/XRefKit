@@ -1,0 +1,278 @@
+"""Run published domain document tasks through PM with separate Core Skill runs.
+
+Keep the returned binding digest and the separately approved master hash as
+trusted inputs. Document checks never confer project or external authority.
+"""
+
+import json
+from copy import deepcopy
+from datetime import datetime
+from hashlib import sha256
+from pathlib import Path
+
+from xrefkit import skillrun
+from xrefkit.operations_cli import _build_parser
+from xrefkit.skill_definition import load_skill_definition
+from xrefkit_skills_project_management import process, schedule, task_runner, task_skill
+
+from tools import pm_domain_outputs as outputs
+from tools.pm_document_plan import _json, _require, _seal, _text
+
+
+_QA = "qa_gate_review"
+_DOMAINS = {
+    "migration": ("legacy_flow_skill_migration", {
+        "legacy_inventory": "legacy_asset_analysis",
+        "migration_work_items": "migration_work_design",
+        "baseline_record": "baseline_evidence_analysis",
+        "verification_handoff": "migration_evidence_reporting",
+    }),
+    "azure": ("azure_work_item_integration", {
+        "delivery_inventory": "delivery_record_analysis",
+        "historical_correlation": "historical_evidence_mapping",
+        "current_difference": "revision_difference_analysis",
+        "reconciliation_report": "reconciliation_report_drafting",
+    }),
+}
+
+
+def _source(skill):
+    base = Path("skills") if skill == _QA else Path("skills/os")
+    return base / skill / "SKILL.v1.md"
+
+
+def _definition(repo, skill):
+    path = Path(repo).resolve() / _source(skill)
+    _require(path.resolve() == path, "Redirected Skill definition")
+    definition = load_skill_definition(path)
+    _require(definition["metadata"]["skill_id"] == skill, "Wrong Skill identity")
+    return definition
+
+
+def bind(root, repo, plan, pin, materials):
+    """Freeze the Knowledge plan pinned by pin, synthetic dossier and fixed checks."""
+    canonical = outputs._rederive(root, plan, pin)
+    _text(materials)
+    domain = canonical["domain"]
+    _require(domain in _DOMAINS, "Unsupported domain")
+    creator, capabilities = _DOMAINS[domain]
+    hashes, criteria, routes = {}, {}, {}
+    for skill in (creator, _QA):
+        definition = _definition(repo, skill)
+        hashes[skill] = definition["content_hash"]
+        for item in definition["metadata"]["criteria"]:
+            criteria[f"{skill}.{item['id']}"] = item["statement"] + "\n" + item["verification"]
+    for node in canonical["outputs"]:
+        key = node["id"]
+        _require(capabilities.get(key) == node["capability"]
+                 and node["review_ref"] == f"candidate/{key}", "Unsupported route")
+        _require(node["approval_policy"] == "automatic", "Human review required")
+        _require(node["action"] != "reuse", "Reuse requires verified approved bytes")
+        checks = {f"contents.{i}": text for i, text in enumerate(node["contents"])}
+        checks.update(criteria, completion=node["completion"])
+        routes[key] = dict(skill=creator, reviewer=_QA, runner="native",
+                           hashes=hashes.copy(), checks=checks)
+    return _seal(plan=canonical, materials=materials, routes=routes)
+
+
+def _validate(root, repo, binding, pin):
+    _require(isinstance(binding, dict) and isinstance(binding.get("plan"), dict),
+             "Expected domain binding")
+    plan = binding["plan"]
+    frozen = bind(root, repo, plan, plan.get("digest"), binding.get("materials"))
+    _require(frozen["digest"] == pin and _json(frozen) == _json(binding), "Binding changed")
+    return frozen
+
+
+def _proposal(binding, start):
+    detail, master = outputs._proposal(binding["plan"], start)
+    detail["rules_ref"] = master["rules_ref"] = "sha256:" + binding["digest"]
+    for task in master["work_groups"][0]["tasks"]:
+        route = binding["routes"][task["id"]]
+        skill = route["skill"]
+        task.update(skill=skill, skill_version=route["hashes"][skill])
+    return detail, master
+
+
+def propose(root, repo, binding, pin, metadata):
+    """Save approved detail metadata and return a PM proposal awaiting approval."""
+    frozen = _validate(root, repo, binding, pin)
+    approval = metadata.get("approval") if isinstance(metadata, dict) else None
+    _require(isinstance(approval, dict) and approval.get("status") == "approved",
+             "Approved detail metadata required")
+    _text(approval.get("actor"))
+    _text(approval.get("record_ref"))
+    created = datetime.fromisoformat(_text(metadata.get("created_at")))
+    detail, master = _proposal(frozen, created.date().isoformat())
+    saved = schedule.save(root, detail, metadata)
+    master["detail_plans"] = [dict(id=detail["plan_id"], source=saved["source"],
+                                   plan_hash=saved["plan_hash"])]
+    return process.record(root, "propose", master)
+
+
+def _open(repo, log, dispatch, skill, digest, task, capability, responsibility):
+    _require(not log.exists() and not log.is_symlink(), "Existing Skill log")
+    args = _build_parser().parse_args([
+        "skill", "run", "--root", str(repo), "--definition", _source(skill).as_posix(),
+        "--out", str(log), "--work-item-id", dispatch, f"--task={task}",
+        f"--capability={capability}", "--tuning=Only supplied synthetic evidence and fixed checks",
+        f"--responsibility={responsibility}", "--execution-mode", "subagent_required", "--json",
+    ])
+    result = skillrun.run_skill(args)
+    _require(result.ok, "; ".join(result.errors))
+    text = log.read_text(encoding="utf-8")
+    _require(skillrun._has_opened_run_gate(text) and skillrun._log_skill_id(text) == skill
+             and skillrun._log_field(text, "work_item_id") == dispatch
+             and skillrun._log_field(text, "definition_sha256") == digest, "Unverified Skill run")
+    return log
+
+
+def _finish(root, log, products, check, evidence):
+    return task_skill.finish(root, log, products, check, evidence)
+
+
+def _read(root, ref):
+    path = root / ref["path"]
+    _require(path.resolve() == path and path.is_relative_to(root / "work"), "Unsafe evidence")
+    raw = path.read_bytes()
+    _require(sha256(raw).hexdigest() == ref["sha256"], "Changed evidence")
+    return raw.decode("utf-8")
+
+
+def _prior(root, request, binding, dependencies):
+    executions = process.current(root)["executions"]
+    prior = {}
+    for key in dependencies:
+        matches = [(dispatch, run) for dispatch, run in executions.items()
+                   if run["plan_hash"] == request["plan_hash"] and run["task"] == key
+                   and run["detail_plan"] == request["detail_plan"] and run["status"] == "done"]
+        _require(len(matches) == 1, "Missing or ambiguous predecessor result")
+        dispatch, run = matches[0]
+        path = f"work/domain/{dispatch}/accepted.json"
+        ref, = run["evidence_refs"]
+        prefix = path + "@sha256:"
+        _require(ref.startswith(prefix), "Missing PM acceptance reference")
+        record = json.loads(_read(root, dict(path=path, sha256=ref[len(prefix):])))
+        _require(record["dispatch_id"] == dispatch and record["task"] == key
+                 and record["plan_hash"] == request["plan_hash"]
+                 and record["binding"] == binding["digest"]
+                 and record["revision"] == binding["plan"]["revision"], "Wrong predecessor")
+        for name in ("create", "review", "creator_log", "reviewer_log"):
+            _read(root, record[name])
+        prior[key] = _read(root, record["product"])
+    return prior
+
+
+_FORMATS = {
+    "create": 'Draft the document. Return exactly {"status":"done","content":"complete Markdown"}.',
+    "review": 'Independently verify the saved document. Return exactly {"status":"pass",'
+              '"checks":{"<id>":{"verdict":"pass","evidence":"specific supporting reason"}}} '
+              'with every supplied check ID exactly once. Block if any check fails or is uncertain.',
+}
+
+
+def _call(root, folder, stage, invoke, payload):
+    instructions = (task_runner.INSTRUCTIONS + "No tools, Azure access or external operations. "
+                    "Document review only. Stakeholder acceptance remains separate. "
+                    "Follow the supplied Skill procedure within these limits. " + _FORMATS[stage] + "\n")
+    data = deepcopy(dict(payload, instructions=instructions))
+    name = "execution" if stage == "create" else "quality"
+    try:
+        answer = (invoke(stage, data) if invoke is not None else
+                  task_runner._ask("codex", folder, name, instructions, data))
+    except Exception as exc:
+        raise OSError("Uncertain worker outcome") from exc
+    ref = task_runner._save(root, folder / (stage + ".json"), task_runner._encode(answer))
+    reply = json.loads(_read(root, ref))
+    _require(isinstance(reply, dict), "Expected worker record")
+    if set(reply) == {"status", "reason"} and reply["status"] == "blocked":
+        raise ValueError(_text(reply["reason"]))
+    if stage == "create":
+        _require(set(reply) == {"status", "content"} and reply["status"] == "done",
+                 "Invalid creator reply")
+        _require("\x00" not in _text(reply["content"]), "Invalid Markdown")
+    else:
+        _review(reply, payload["checks"])
+    return reply, ref
+
+
+def _review(reply, checks):
+    rows = reply.get("checks")
+    _require(set(reply) == {"status", "checks"} and reply["status"] == "pass"
+             and isinstance(rows, dict) and rows.keys() == checks.keys(), "Incomplete review")
+    for row in rows.values():
+        _require(isinstance(row, dict) and set(row) == {"verdict", "evidence"}
+                 and row["verdict"] == "pass", "Review did not pass")
+        # Reject terse acknowledgements. The independent reviewer judges substance.
+        reason = _text(row["evidence"]).strip()
+        _require(sum(c.isalnum() for c in reason) >= 12 and len(set(reason.casefold())) >= 5,
+                 "Insufficient review evidence")
+
+
+def _run(root, repo, folder, request, binding, node, invoke):
+    dispatch, key = request["dispatch_id"], node["id"]
+    route = binding["routes"][key]
+    prior = _prior(root, request, binding, node["depends"])
+    common = dict(definition=node, materials=binding["materials"], prior=prior,
+                  checks=route["checks"], task=request["work"])
+
+    def start(stage, skill, capability, responsibility):
+        digest = route["hashes"][skill]
+        log = _open(repo, folder / (stage + ".md"), dispatch, skill, digest,
+                    f"{stage} {key}: {node['name']}", capability, responsibility)
+        definition = _definition(repo, skill)
+        _require(definition["content_hash"] == digest, "Skill changed")
+        return log, dict(common, skill=skill, procedure=definition["method"])
+
+    author, assignment = start("create", route["skill"], node["capability"], "Draft document only")
+    draft, create = _call(root, folder, "create", invoke, assignment)
+    product = task_runner._save(root, folder / "document.md", draft["content"])
+    reviewer, review_task = start("review", _QA, "quality_review", "Review fixed checks independently")
+    review_task["content"] = _read(root, product)
+    _, review = _call(root, folder, "review", invoke, review_task)
+    for ref in (product, create, review):
+        _read(root, ref)
+    _validate(root, repo, binding, binding["digest"])
+    _require(prior == _prior(root, request, binding, node["depends"]), "Inputs changed")
+    logs = [_finish(root, log, {key: product}, review, create) for log in (author, reviewer)]
+    for ref in (product, create, review, *logs):
+        _read(root, ref)
+    record = dict(dispatch_id=dispatch, task=key, plan_hash=request["plan_hash"],
+                  binding=binding["digest"], revision=binding["plan"]["revision"],
+                  materials=sha256(binding["materials"].encode()).hexdigest(),
+                  inputs={k: sha256(v.encode()).hexdigest() for k, v in prior.items()},
+                  product=product, create=create, review=review, creator_log=logs[0], reviewer_log=logs[1])
+    saved = task_runner._save(root, folder / "accepted.json", task_runner._encode(record))
+    _read(root, saved)
+    return dict(dispatch_id=dispatch, status="done", finished_on=request["as_of"],
+                evidence_refs=[saved["path"] + "@sha256:" + saved["sha256"]])
+
+
+def advance(root, repo, binding, pin, master_hash, day, *, invoke=None):
+    """Advance approved PM work. Optional invoke(stage, payload) must isolate each call."""
+    root, repo = Path(root).resolve(), Path(repo).resolve()
+    frozen = _validate(root, repo, binding, pin)
+    current = process.current(root)
+    _require(current["plan_hash"] == master_hash, "Master changed")
+    master = current["plan"]
+    detail_ref, = master["detail_plans"]
+    detail = process._read(root / detail_ref["source"])["plan"]
+    expected, proposal = _proposal(frozen, detail["start"])
+    _require(detail == expected and master == dict(proposal, detail_plans=[detail_ref]),
+             "Approved master differs from domain binding")
+    nodes = {node["id"]: node for node in frozen["plan"]["outputs"]}
+
+    def runner(request):
+        dispatch = request["dispatch_id"]
+        folder = root / "work" / "domain" / dispatch
+        _require(folder.resolve() == folder, "Redirected task directory")
+        folder.mkdir(parents=True, exist_ok=False)
+        try:
+            return _run(root, repo, folder, request, frozen, nodes[request["task"]], invoke)
+        except ValueError as exc:
+            reason = str(exc).strip() or "Domain gate failed"
+            ref = task_runner._save(root, folder / "blocked.txt", reason)
+            return dict(dispatch_id=dispatch, status="blocked", reason=reason,
+                        evidence_refs=[ref["path"]])
+
+    return process.advance(root, day, runner, expected_revision=master_hash)
