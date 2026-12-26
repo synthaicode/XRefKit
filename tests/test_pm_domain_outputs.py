@@ -209,6 +209,8 @@ def test_target_and_dependencies(active):
 
 def test_transitive_reuse(active):
     root, rev, _ = active
+    assert adapter.plan(root, DOMAIN, rev, REQUEST, receipts(rev)[:2][::-1]) == adapter.plan(
+        root, DOMAIN, rev, REQUEST, receipts(rev)[:2])
     for change in (dict(version="v2"), dict(revision="old"), dict(approval=None), dict(evidence=None)):
         prior = receipts(rev)
         indexed(prior)["kiln"].update(change)
