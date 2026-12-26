@@ -366,3 +366,50 @@ def test_human_judgment_is_only_proposed(tmp_path, profile, metadata):
     process.advance(tmp_path, DAY, runner)
     judgment, = process.status(tmp_path, DAY)["tasks"]
     assert judgment["task"] == "H" and judgment["status"] != "done"
+
+
+def test_native_dispatch_ordered_table(tmp_path, profile, metadata):
+    result = plan(profile, request(TABLE, "試行台帳"), [receipt(profile, "1")])
+    assert [row["id"] for row in profile["workflows"][TABLE][:3]] == ["1", "2", "3"]
+    assert result["start"] == ["2"]
+    pin, master, detail = proposal(tmp_path, result, metadata)
+    assert [row["id"] for row in result["outputs"]] == ["1", "2", "3"]
+    assert [row["depends"] for row in result["outputs"]] == [[], ["1"], ["2"]]
+
+    reused, = master["reuse"]
+    assert reused["id"] == "step_1" and reused["action"] == "reuse"
+    assert reused["version_ref"] == "step_1@v7"
+    assert reused["evidence_ref"] == "checks/1"
+
+    tasks = index(detail["tasks"])
+    group, = master["work_groups"]
+    work = index(group["tasks"])
+    expected = ["step_2", "step_3"]
+    assert tasks.keys() == work.keys() == set(expected)
+    assert tasks["step_2"]["depends_on"] == []
+    assert "decisions/1" in tasks["step_2"]["decision_refs"]
+    assert tasks["step_3"]["depends_on"] == [dict(task="step_2", type="FS", lag=0)]
+    assert work["step_2"]["inputs"] == ["step_1@v7"]
+    assert work["step_3"]["inputs"] == ["step_2"]
+    assert [step["task"] for step in master["execution_order"]] == expected
+
+    assert master["requirements"][0]["source_ref"] == f"{TABLE}#L13"
+    checksum = profile["files"][TABLE]["sha256"]
+    for key, line in (("step_2", 12), ("step_3", 13)):
+        assert f"{TABLE}#L{line}@sha256:{checksum}" in tasks[key]["evidence_refs"]
+
+    calls = []
+
+    def runner(job):
+        calls.append(job["task"])
+        return dict(dispatch_id=job["dispatch_id"], status="done",
+                    evidence_refs=[f"synthetic/{job['task']}"], finished_on=DAY)
+
+    with pytest.raises(schedule.ScheduleError):
+        process.advance(tmp_path, DAY, runner)
+    assert not calls
+    process.record(tmp_path, "approve", dict(
+        plan_hash=pin, previous=None, reason="synthetic review",
+        decisions=[dict(id="owner", record_ref="synthetic/process")]))
+    process.advance(tmp_path, DAY, runner)
+    assert calls == expected
