@@ -191,7 +191,8 @@ def plan(root, domain, revision, request, receipts):
             action, reason = "reuse", "Current approved receipt and reusable prerequisites"
             reused.add(key)
         outputs.append(dict(row, action=action, reason=reason))
-    return _seal(domain=domain, revision=revision, request=request, receipts=receipts,
+    return _seal(domain=domain, revision=revision, request=request,
+                 receipts=[prior[key] for key in sorted(prior)],
                  target=matches[0], outputs=outputs, start=documents._ready(outputs, []))
 
 
