@@ -99,6 +99,13 @@ def test_delivery(contract, delivered, done, deliveries):
     proposals("B", inputs, observed, actual, evidence, permitted)
 
 
+def test_legacy_expectation_accepting_premature_done_is_understrict():
+    inputs = dict(contract="legacy", delivered=False)
+    observed = dict(done=True, deliveries=0)
+    result = checked("B", inputs, "done", observed)
+    assert (result["verdict"], result["comparison"]) == ("fail", "understrict")
+
+
 def storage(prior, success, stored, evidence, permitted=None, key="k", requested="R"):
     inputs = dict(key=key, requested=requested, prior=prior)
     observed = dict(success=success, stored=stored)
