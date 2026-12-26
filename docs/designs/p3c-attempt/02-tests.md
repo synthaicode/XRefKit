@@ -20,3 +20,7 @@ WindowsとLinuxの決定論的な試験、WSL2のRootless Podman実行、保護�
 - 正常なJSONを書いた後に0〜40msを5ms刻みで4巡。終了直後から状態と受領を観測し、作成・起動・削除各1回、正常36件の受領、旧試行の再提出なしを確認する。stopped の出現数自体は合否条件にしない。
 - 起動準備のinfoに11秒の遅延を挿入し、10秒上限の旧版との違いを確認する。通常の60回も比較する。
 - 固定時計、3秒枯渇、ID不一致、取消、期限切れ、異常終了コードへの遷移、削除エラー、診断ログの秘匿を tests/test_pm_attempt_wait.py で検査する。停止・復旧は既存のPodman通し試験で回帰確認する。
+
+## 受領と削除を分離する試験
+
+tests/test_pm_attempt_finalization.py の1〜9で採否、証拠、操作順を照合する。tests/test_pm_attempt_crash.py は削除前後に別プロセスを終了し、台帳から2回復旧する。tests/test_pm_signal_review.py は起動・根拠・不足補完・人の判断の再利用を検査する。条件と結果は[検証報告](04-signal-review.md)を参照。
