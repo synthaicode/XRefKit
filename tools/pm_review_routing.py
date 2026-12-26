@@ -240,8 +240,12 @@ def _trial_checks(kind, observed):
                 no_pending=is_false("pending"), no_success=is_false("success"))
 
 
+_RESPONSES = {"A": ("held", "rejected"), "B": ("waiting", "recovered"),
+              "C": ("exception", "error_return")}
+
+
 def evaluate_trial(row, context, *, store=None):
-    """Grade only observed safety properties of a completed, identified fault trial."""
+    """Grade safety properties and trusted response policy independently."""
     context = context if isinstance(context, dict) else {}
     execution = _text(context.get("execution"))
     if execution not in ("completed", "failed"):
@@ -266,6 +270,16 @@ def evaluate_trial(row, context, *, store=None):
     values = checks.values()
     grade = "fail" if "fail" in values else "unknown" if "unknown" in values else "pass"
     result.update(checks=checks, invariants=grade, status="evaluated")
+
+    rule = context.get("response_rule")
+    actual = _text(context.get("observed_response"))
+    allowed = _RESPONSES[kind]
+    if (type(rule) is dict and rule.keys() == {"scope", "evidence", "expected", "revision"}
+            and type(rule["scope"]) is dict and rule["scope"] == ticket["scope"]
+            and _text(rule["evidence"]) and _text(rule["revision"])
+            and _text(rule["expected"]) in allowed and actual in allowed):
+        result.update(requirements="pass" if rule["expected"] == actual else "fail",
+                      response_rule=rule, observed_response=actual, escalation=None)
     return result
 
 
