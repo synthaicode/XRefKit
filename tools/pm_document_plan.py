@@ -302,15 +302,20 @@ def ready(plan, completed):
 def _proposal(canonical, start):
     from tools.pm_output_plan import _pm_records
 
+    pm_ids = {
+        node["id"]: f"step_{node['id']}" if node.get("order") == {"順": node["id"]} else node["id"]
+        for node in canonical["outputs"]
+    }
     rows = {}
     for node in canonical["outputs"]:
         evidence = dict(source=node["source"], heading=f"L{node['line']}", sha256=node["sha256"])
-        rows[node["id"]] = dict(node, evidence=evidence)
-    target = rows[canonical["target"]]
+        key = pm_ids[node["id"]]
+        rows[key] = dict(node, id=key, depends=[pm_ids[d] for d in node["depends"]], evidence=evidence)
+    target = rows[pm_ids[canonical["target"]]]
     request = dict(canonical["request"], goal=target["id"],
                    ref=f"{target['source']}#L{target['line']}")
     detail, master = _pm_records(dict(canonical, request=request, outputs=list(rows.values())), start)
-    receipts = {r["id"]: r for r in canonical["receipts"]}
+    receipts = {pm_ids[r["id"]]: r for r in canonical["receipts"] if r["id"] in pm_ids}
     for item in master["reuse"]:
         receipt = receipts[item["id"]]
         item["evidence_ref"] = receipt["evidence"]
