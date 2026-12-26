@@ -59,7 +59,7 @@ def decide(tmp_path):
         assert entry["attempt"] == attempt
         assert field(entry, "pin", "plan_pin", "plan_digest") == pin
         assert entry["report_digest"] == report["digest"]
-        assert entry["claim_id"] == cid and entry["asserted_equal"] is asserted
+        assert entry["claim_id"] == cid and type(entry["asserted_equal"]) is type(asserted) and entry["asserted_equal"] == asserted
         assert entry["actual_equal"] is actual
         assert isinstance(entry["reason"], str) and entry["reason"].strip()
         assert not entry.get("approved") and not entry.get("cancel_findings")
