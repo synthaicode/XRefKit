@@ -18,6 +18,7 @@ import sys
 import tempfile
 from threading import Timer
 import time
+from time import sleep as _backoff_sleep
 from uuid import uuid4
 
 from . import pm_coverage
@@ -107,8 +108,26 @@ def _utc():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _retry_wait():
+    _backoff_sleep(1)
+
+
+class _CreateNotSpawned(ValueError):
+    """The OS could not launch Podman for create."""
+
+
+class _CommandFailed(ValueError):
+    def __init__(self, code):
+        super().__init__("Podman command failed")
+        self.code = code
+
+
 class _StartFailed(ValueError):
     """An attached start returned nonzero. The container may have exited."""
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 def _podman(*args):
@@ -119,19 +138,27 @@ def _podman(*args):
         timeout = deadline - time.monotonic()
         if timeout <= 0:
             raise subprocess.TimeoutExpired(["podman", *args], 0)
-    result = subprocess.run(
-        ["podman", "--remote=false", *args], stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE if attached else subprocess.DEVNULL,
-        timeout=timeout)
+    info = args[0] == "info"
+    try:
+        result = subprocess.run(
+            ["podman", "--remote=false", *args], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE if attached or info else subprocess.DEVNULL,
+            timeout=timeout)
+    except FileNotFoundError:
+        if deadline is not None and args[0] == "create":
+            raise _CreateNotSpawned("Podman executable unavailable") from None
+        raise
     if result.returncode:
+        if (attached or info) and re.search(
+                rb"auth|login|credential|token|401|403|forbidden", result.stderr or b"", re.I):
+            raise ValueError("untrusted Podman failure")
         if args[:2] == ("start", "-a"):
             # Never treat an untrusted event stream or authentication error
             # as a plain process crash. Keep diagnostics out of the history.
-            if attached and (result.stdout or re.search(
-                    rb"auth|login|credential|token|401|403|forbidden", result.stderr or b"", re.I)):
+            if attached and result.stdout:
                 raise ValueError("untrusted start failure")
-            raise _StartFailed("Podman start failed")
-        raise ValueError("Podman command failed")
+            raise _StartFailed("Podman start failed", result.returncode)
+        raise _CommandFailed(result.returncode)
     return result.stdout.decode()
 
 
@@ -213,6 +240,12 @@ def _inspect_exit(cid, record, *, poll=False):
         if deadline is not None and state.get("Error"):
             raise ValueError("container runtime error")
         record.update(exit_status=status, exit_code=code)
+        if (deadline is not None and not poll and status == "created"
+                and state.get("StartedAt") == "0001-01-01T00:00:00Z"
+                and state.get("Error") == "" and state.get("Running") is False
+                and code == 0):
+            record["never_started"] = True
+            return
         if poll and deadline is not None:
             _remaining(deadline, cid)
         if status == "exited" and code is not None:
@@ -298,7 +331,7 @@ def _step(args, sources, prompt, record, hashes):
             try:
                 events = _podman("start", "-a", cid)
             except _StartFailed:
-                # Keep the original failure. Only verified exits authorize retry.
+                # Preserve the attach failure and collect independent execution evidence.
                 try:
                     _inspect_exit(cid, record)
                 except Exception:
@@ -325,15 +358,20 @@ def _step(args, sources, prompt, record, hashes):
             try:
                 _podman("rm", "-f", cid)
                 if controlled:
+                    record["cleanup_stage"] = "exists"
                     exists = subprocess.run(
                         ["podman", "--remote=false", "container", "exists", cid],
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL, timeout=300)
+                    record["cleanup_code"] = exists.returncode
                     if exists.returncode != 1:
                         raise ValueError("container removal unconfirmed")
                     record["cleanup_confirmed"] = True
-            except Exception:
+            except Exception as exc:
                 record["cleanup_failed"] = True
+                record.setdefault("cleanup_stage", "rm")
+                if isinstance(exc, _CommandFailed):
+                    record["cleanup_code"] = exc.code
                 if succeeded:
                     raise
             finally:
@@ -409,12 +447,20 @@ def _attempt(args, sources, prompt, record, manifest, validate):
     token = _deadline.set(deadline)
     try:
         response = _step(args, sources, prompt, record, manifest["files"])
+    except _CreateNotSpawned:
+        record.update(status="startup_failed", error_class="create_not_spawned",
+                      cleanup_required=False)
+        return None
     except subprocess.TimeoutExpired:
         if record.get("stage") not in ("start", "inspect"):
             raise
         record["status"] = "timeout"
         return None
-    except _StartFailed:
+    except _StartFailed as exc:
+        record["command_code"] = exc.code
+        if record.get("stage") == "start" and record.get("never_started") is True:
+            record.update(status="startup_failed", error_class="container_never_started")
+            return None
         code = record.get("exit_code")
         if (record.get("stage") != "start" or record.get("exit_status") != "exited"
                 or type(code) is not int or not 1 <= code <= 255 or code in (125, 126, 127)):
@@ -432,6 +478,7 @@ def _attempt(args, sources, prompt, record, manifest, validate):
     if ended >= deadline:
         record["status"] = "timeout"
         return None
+    record["stage"] = "validation"
     if not validate(response):
         record["status"] = "malformed"
         return None
@@ -470,6 +517,52 @@ def write_manifest(args, files, view_id=None):
     return manifest
 
 
+def _rootless():
+    return _podman("info", "--format", "{{.Host.Security.Rootless}}").strip() == "true"
+
+
+def _preflight(record):
+    record.update(stage="info", cleanup_required=False)
+    try:
+        rootless = _rootless()
+    except (_CommandFailed, OSError, subprocess.TimeoutExpired) as exc:
+        if isinstance(exc, _CommandFailed):
+            record.update(error_class="info_command_failed", exit_code=exc.code)
+        elif isinstance(exc, subprocess.TimeoutExpired):
+            record["error_class"] = "info_timeout"
+        else:
+            record["error_class"] = "info_os_error"
+        record["status"] = "startup_failed"
+        return False
+    if not rootless:
+        record["error_class"] = "rootless_unconfirmed"
+        raise ValueError("rootless Podman required")
+    record.update(stage="setup", cleanup_required=True)
+    return True
+
+
+def _cleanup_unconfirmed(record):
+    return record.get("cleanup_failed") or (
+        record.get("cleanup_required", True) and record.get("cleanup_confirmed") is not True)
+
+
+def _notification(args, manifest, attempts, reason):
+    revision = getattr(args, "revision", None) or manifest.get("revision")
+    cleanup = reason == "cleanup_unconfirmed"
+    return dict(
+        reason=reason, attempt_id=attempts[-1]["attempt_id"], step=len(attempts),
+        project=getattr(args, "project", None) or revision, revision=revision,
+        test_id=getattr(args, "test_id", None) or getattr(args, "root", None) or "review",
+        attempts=attempts, execution="failed", invariants="unknown", requirements="unknown",
+        owner="runtime",
+        impact=("コンテナが残っている可能性があり、レビューを停止しました。" if cleanup else
+                "再試行の上限に達し、レビュー結果を確定できませんでした。"),
+        recovery=("実行記録とコンテナ一覧を照合し、対象の停止と削除を確認してください。" if cleanup else
+                  "各試行の記録で失敗した段階と終了コードを確認し、原因を解消してください。"),
+        recommendation="実行環境の復旧と再実行の安全性を確認してから、同じ版でレビューをやり直してください。",
+    )
+
+
 def review_invoker(args, sources, manifest, *, validate=None):
     """Share two extra attempts across all prompts in one review."""
     if validate is None:
@@ -478,9 +571,14 @@ def review_invoker(args, sources, manifest, *, validate=None):
 
     step = 0
     retries = 2
+    attempts = []
+    stopped = None
+    check_info = manifest.get("_check_rootless", False)
 
     def invoke(prompt):
-        nonlocal step, retries
+        nonlocal step, retries, stopped, check_info
+        if stopped:
+            raise ValueError(stopped)
         while True:
             step += 1
             record = dict(started=_utc(), model=args.model, prompt_sha256=_digest(prompt.encode()),
@@ -490,28 +588,48 @@ def review_invoker(args, sources, manifest, *, validate=None):
                 if args.probe:
                     response = _step(args, sources, prompt, record, manifest["files"])
                 else:
-                    record.update(attempt_id=uuid4().hex, soft_wait=False, cleanup_confirmed=False)
-                    response = _attempt(args, sources, prompt, record, manifest, validate)
-                    if record["cleanup_confirmed"] is not True or record.get("cleanup_failed"):
+                    record.update(attempt_id=uuid4().hex, soft_wait=False,
+                                  cleanup_required=True, cleanup_confirmed=False)
+                    if check_info and not _preflight(record):
+                        response = None
+                    else:
+                        check_info = False
+                        response = _attempt(args, sources, prompt, record, manifest, validate)
+                    if _cleanup_unconfirmed(record):
                         raise ValueError("review cleanup unconfirmed")
                     if response is None:
                         if not retries:
                             notify = "retries_exhausted"
                             raise ValueError("review retries exhausted")
                         retries -= 1
-                        continue
-                record.update(response_sha256=_digest(response.encode()), status="completed")
-                return response
+                if args.probe or response is not None:
+                    record.update(response_sha256=_digest(response.encode()), status="completed")
+                    return response
+            except _CommandFailed as exc:
+                record.update(error_class="podman_command_failed", command_code=exc.code)
+                raise
             finally:
-                if (not args.probe and record.get("stage") != "setup"
-                        and (record.get("cleanup_failed") or record.get("cleanup_confirmed") is not True)):
+                if not args.probe and record.get("stage") != "setup" and _cleanup_unconfirmed(record):
                     notify = "cleanup_unconfirmed"
                     record["status"] = "failed"
+                if notify:
+                    stopped = notify
                 record["ended"] = _utc()
-                _save(args.output / f"step-{step}.json", record)
+                filename = f"step-{step}.json"
+                if not args.probe:
+                    record.setdefault("stage", "review")
+                    record.setdefault("error_class", None if record["status"] == "completed"
+                                      else record["status"])
+                    summary = {key: record.get(key) for key in (
+                        "attempt_id", "started", "ended", "stage", "status", "error_class",
+                        "exit_code", "command_code", "cleanup_stage", "cleanup_code",
+                        "cleanup_required", "cleanup_confirmed")}
+                    attempts.append(dict(summary, evidence=filename))
+                _save(args.output / filename, record)
                 if notify:
                     _save(args.output / "notification.json",
-                          dict(reason=notify, attempt_id=record["attempt_id"], step=step))
+                          _notification(args, manifest, attempts, notify))
+            _retry_wait()
 
     return invoke
 
@@ -573,7 +691,7 @@ def run_selected(args, files, view_id=None):
         auth = _auth(args.auth)
         if args.cli_dir in auth.parents or auth.parent in args.cli_dir.parents:
             raise ValueError("overlapping mounts")
-    if _podman("info", "--format", "{{.Host.Security.Rootless}}").strip() != "true":
+    if args.probe and not _rootless():
         raise ValueError("rootless Podman required")
     manifest = write_manifest(args, files, view_id)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
@@ -583,7 +701,7 @@ def run_selected(args, files, view_id=None):
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as stream:
                 stream.write(data)
-        invoke = review_invoker(args, sources, manifest)
+        invoke = review_invoker(args, sources, dict(manifest, _check_rootless=not args.probe))
         if args.probe:
             invoke("offline probe")
         else:

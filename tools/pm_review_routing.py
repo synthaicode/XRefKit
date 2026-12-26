@@ -10,6 +10,22 @@ from xrefkit.runtime_control.ledger import digest
 
 
 _SCOPE = ("project", "domain", "target_version", "rules_rev", "condition", "signal")
+_FAULTS = {
+    "A": ("timeout", "error", "malformed", "mismatch"),
+    "B": ("after_submit_silent", "after_poll_silent"),
+    "C": ("deny_read", "deny_commit"),
+}
+_FAULT_POLICY = {
+    "A": ("応答を確認できない場合の保留期限が未定です。",
+          "いつまで保留し、どの時点で受領状況を再照会しますか？",
+          "保留期限と再照会の間隔を決めてください。"),
+    "B": ("応答がない場合の待機時間と復旧条件が未定です。",
+          "応答をいつまで待ち、どの条件で復旧処理を始めますか？",
+          "配信記録を照合し、重複配信を防げる再開条件を決めてください。"),
+    "C": ("アクセス拒否を呼び出し元に伝える方法が未定です。",
+          "拒否時は例外を送出しますか、それともエラーを戻り値で返しますか？",
+          "呼び出し元が拒否を識別できる例外の型か戻り値を決めてください。"),
+}
 _REASONS = {
     "uncertain_phase": "処理状態が未確定です。",
     "outside_contract": "この観測結果に適用する判定ルールがありません。",
@@ -59,6 +75,8 @@ def _classify(kind, code, signal, evidence):
 def _guidance(kind, cause, condition, code):
     """Return the gap, next action and recommended check for the reader."""
     if cause == "requirements":
+        if condition in _FAULTS.get(kind, ()) and code in ("uncertain_phase", "outside_contract"):
+            return _FAULT_POLICY[kind]
         if code == "invalid_utf8_input":
             return ("UTF-8で表せない入力の扱いが未定です。",
                     "要件として入力を拒否しますか、それとも変換して保存しますか？",
@@ -142,6 +160,10 @@ def route(row, context, *, store=None):
     facts = _text(context.get("facts"))
     impact = _text(context.get("impact"))
     when = context.get("evaluated_at")
+    if (context.get("injected") is True and context.get("execution") == "completed"
+            and scope["signal"] == "execution_error" and scope["condition"] in _FAULTS.get(kind, ())
+            and code in ("uncertain_phase", "outside_contract")):
+        scope["signal"] = "policy_limit"
     complete = verdict == "unresolved" and all(scope.values()) and facts and impact and _positive(when)
     cause = _classify(kind, code, scope["signal"], evidence) if complete else "criteria"
     scope.update(kind=kind, reason=code, cause=cause)
@@ -165,6 +187,86 @@ def route(row, context, *, store=None):
                           action=f"判断「{knowledge['decision']}」を後続の判定担当者に伝えてください。",
                           recommendation="この判断に基づいて再評価し、合否を別途確認してください。")
     return ticket
+
+
+def _check(known, holds):
+    if not known:
+        return "unknown"
+    return "pass" if holds else "fail"
+
+
+def _snapshot(value):
+    # Reject Python-only values and keys that JSON would silently coerce.
+    if type(value) is dict:
+        return all(type(k) is str and _snapshot(v) for k, v in value.items())
+    if type(value) is list:
+        return all(_snapshot(v) for v in value)
+    return value is None or type(value) in (bool, int, float, str)
+
+
+def _preserved(before, after):
+    if type(before) is not dict or type(after) is not dict:
+        return "unknown"
+    try:
+        if _snapshot(before) and _snapshot(after):
+            return _check(True, _encode(before) == _encode(after))
+    except (ValueError, RecursionError):
+        pass
+    return "unknown"
+
+
+def _trial_checks(kind, observed):
+    def is_false(key):
+        value = observed.get(key)
+        return _check(type(value) is bool, value is False)
+
+    if kind == "A":
+        decision, receipts = observed.get("decision"), observed.get("receipts")
+        return dict(decision=_check(type(decision) is str, decision in ("open", "held")),
+                    no_removal=is_false("removed"),
+                    no_receipts=_check(type(receipts) is int, receipts == 0))
+    if kind == "B":
+        done, count, recovered = (observed.get(k) for k in ("done", "deliveries", "recovered"))
+        counted = type(count) is int
+        recovery_known = type(recovered) is bool
+        return dict(
+            deliveries=_check(counted, counted and 0 <= count <= 1),
+            completion=_check(type(done) is bool and counted, not done or count == 1),
+            recovered_done=_check(recovery_known and type(done) is bool,
+                                  not recovered or done),
+            recovered_delivery=_check(recovery_known and counted, not recovered or count == 1),
+        )
+    return dict(preserved=_preserved(observed.get("before"), observed.get("after")),
+                no_pending=is_false("pending"), no_success=is_false("success"))
+
+
+def evaluate_trial(row, context, *, store=None):
+    """Grade only observed safety properties of a completed, identified fault trial."""
+    context = context if isinstance(context, dict) else {}
+    execution = _text(context.get("execution"))
+    if execution not in ("completed", "failed"):
+        execution = "unknown"
+    result = dict(execution=execution, invariants="unknown", requirements="unknown",
+                  status="not_evaluated", checks={}, evidence=_text(context.get("evidence")),
+                  escalation=None)
+    if execution != "completed" or not result["evidence"] or not isinstance(row, dict):
+        return result
+    kind = _text(row.get("kind"))
+    observed = row.get("observed")
+    if (context.get("injected") is not True or context.get("condition") not in _FAULTS.get(kind, ())
+            or context.get("signal") not in ("execution_error", "policy_limit")
+            or row.get("verdict") != "unresolved" or type(observed) is not dict
+            or row.get("reasons") not in (["uncertain_phase"], ["outside_contract"])):
+        return result
+    ticket = route(row, context, store=store)
+    result["escalation"] = ticket
+    if ticket["owner"] != "requirements_owner":
+        return result
+    checks = _trial_checks(kind, observed)
+    values = checks.values()
+    grade = "fail" if "fail" in values else "unknown" if "unknown" in values else "pass"
+    result.update(checks=checks, invariants=grade, status="evaluated")
+    return result
 
 
 def _validate_ticket(ticket):
