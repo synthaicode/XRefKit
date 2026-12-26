@@ -94,6 +94,7 @@ def test_injected_trial(kind, condition, variation):
     assert re.search(QUESTIONS[kind], ticket["question"].replace(ctx["facts"], ""), re.I)
     legacy = {k: v for k, v in ctx.items() if k not in ("execution", "injected")}
     assert routing.route(row, legacy)["owner"] == "runtime"
+    assert routing.route(row, dict(ctx, execution="completed", injected=False))["owner"] == "runtime"
 
 
 @pytest.mark.parametrize("key", ["ai", "expected", "previous"])
@@ -184,6 +185,16 @@ def test_no_pass_without_execution_and_evidence(key, value):
         assert "pass" not in result["checks"].values()
 
 
+def test_failed_execution_does_not_grade_violation():
+    row, ctx = trial("A")
+    row["observed"]["removed"] = True
+    ctx.update(execution="failed", facts=json.dumps(row["observed"]))
+    result = evaluate(row, ctx)
+    assert result["status"] == "not_evaluated"
+    assert result["invariants"] == result["requirements"] == "unknown"
+    assert set(result["checks"].values()) <= {"unknown"}
+
+
 # Exercise the subprocess boundary using the shared Windows-safe mount fixture.
 ZERO = "0001-01-01T00:00:00Z"
 CREATED = dict(Status="created", StartedAt=ZERO, Error="", ExitCode=0, Running=False)
@@ -225,6 +236,8 @@ def live(adapter, monkeypatch):
             if isinstance(fault, Exception):
                 raise fault
             code, stdout, stderr = fault
+            if op == "start":
+                a.polls = 0
             return subprocess.CompletedProcess(cmd, code, stdout, stderr)
         result = a.run(cmd, **kw)
         if op == "inspect" and a.polls and a.plan.get("wrong_id"):
