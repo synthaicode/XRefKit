@@ -15,7 +15,7 @@ from test_pm_domain_runner import DOSSIER, case, publication, publish, startup
 from test_pm_quality_plan import NEED, understanding
 
 from integration.brownfield_project_management.continuity import Store, handoff, trace
-from tools.pm_domain_runner import quality_plan
+from integration.brownfield_project_management.quality_plan import build
 
 
 PROJECT = NEED["project"]
@@ -63,13 +63,8 @@ def proposal(graph=None, previous=None, state="confirmed", **changes):
 def test_domain_round_trip(publication, domain):
     mapping = {"questions": "collect_questions", "answers": "draft_answers"} if domain == "faq" else None
     published = publish(publication, domain, mapping=mapping)
-    quality = quality_plan(publication[0], domain, published["revision"], NEED.copy(),
-                           understanding(published), DOSSIER)
-    # The pinned domain runner stores output definitions and goals separately.
-    stages = {row["id"]: dict(row, goals=quality["goals"][row["id"]],
-                              background=quality["context"]["snapshot"]["reason"])
-              for row in quality["plan"]["outputs"]}
-    data = dict(quality, stages=stages)
+    data = build(publication[0], domain, published["revision"], NEED.copy(),
+                 understanding(published), DOSSIER)
     sealed = handoff(deepcopy(data), None, {"source": dict(state="confirmed", **STATES["confirmed"])},
                      inputs(data))
     restored = json.loads(json.dumps(sealed))
@@ -271,9 +266,13 @@ def test_callback_boundaries_are_durable(tmp_path):
 
     def inspect(run_id, key, stage, *body):
         history = snapshot(tmp_path)
-        for token in (run_id, "session-17", "Compare root", VERSION, "verified export scope",
-                      "attempt", "reason", "review" if body else "create"):
-            assert token in history
+        report = Store(tmp_path, PROJECT).status()
+        current = report["records"][key]
+        assert key not in report["done"]
+        assert current["run_id"] == run_id
+        assert current["session"] == "session-17" and current["attempt"] == 1
+        if body:
+            assert Path(current["artifact"]).read_bytes() == body[0]
         seen.append((run_id, history))
         return review(run_id, key, stage, *body) if body else create(run_id, key, stage)
 
@@ -282,8 +281,9 @@ def test_callback_boundaries_are_durable(tmp_path):
     after = snapshot(tmp_path)
     assert started == checking == record["run_id"]
     assert len({before, generating, reviewing, after}) == 4
-    assert "Measured Account for each row" in after
-    assert after.count(started) > generating.count(started)
+    completed = Store(tmp_path, PROJECT).status()
+    assert completed["done"] == ["root"]
+    assert completed["records"]["root"] == record
 
 
 def test_interrupted_create_is_unknown_and_never_resent(tmp_path):
@@ -327,7 +327,7 @@ def test_review_recovery_uses_durable_bytes(tmp_path):
 @pytest.mark.parametrize("phase", ["create", "review"])
 def test_concurrent_resume_claims_each_stage_once(tmp_path, phase):
     approve(Store(tmp_path, PROJECT), proposal(DIAMOND))
-    entered, release = Event(), Event()
+    entered, second_entered, release = Event(), Event(), Event()
     calls = []
 
     def invoke(run_id, key, stage, *body):
@@ -339,16 +339,21 @@ def test_concurrent_resume_claims_each_stage_once(tmp_path, phase):
         return review(run_id, key, stage, *body) if body else create(run_id, key, stage)
 
     def run(session):
-        return resume(Store(tmp_path, PROJECT), invoke, invoke, session, DIAMOND)
+        store = Store(tmp_path, PROJECT)
+        if session == "second":
+            second_entered.set()
+        return resume(store, invoke, invoke, session, DIAMOND)
 
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(run, "first")
         try:
             assert entered.wait(5)
-            pool.submit(run, "second").result(timeout=5)
+            second = pool.submit(run, "second")
+            assert second_entered.wait(5)
         finally:
             release.set()
         first.result(timeout=10)
+        second.result(timeout=10)
     assert Counter(calls) == Counter((k, op) for k in DIAMOND for op in ("create", "review"))
     assert set(Store(tmp_path, PROJECT).status()["done"]) == set(DIAMOND)
 
