@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from xrefkit_skills_project_management import process, schedule
 
-from tools.brownfield_document_plan import import_plan, learn, plan, ready
+from tools.pm_document_plan import import_plan, learn, plan, ready
 
 
 ROOT = Path(__file__).resolve().parents[1]
