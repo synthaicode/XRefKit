@@ -181,7 +181,7 @@ def test_target_prefix(profile, source, text, expected):
 
 
 @pytest.mark.parametrize("req", [
-    request(TABLE, "P3c"), request(GUIDE, "unknown"), request("*", "残余リスク"),
+    request(TABLE, "P3c"), request(GUIDE, "月面基地の建設"), request("*", "残余リスク"),
     request() | {"goal": "design"}, request() | {"version": " "},
     request() | {"project": 1}, request("missing.md"),
 ])
@@ -349,7 +349,20 @@ def test_native_dispatch(tmp_path, profile, metadata):
 
 
 def test_human_judgment_is_only_proposed(tmp_path, profile, metadata):
-    result = plan(profile, request(FLOW, "人が限定運用の可否を判断"), [])
+    req = request(FLOW, "人が限定運用の可否を判断")
+    receipts = [receipt(profile, key) for key in index(plan(profile, req, [])["outputs"])
+                if key != "H"]
+    result = plan(profile, req, receipts)
     assert index(result["outputs"])["H"]["action"] == "create"
-    _, master, _ = proposal(tmp_path, result, metadata)
-    assert "H" in {step["task"] for step in master["execution_order"]}
+    pin, master, _ = proposal(tmp_path, result, metadata)
+    assert [step["task"] for step in master["execution_order"]] == ["H"]
+    process.record(tmp_path, "approve", dict(
+        plan_hash=pin, previous=None, reason="synthetic review",
+        decisions=[dict(id="owner", record_ref="synthetic/process")]))
+
+    def runner(job):
+        pytest.fail(f"Master approval dispatched human judgment {job['task']}")
+
+    process.advance(tmp_path, DAY, runner)
+    judgment, = process.status(tmp_path, DAY)["tasks"]
+    assert judgment["task"] == "H" and judgment["status"] != "done"
