@@ -6,6 +6,7 @@ claims and citation metadata only, and do not establish execution behavior.
 """
 
 import ast
+import re
 from copy import deepcopy
 from types import MappingProxyType
 
@@ -29,6 +30,8 @@ _EFFECT = set("""
     send sendall post put publish submit commit finish finalize finalise close
     seal settle decide accept reject confirm record terminate kill stop
 """.split())
+_COMPLETION = {"done", "retry", "mark_complete", "acknowledge", "requeue"}
+_SQL_CALLS = {"execute", "executemany", "executescript"}
 _PURE = set("""
     Path len range enumerate zip sorted reversed min max sum abs all any
     str int float bool bytes list set tuple dict isinstance type repr
@@ -45,7 +48,7 @@ def _call_kind(call, aliases):
     name = name.lower().strip("_")
     if name in _WAIT or name.startswith("wait_"):
         return "wait"
-    if _EFFECT.intersection(name.split("_")):
+    if name in _COMPLETION or _EFFECT.intersection(name.split("_")):
         return "irreversible"
 
     if name == "open":
@@ -58,7 +61,7 @@ def _call_kind(call, aliases):
             if set(mode.value) <= set("rwaxbt+") and set(mode.value) & set("wax+"):
                 return "irreversible"
 
-    if name in ("execute", "executemany", "executescript") and call.args:
+    if name in _SQL_CALLS and call.args:
         sql = call.args[0]
         if isinstance(sql, ast.JoinedStr) and sql.values:
             sql = sql.values[0]
@@ -77,6 +80,47 @@ def _call_kind(call, aliases):
                     if "wait" in words:
                         return "wait"
     return "external"
+
+
+def _may_skip_write(call):
+    sql = call.args[0]
+    if not isinstance(sql, ast.Constant) or not isinstance(sql.value, str):
+        return False
+    # Ignore keywords inside SQL string literals and comments.
+    statement = re.sub(r"'(?:''|[^'])*'|--[^\n]*|/\*.*?\*/", " ", sql.value, flags=re.S)
+    statement = " ".join(statement.upper().split())
+    if statement.startswith("INSERT "):
+        return statement.startswith("INSERT OR IGNORE ") or bool(
+            re.search(r"\bON CONFLICT\b.*\bDO NOTHING\b", statement)
+        )
+    return bool(re.match(r"(?:UPDATE|DELETE) .*\bWHERE\b", statement))
+
+
+def _success_paths(body, calls, success=False):
+    """Collect calls followed by literal success on every normal continuation."""
+    for node in reversed(body):
+        if isinstance(node, ast.Return):
+            success = isinstance(node.value, ast.Constant) and node.value.value is True
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            success = _success_paths(node.body, calls, success)
+        elif isinstance(node, ast.If):
+            if isinstance(node.test, ast.Constant):
+                branch = node.body if node.test.value else node.orelse
+                success = _success_paths(branch, calls, success)
+            else:
+                left = _success_paths(node.body, calls, success)
+                right = _success_paths(node.orelse, calls, success)
+                success = left and right
+        elif isinstance(node, (ast.Raise, ast.Break, ast.Continue, ast.For, ast.AsyncFor,
+                               ast.While, ast.Try, ast.Match)):
+            success = False
+        elif success and isinstance(node, (ast.Expr, ast.Assign, ast.AnnAssign)):
+            value = node.value
+            if isinstance(value, ast.Await):
+                value = value.value
+            if isinstance(value, ast.Call):
+                calls.add(value)
+    return success
 
 
 # Unknown calls belong in inventory. Only recognized observations seed flow.
@@ -117,6 +161,7 @@ class _Flow:
         self.inventory = inventory
         self.selected = selected
         self.aliases = aliases.copy()
+        self.before_success = set()
 
     def site(self, node, kind, dependent=False):
         if kind:
@@ -176,9 +221,12 @@ class _Flow:
             dependent |= ast.unparse(node) in names
         if isinstance(node, ast.Call):
             kind = _call_kind(node, self.aliases)
-            self.site(node, kind, guard or dependent)
             name = self.name(node.func).lower().strip("_")
-            if kind == "external" and name in _OBSERVATIONS:
+            silent = (node in self.before_success and name in _SQL_CALLS
+                      and kind == "irreversible" and _may_skip_write(node))
+            self.site(node, kind, guard or dependent or silent)
+            # A submission is an effect, and its response can drive later effects.
+            if name == "submit" or (kind == "external" and name in _OBSERVATIONS):
                 return True
             if kind == "wait" or name in ("print", "debug", "info", "warning", "log"):
                 return False
@@ -206,10 +254,18 @@ class _Flow:
                     self.aliases[item.asname or item.name] = item.name
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 scope = _Flow(self.filename, self.inventory, self.selected, self.aliases)
+                _success_paths(node.body, scope.before_success)
                 scope.block(node.body, set())
             elif isinstance(node, (ast.If, ast.While, ast.For, ast.AsyncFor)):
                 if isinstance(node, (ast.If, ast.While)):
                     self.site(node, "state")
+                    if isinstance(node, ast.If) and isinstance(node.test, ast.Constant):
+                        branch = node.body if node.test.value else node.orelse
+                        result = self.block(branch, names, guard)
+                        if not result:
+                            return None
+                        names, guard = result
+                        continue
                     test = self.expr(node.test, names, guard)
                 else:
                     test = self.expr(node.iter, names, guard)
