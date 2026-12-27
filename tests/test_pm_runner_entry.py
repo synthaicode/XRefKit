@@ -41,12 +41,19 @@ def runner(monkeypatch):
                       (subprocess, "Popen")]:
         monkeypatch.setattr(obj, name, forbidden)
     stub = ModuleType("tools.pm_formal_runner")
-    env = SimpleNamespace(now=100, calls=[], result=dict(
-        status="completed", provenance="offline", verdict="pass"))
+    env = SimpleNamespace(now=100, calls=[], overrides={}, omit=None)
     monkeypatch.setattr(time, "time", lambda: env.now)
 
     def dispatch(state, plan, root, *, options, invoke):
         env.calls.append((state, deepcopy(plan), root, options, invoke))
+        provenance = "offline-injected" if invoke is not None else "live-podman"
+        if plan["view"] == "T10":
+            provenance = "deterministic"
+        env.result = {key: plan[key] for key in ("attempt_id", "project", "revision", "view")}
+        env.result.update(status="completed", provenance=provenance, verdict="pass")
+        env.result.update(env.overrides)
+        if env.omit is not None:
+            del env.result[env.omit]
         return deepcopy(env.result)
 
     stub.dispatch = dispatch
@@ -79,11 +86,14 @@ def test_usage(runner):
     assert ("execute" in doc and "authorize" in doc) or ("pm_runner_entry" in doc and "--" in doc)
 
 
-@pytest.mark.parametrize("view", ["D"] + [f"T{i:02}" for i in range(1, 11)])
-def test_candidate_and_replay(tmp_path, runner, view):
+@pytest.mark.parametrize("view,invoke", [
+    ("D", forbidden), *((f"T{i:02}", forbidden) for i in range(1, 10)),
+    ("T01", None), ("T10", None),
+])
+def test_candidate_and_replay(tmp_path, runner, view, invoke):
     state, order, root = prepare(tmp_path, view)
     original = deepcopy(order)
-    options, invoke = (None, None) if view == "T10" else (object(), forbidden)
+    options = None if view == "T10" else object()
     seen = []
     copies = []
 
@@ -105,16 +115,54 @@ def test_candidate_and_replay(tmp_path, runner, view):
         assert seen == [(i, original), (i + 1, original)]
         seen.clear()
         assert runner.calls == [(state, original["plan"], root, options, invoke)] * (i + 1)
-        for key, value in runner.result.items():
-            assert result[key] == value
+        assert runner.result.items() <= result.items()
         assert not any(result.get(k) for k in ("accepted", "pm_accepted", "pm_acceptance"))
 
 
 def test_dispatch_hold(tmp_path, runner):
     args = prepare(tmp_path)
-    runner.result.update(status="hold", verdict=None)
+    runner.overrides.update(status="hold", verdict=None)
     held(runner.entry.execute(*args, authorize=allow))
     assert runner.calls == [(args[0], args[1]["plan"], args[2], None, None)]
+
+
+@pytest.mark.parametrize("field,other", [
+    ("attempt_id", "try-2"), ("project", "another"), ("revision", "cd" * 20),
+    ("view", "T02"),
+])
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "mismatch"])
+def test_unbound_identity(tmp_path, runner, field, other, missing):
+    args = prepare(tmp_path)
+    if missing:
+        runner.omit = field
+    else:
+        runner.overrides[field] = other
+    held(runner.entry.execute(*args, authorize=allow))
+    assert len(runner.calls) == 1
+
+
+@pytest.mark.parametrize("view,invoke,wrong", [
+    ("T01", None, "offline-injected"),
+    ("T01", forbidden, "live-podman"),
+    ("T10", None, "live-podman"),
+])
+@pytest.mark.parametrize("case", ["missing", "mismatch", "offline"])
+def test_unbound_provenance(tmp_path, runner, view, invoke, wrong, case):
+    args = prepare(tmp_path, view)
+    if case == "missing":
+        runner.omit = "provenance"
+    else:
+        runner.overrides["provenance"] = wrong if case == "mismatch" else "offline"
+    held(runner.entry.execute(*args, invoke=invoke, authorize=allow))
+    assert len(runner.calls) == 1
+
+
+@pytest.mark.parametrize("options,invoke", [(object(), None), (None, forbidden)])
+def test_t10_rejects_runner_inputs(tmp_path, runner, options, invoke):
+    args = prepare(tmp_path, "T10")
+    with pytest.raises(ValueError):
+        runner.entry.execute(*args, options=options, invoke=invoke, authorize=allow)
+    assert not runner.calls
 
 
 @pytest.mark.parametrize("path,value", [
