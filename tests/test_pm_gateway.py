@@ -120,3 +120,12 @@ def test_uncertain_replay(tmp_path, worker):
     pm.hook(tmp_path, EVENT.copy())
     pm.evaluate(tmp_path, META, NEW)
     worker.assert_called_once()
+
+
+def test_denied_worker_replay(tmp_path, worker):
+    worker.side_effect = [dict(status="denied"), worker.return_value]
+    pm.hook(tmp_path, EVENT.copy())
+    assert pm.evaluate(tmp_path, META, NEW)["status"] in BLOCKED
+    pm.hook(tmp_path, EVENT.copy())
+    pm.evaluate(tmp_path, META, NEW)
+    worker.assert_called_once()
