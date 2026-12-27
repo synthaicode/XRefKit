@@ -408,3 +408,65 @@ def test_invalid_audit_evidence(audit, monkeypatch, when, field):
         alter()
     durable_hold(state, plan)
     spy.assert_called_once()
+
+
+@pytest.mark.parametrize("same_id", [True, False])
+def test_simultaneous_reservations(tmp_path, monkeypatch, same_id):
+    from threading import Barrier
+
+    plan, root, state = stage(tmp_path)
+    plans = [plan, deepcopy(plan) if same_id else dict(plan, attempt_id="competing")]
+    start, finished = Barrier(2), Event()
+    execute = intercept(monkeypatch)
+    launches = []
+
+    def race(i):
+        def invoke(prompt):
+            launches.append(i)
+            assert finished.wait(15)
+            return json.dumps(finish(plans[i]))
+
+        start.wait(timeout=10)
+        try:
+            return runner.dispatch(state, plans[i], root, invoke=invoke)
+        except ValueError:
+            return None
+        finally:
+            finished.set()
+
+    with ThreadPoolExecutor(2) as pool:
+        rows = list(pool.map(race, range(2)))
+    execute.assert_called_once()
+    winner, = launches
+    completed(rows[winner], state, plans[winner], "pass", "offline-injected")
+    other = rows[1 - winner]
+    if other is not None:
+        assert same_id and other["attempt_id"] == plan["attempt_id"]
+
+
+def test_exhausted_retries_release_slot_and_preserve_incidents(live):
+    plan, root, state, opts, simulate = live
+    plans = [plan, dict(plan, attempt_id="try-2")]
+
+    def reasons(issues):
+        return sorted((issue["attempt_id"], issue["reason"]) for issue in issues)
+
+    for job in plans:
+        opts.output = state / job["attempt_id"]
+        calls = simulate("timeout", "timeout", "timeout")
+        row = runner.dispatch(state, job, root, options=opts)
+        held(row)
+        assert len(calls) == len(row["steps"]) == 3
+        assert all(step["cleanup_confirmed"] for step in row["steps"])
+
+    expected = reasons(runner.incidents(state))
+    assert [key for key, _ in expected] == sorted(job["attempt_id"] for job in plans)
+    assert all(reason.strip() for _, reason in expected)
+    for _ in range(2):
+        for job in plans:
+            held(runner.recover(state, job["attempt_id"]))
+            assert reasons(runner.incidents(state)) == expected
+    for job in plans:
+        recovered, issues = restart("recover", state, job, root)
+        held(recovered)
+        assert reasons(issues) == expected
