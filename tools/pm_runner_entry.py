@@ -121,11 +121,10 @@ def execute(state: Path, order: dict, root: Path, *, options=None, invoke=None, 
                                  options=options, invoke=invoke)
         if not _allowed(db, key, order, authorize):
             return hold
-        # The synthetic dispatcher uses "offline" for every view and mode.
-        if type(result) is not dict or result.get("provenance") not in (mode, "offline"):
+        if type(result) is not dict or result.get("provenance") != mode:
             return hold
-        if any(result[k] != order["plan"][k] for k in ("attempt_id", "project", "revision", "view")
-               if k in result):
+        if any(k not in result or result[k] != order["plan"][k]
+               for k in ("attempt_id", "project", "revision", "view")):
             return hold
         if result.get("status") not in ("completed", "hold"):
             return hold
