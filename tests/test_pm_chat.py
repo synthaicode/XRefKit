@@ -268,3 +268,18 @@ def test_repository_binding(home, repository, isolated, monkeypatch):
     refused(pm_chat.turn(home, A, "continue", p))
     refused(pm_chat.turn(home, A, "t10", p))
     execute.assert_not_called()
+
+
+def test_revision_binding(home, repository, isolated, monkeypatch):
+    repo, _, _ = repository
+    p = new(home)
+    (repo / "second.txt").write_text("second\n", encoding="utf-8")
+    git(repo, "add", ".")
+    revision = commit(repo)
+    allow(home, A, run={p: grant()})
+    provision(home, dict(load(home / "policy.json"), revision=revision))
+    execute = Mock(wraps=entry.execute)
+    monkeypatch.setattr(entry, "execute", execute)
+    refused(pm_chat.turn(home, A, "continue", p))
+    refused(pm_chat.turn(home, A, "t10", p))
+    execute.assert_not_called()
