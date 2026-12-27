@@ -33,3 +33,4 @@ xrefkit = ["resources/**/*", "skill_knowledge_audit.html", "pm_progress_view.htm
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+python_files = ["test_*.py", "*_test.py", "mcp_*.py"]
