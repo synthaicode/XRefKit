@@ -28,6 +28,7 @@ case before running it and retain select access. All runs need a run grant.
 Preserve .chat and runner across restarts. A verdict is only review evidence.
 """
 
+import json
 from pathlib import Path
 import sys
 
@@ -37,8 +38,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import pm_chat
 
 
-def _identity(meta, name, alias):
+def _unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate metadata key")
+    return obj
+
+
+def _identity(meta, nested, name, alias, nested_name, *, require_top=False):
     values = [meta[key] for key in (name, alias) if key in meta]
+    if require_top and not values:
+        raise ValueError("missing top-level identity")
+    if nested_name in nested:
+        values.append(nested[nested_name])
     if not values or any(type(value) is not str or not value.strip()
                          or value != values[0] for value in values):
         raise ValueError("missing or conflicting metadata")
@@ -56,12 +68,23 @@ def main():
         """Start a new case with scope, continue a case, or request t10."""
         try:
             meta = ctx.request_context.meta.model_dump()
-            chat = pm_chat._uuid(_identity(meta, "threadId", "codex/thread-id"))
-            turn_id = _identity(meta, "turnId", "codex/turn-id")
+            nested = meta.get("x-codex-turn-metadata", {})
+            if isinstance(nested, str):
+                nested = json.loads(nested, object_pairs_hook=_unique_object)
+            if not isinstance(nested, dict):
+                raise ValueError("invalid turn metadata")
+            chat = pm_chat._uuid(_identity(
+                meta, nested, "threadId", "codex/thread-id", "thread_id", require_top=True
+            ))
+            turn_id = _identity(meta, nested, "turnId", "codex/turn-id", "turn_id")
+            sandbox_mode = nested.get("sandbox_mode")
         except Exception:
             return dict(action=action, status="denied")
         result = pm_chat.turn(home, chat, action, case, scope)
-        return dict(result, chat=chat, turn_id=turn_id, action=action)
+        response = dict(result, chat=chat, turn_id=turn_id, action=action)
+        if type(sandbox_mode) is str and sandbox_mode.strip():
+            response["sandbox_mode"] = sandbox_mode
+        return response
 
     server.run(transport="stdio")
 
