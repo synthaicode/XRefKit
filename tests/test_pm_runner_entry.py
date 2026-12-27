@@ -83,7 +83,7 @@ def test_usage(runner):
 def test_candidate_and_replay(tmp_path, runner, view):
     state, order, root = prepare(tmp_path, view)
     original = deepcopy(order)
-    options = object()
+    options, invoke = (None, None) if view == "T10" else (object(), forbidden)
     seen = []
     copies = []
 
@@ -98,13 +98,13 @@ def test_candidate_and_replay(tmp_path, runner, view):
         return True
 
     for i in range(2):
-        result = runner.entry.execute(state, order, root, options=options, invoke=forbidden,
+        result = runner.entry.execute(state, order, root, options=options, invoke=invoke,
                                       authorize=authorize)
         assert order == original
         assert len({id(c) for c in copies}) == 2 * (i + 1)
         assert seen == [(i, original), (i + 1, original)]
         seen.clear()
-        assert runner.calls == [(state, original["plan"], root, options, forbidden)] * (i + 1)
+        assert runner.calls == [(state, original["plan"], root, options, invoke)] * (i + 1)
         for key, value in runner.result.items():
             assert result[key] == value
         assert not any(result.get(k) for k in ("accepted", "pm_accepted", "pm_acceptance"))
