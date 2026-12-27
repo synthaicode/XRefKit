@@ -1,3 +1,6 @@
+<!-- xid: 8EFA6F75102F -->
+<a id="xid-8EFA6F75102F"></a>
+
 # PM・Python審査の統合計画 v9.10 ｜ 進捗と残作業
 
 2026年12月26日　隔離版 codex/special-judgment、実装基準 1d28663936fbed24a6400faaa8c09a2e49e82140

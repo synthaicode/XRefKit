@@ -1,3 +1,6 @@
+<!-- xid: E304F0DBDCD2 -->
+<a id="xid-E304F0DBDCD2"></a>
+
 # 02　統合設計 v9.10 ｜ AI実行制御と観点別審査
 
 [現在地](README.md) ／ [検証条件](03-tests.md) ／ [実装順序](04-plan.md)
