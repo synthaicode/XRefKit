@@ -147,14 +147,10 @@ def main():
                 meta, nested, "threadId", "codex/thread-id", "thread_id", require_top=True
             ))
             turn_id = _identity(meta, nested, "turnId", "codex/turn-id", "turn_id")
-            sandbox_mode = nested.get("sandbox_mode")
         except Exception:
             return dict(action=action, status="denied")
         result = _run_worker(home, chat, action, case, scope)
-        response = dict(result, chat=chat, turn_id=turn_id, action=action)
-        if type(sandbox_mode) is str and sandbox_mode.strip():
-            response["sandbox_mode"] = sandbox_mode
-        return response
+        return dict(result, chat=chat, turn_id=turn_id, action=action)
 
     server.run(transport="stdio")
 
