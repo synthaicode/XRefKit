@@ -6,11 +6,13 @@ import re
 import subprocess
 import sys
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
+from test_pm_review_runner import hostile_git, isolated_git, verify_repo
 from tools import pm_audit_views as audit
 
 
@@ -46,8 +48,25 @@ def git(repo, *args, data=b""):
 
 @pytest.fixture(scope="module")
 def pinned(tmp_path_factory):
-    repo = tmp_path_factory.mktemp("audit repo")
+    workspace = tmp_path_factory.mktemp("audit repo")
+    with isolated_git(workspace):
+        yield make_pinned(workspace)
+
+
+@pytest.mark.parametrize("mode", ["worktree", "index"])
+def test_inherited_git(tmp_path, mode):
+    with hostile_git(mode), isolated_git(tmp_path):
+        pinned = make_pinned(tmp_path)
+        plan = batch("T01")
+        files = audit.prepare(*pinned, plan)["T01"]["files"]
+        assert files == {name: BLOBS[name] for name in plan["T01"]["files"]}
+
+
+def make_pinned(workspace):
+    repo = workspace / "repo"
+    repo.mkdir()
     git(repo, "init", "-q")
+    verify_repo(repo, partial(git, repo))
     for name, body in BLOBS.items():
         path = repo / name
         path.parent.mkdir(exist_ok=True)

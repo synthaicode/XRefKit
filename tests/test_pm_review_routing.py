@@ -379,42 +379,49 @@ def test_identity_and_validity_ports(path, monkeypatch):
 
 @pytest.mark.parametrize("field", ["decision", "revision"])
 def test_tampered_sqlite_value(path, field):
-    _, authority, _, saved = seed(path)
-    target = DECISION if field == "decision" else saved[field]
-    replacement = "改ざん" if isinstance(target, str) else target + 1
-    # Discover scalar or JSON storage without prescribing table or column names.
-    with closing(sqlite3.connect(path)) as db, db:
-        tables = db.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        for (name,) in tables.fetchall():
-            if name.startswith("sqlite_"):
-                continue
-            table = '"' + name.replace('"', '""') + '"'
-            rows = db.execute(f"SELECT * FROM {table}")
-            for row in rows:
-                for (column, *_), value in zip(rows.description, row):
-                    if value == target:
-                        if isinstance(target, int) and "rev" not in column.lower():
-                            continue
-                        changed = replacement
-                    elif isinstance(value, (bytes, str)):
-                        try:
-                            payload = json.loads(value)
-                        except (ValueError, UnicodeError):
-                            continue
-                        if not isinstance(payload, dict) or payload.get(field) != target:
-                            continue
-                        payload[field] = replacement
-                        changed = json.dumps(payload, ensure_ascii=False)
-                        if isinstance(value, bytes):
-                            changed = changed.encode()
-                    else:
-                        continue
-                    key = '"' + column.replace('"', '""') + '"'
-                    db.execute(f"UPDATE {table} SET {key}=? WHERE {key}=?", (changed, value))
-                    db.commit()
-                    fresh(checked(phase(), CONTEXT, routing.KnowledgeStore(path, authority)))
-                    return
-    pytest.skip(f"No directly editable scalar or JSON {field} in this SQLite layout")
+    store, authority, ticket, saved = seed(path)
+    reused = checked(phase(), CONTEXT, store)
+    assert reused["status"] == "reused"
+    assert reused["knowledge"].items() >= saved.items()
+    assert reused["knowledge"]["decision"] == DECISION
+    original = receipt(ticket)
+    rid = original["receipt_id"]
+
+    def read_one(db):
+        db.row_factory = sqlite3.Row
+        rows = db.execute("SELECT * FROM review_decisions WHERE receipt_id=?", (rid,)).fetchall()
+        assert len(rows) == 1
+        return dict(rows[0])
+
+    replacement = "改ざん"
+    with closing(sqlite3.connect(path)) as db:
+        before = read_one(db)
+        assert json.loads(before["receipt"]) == original
+        assert before["revision"] == saved["revision"]
+        if field == "decision":
+            column = "receipt"
+            changed = json.dumps(dict(original, decision=replacement),
+                                 sort_keys=True, ensure_ascii=False)
+        else:
+            column = "revision"
+            changed = replacement
+        assert changed != before[column]
+        update = db.execute(
+            f"UPDATE review_decisions SET {column}=? WHERE receipt_id=? AND {column}=?",
+            (changed, rid, before[column]),
+        )
+        assert update.rowcount == 1
+        db.commit()
+
+    with closing(sqlite3.connect(path)) as db:
+        after = read_one(db)
+        assert after == {**before, column: changed}
+        if field == "decision":
+            assert json.loads(after["receipt"]) == dict(original, decision=replacement)
+        else:
+            assert after["revision"] == replacement
+    assert authority.return_value == original
+    fresh(checked(phase(), CONTEXT, routing.KnowledgeStore(path, authority)))
 
 
 def test_reject_receipt_for_another_project(path):

@@ -13,7 +13,6 @@ from pathlib import Path
 import re
 import sqlite3
 from subprocess import SubprocessError
-import sys
 from tempfile import TemporaryDirectory
 
 from tools import pm_review_podman as runner
@@ -149,7 +148,7 @@ class SpecialHost:
                       call_sha256=digest(call_id), prompt_sha256=sha256(prompt.encode()).hexdigest(),
                       files=hashes, cli_sha256=runner.CLI_SHA, image=runner.IMAGE)
         self.audit.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with TemporaryDirectory(dir="/tmp" if sys.platform == "linux" else None) as tmp:
+        with TemporaryDirectory() as tmp:
             sources = Path(tmp).resolve(strict=True)
             for name, data in files.items():
                 (sources / name).write_bytes(data)

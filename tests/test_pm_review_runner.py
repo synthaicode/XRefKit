@@ -1,12 +1,117 @@
 import json
+import os
 import re
+import shlex
 import subprocess
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.pm_review_podman import read_result, validate_mounts
 from tools.pm_review_runner import run, select
+
+
+def clean_environment():
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+
+
+@contextmanager
+def isolated_git(workspace):
+    workspace = workspace.resolve()
+    hooks, template = workspace / "hooks", workspace / "template"
+    hooks.mkdir()
+    template.mkdir()
+    env = dict(clean_environment(), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CEILING_DIRECTORIES=str(workspace.parent), GIT_TEMPLATE_DIR=str(template),
+               GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath",
+               GIT_CONFIG_VALUE_0=hooks.as_posix())
+    with patch.dict(os.environ, env, clear=True):
+        yield
+
+
+def verify_repo(repo, git):
+    root = repo.resolve(strict=True)
+    metadata = root / ".git"
+    index = metadata / "index"
+    for args, expected in [
+        (("--show-toplevel",), root),
+        (("--absolute-git-dir",), metadata),
+        (("--git-path", "index"), index),
+    ]:
+        actual = (root / git("rev-parse", *args)).resolve()
+        if actual != expected:
+            raise AssertionError(f"Git resolved {actual}, expected {expected}")
+
+
+@contextmanager
+def hostile_git(mode):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        repo, empty = root / "sentinel", root / "empty"
+        repo.mkdir()
+        empty.mkdir()
+        env = dict(clean_environment(), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_TEMPLATE_DIR=str(empty), GIT_CEILING_DIRECTORIES=str(root))
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Sentinel", "-c", "user.email=test@example.invalid",
+                 "-c", f"core.hooksPath={empty.as_posix()}", *args], cwd=repo, env=env,
+            ).decode().strip()
+
+        git("init", "-q")
+        verify_repo(repo, git)
+        tracked, extra = repo / "tracked", repo / "untracked"
+        tracked.write_bytes(b"original")
+        git("add", "tracked")
+        git("commit", "-qm", "sentinel")
+        tracked.write_bytes(b"staged")
+        git("add", "tracked")
+        tracked.write_bytes(b"dirty")
+        extra.write_bytes(b"untracked")
+        index = repo / ".git/index"
+
+        def snapshot():
+            return (git("symbolic-ref", "HEAD"), git("rev-parse", "HEAD"),
+                    index.read_bytes(), tracked.read_bytes(), extra.read_bytes())
+
+        before = snapshot()
+        config, marker = root / "config", root / "marker"
+        hooks = root / "hostile-hooks"
+        hooks.mkdir()
+        for name in ("pre-commit", "post-index-change", "reference-transaction"):
+            hook = hooks / name
+            hook.write_bytes(f"#!/bin/sh\n: > {shlex.quote(marker.as_posix())}\n".encode())
+            hook.chmod(0o755)
+        git("config", "--file", str(config), "core.hooksPath", hooks.as_posix())
+        inherited = dict(clean_environment(), GIT_CONFIG_GLOBAL=str(config))
+        if mode == "index":
+            inherited["GIT_INDEX_FILE"] = str(index)
+        else:
+            inherited.update(GIT_DIR=str(repo / ".git"), GIT_WORK_TREE=str(repo))
+        try:
+            with patch.dict(os.environ, inherited, clear=True):
+                yield
+        finally:
+            assert snapshot() == before
+            assert not marker.exists()
+
+
+class SelectionIsolationTests(unittest.TestCase):
+    def check_selection(self, mode):
+        self.enterContext(hostile_git(mode))
+        case = SelectionTests()
+        self.addCleanup(lambda: self.assertTrue(case.doCleanups()))
+        case.setUp()
+        case.test_pinned_blobs()
+
+    def test_inherited_worktree(self):
+        self.check_selection("worktree")
+
+    def test_inherited_index(self):
+        self.check_selection("index")
 
 
 class SelectionTests(unittest.TestCase):
@@ -26,8 +131,12 @@ class SelectionTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.repo = Path(temp.name)
+        workspace = Path(temp.name).resolve()
+        self.enterContext(isolated_git(workspace))
+        self.repo = workspace / "repo"
+        self.repo.mkdir()
         self.git("init", "-q")
+        verify_repo(self.repo, self.git)
         self.a = b"raise AssertionError('executed')\r\nflag = True"
         self.z = b"value = 42\r\n"
         a, z, self.link = [
@@ -40,6 +149,7 @@ class SelectionTests(unittest.TestCase):
         root = self.tree(self.pkg, self.top, f"100644 blob {z}\tnotes.txt")
         self.sibling = "040000 tree " + self.tree(f"100644 blob {a}\tout.py") + "\tR-extra"
         self.sha = self.commit(f"040000 tree {root}\tR", self.sibling)
+        verify_repo(self.repo, self.git)
         self.git("reset", "--hard", self.sha)
 
     def test_pinned_blobs(self):

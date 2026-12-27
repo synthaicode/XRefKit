@@ -229,8 +229,11 @@ class SpecialJudgment:
 
     @staticmethod
     def _get(db, key, *, request=False):
-        table = "sj_requests" if request else "sj_decisions"
-        row = db.execute(f"SELECT data FROM {table} WHERE id=?", (key,)).fetchone()
+        query = (
+            "SELECT data FROM sj_requests WHERE id=?"
+            if request else "SELECT data FROM sj_decisions WHERE id=?"
+        )
+        row = db.execute(query, (key,)).fetchone()
         if row:
             return json.loads(row[0])
         if not request:
