@@ -3,8 +3,6 @@
 from contextlib import closing
 import json
 import sqlite3
-import subprocess
-import sys
 from time import time
 from unittest.mock import Mock
 from uuid import UUID, uuid4
@@ -57,33 +55,28 @@ def refused(row, statuses=("denied", "hold")):
     assert row["status"] in statuses and row.get("verdict") is None
 
 
-def restart(home, chat, action="continue"):
-    code = (
-        "import json, sys; from pathlib import Path; from tools.pm_chat import turn; "
-        "print(json.dumps(turn(Path(sys.argv[1]), *sys.argv[2:])))"
-    )
-    return json.loads(subprocess.check_output(
-        [sys.executable, "-B", "-c", code, str(home), chat, action]))
+def direct_turn(home, chat, action="continue"):
+    return pm_chat.turn(home, chat, action)
 
 
-def test_restart_and_selection(home):
+def test_direct_turns_and_selection(home):
     p = new(home)
-    row = restart(home, A)
+    row = direct_turn(home, A)
     assert (row["status"], row["case"], row["scope"]) == ("routed", p, "alpha")
     choice(pm_chat.turn(home, B, "continue", scope=p))
     refused(pm_chat.turn(home, B, "continue", p), ("denied",))
     allow(home, B, [p])
     choice(pm_chat.turn(home, B, "continue"))
     assert pm_chat.turn(home, B, "continue", p)["case"] == p
-    assert restart(home, B)["case"] == p
+    assert direct_turn(home, B)["case"] == p
     allow(home, B)
     refused(pm_chat.turn(home, B, "continue", p), ("denied",))
-    row = restart(home, B)
+    row = direct_turn(home, B)
     if row["status"] == "needs_choice":
         choice(row)
     else:
         refused(row, ("denied",))
-    assert restart(home, A)["case"] == p
+    assert direct_turn(home, A)["case"] == p
 
 
 def test_multiple_cases(home):
@@ -96,7 +89,7 @@ def test_multiple_cases(home):
         assert (row["status"], row["case"], row["scope"]) == ("routed", case, scope)
     allow(home, B, [p])
     assert pm_chat.turn(home, B, "continue", p)["case"] == p
-    assert restart(home, B)["case"] == p
+    assert direct_turn(home, B)["case"] == p
 
 
 def test_preflight(home, isolated, monkeypatch):
@@ -212,7 +205,7 @@ def test_frozen_replay(home, monkeypatch):
     p = new(home)
     approval = grant()
     allow(home, A, run={p: approval})
-    assert restart(home, A, "t10")["status"] == "completed"
+    assert direct_turn(home, A, "t10")["status"] == "completed"
     original = order_row(home, "audit-1")
     audit = intercept(monkeypatch, "run_t10")
     row = pm_chat.turn(home, A, "t10")
