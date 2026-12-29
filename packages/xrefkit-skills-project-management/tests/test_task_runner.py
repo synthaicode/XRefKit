@@ -170,6 +170,22 @@ if not PUBLISHED_LEGACY:
         review(tmp_path, digest, "design")
         monkeypatch.setenv("OPENAI_API_KEY", "offline-credential")
         calls = []
+        events = []
+        original = runtime_bridge.managed_prompt
+
+        def observe(stage, invoke):
+            def tracked():
+                events.append(("enter", stage))
+                try:
+                    return invoke()
+                finally:
+                    events.append(("exit", stage))
+
+            return original(stage, tracked)
+
+        for module in (runtime_bridge, pm_codex, task_runner, confirmation_interpreter, task_skill):
+            if getattr(module, "managed_prompt", None) is original:
+                monkeypatch.setattr(module, "managed_prompt", observe)
 
         def model(data):
             if "candidate" in data:
@@ -182,13 +198,16 @@ if not PUBLISHED_LEGACY:
             return {"status": "done", "products": {key: "draft " + key}}
 
         def respond(prompt, dest, *, shared_context=None):
-            return json.dumps(model(json.loads(prompt.splitlines()[-1])))
+            data = json.loads(prompt.splitlines()[-1])
+            events.append(("model", "review" if "candidate" in data else "create"))
+            return json.dumps(model(data))
 
         monkeypatch.setattr(pm_codex, "respond", respond)
         worker = task_runner.configured_worker(tmp_path, "codex")
         result = process.advance(tmp_path, "2026-12-03", worker)
-        assert managed.count("review") == calls.count("review")
-        assert len(managed) == len(calls)
+        expected = ["review" if call == "review" else "create" for call in calls]
+        assert managed == expected
+        assert events == [(event, stage) for stage in expected for event in ("enter", "model", "exit")]
         if verdict != "pass":
             assert result["stop"] == ("requirements_analysis" if verdict == "blocked" else "reconciliation_required")
             assert all(receipt["status"] == "blocked" for receipt in result["results"])
@@ -280,18 +299,21 @@ if not PUBLISHED_LEGACY:
         replies = iter([dict(status="done", content="report"), dict(status="pass", reason="checked")])
         monkeypatch.setattr(pm_codex, "respond", lambda *a, **kw: json.dumps(next(replies)))
 
-        def invoke():
-            if entry == "configured":
-                return task_runner.configured_worker(tmp_path, mode)(request)
-            return task_runner.run(tmp_path, mode, request)
-
         if mode != "codex":
-            with pytest.raises(ValueError):
-                invoke()
+            if entry == "configured":
+                with pytest.raises(ValueError):
+                    task_runner.configured_worker(tmp_path, mode)
+            else:
+                with pytest.raises(ValueError):
+                    task_runner.run(tmp_path, mode, request)
             assert not managed
             assert not (tmp_path / "work" / "pm-tasks").exists()
             return
-        assert invoke()["status"] == "done"
+        if entry == "configured":
+            result = task_runner.configured_worker(tmp_path, mode)(request)
+        else:
+            result = task_runner.run(tmp_path, mode, request)
+        assert result["status"] == "done"
         assert managed == ["create", "review"]
 
 
@@ -329,6 +351,7 @@ if not PUBLISHED_LEGACY:
         for name in ("codex", "codex.exe"):
             (alternate / name).touch(mode=0o755)
         monkeypatch.setenv("PATH", str(alternate))
+        monkeypatch.setenv("XREFKIT_PM_CODEX_EXE", str((alternate / "codex.exe").resolve()))
         monkeypatch.setenv("AZURE_OPENAI_API_KEY", "azure-secret")
         monkeypatch.setenv("CODEX_API_KEY", "codex-secret")
         answers = iter(["malformed", '{"status":"done","content":"report"}',
