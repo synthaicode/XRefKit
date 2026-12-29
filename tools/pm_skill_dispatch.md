@@ -1,3 +1,6 @@
+<!-- xid: 3B765C880DD2 -->
+<a id="xid-3B765C880DD2"></a>
+
 # Isolated Desktop delegation
 
 This opt-in library connects a trusted operator's Desktop record feed to two
