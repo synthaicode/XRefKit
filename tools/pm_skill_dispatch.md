@@ -19,6 +19,31 @@ No match means no delegation. A registered assignment can remain pending
 operator review. A Skill ID identifies the responsible review contract.
 Running a fixed check does not perform every stage of the parent Skill.
 
+## One execution path for Desktop
+
+A standalone request such as `T10を実行してください。`, `Run T10` or
+`Run T10 now` follows the same path as the collection request above.
+The host pairs the authenticated conversation and turn with one persistent
+intake record. Use one supervisor database per feed. All hosts that claim
+work must share that database. Keep it across restarts.
+
+The supervisor registers the assignment. The trusted host calls
+`pm_skill_dispatch.dispatch`, which claims the run before launching the
+formal runner. The model cannot create an additional attempt by calling a
+second Desktop tool. Keep the Desktop Hook disabled.
+
+When using the optional `judgment_pm` server, set its private home to LAB.
+Its new and continue actions handle case selection. A t10 call without case
+or scope observes only the matching recorded T10 turn. A denial may mean the
+record is not yet visible. Never fall back to a direct run. Explicit legacy
+case IDs cannot be mapped implicitly to a newly registered project.
+The old gateway and its subprocess also refuse direct execution.
+
+The standalone Python API in pm_chat retains its own grant-based audit
+for offline callers. Do not register it as a Desktop tool or invoke it
+alongside the supervisor for the same work. Separate databases cannot
+provide a shared execution claim.
+
 ## Host integration
 
 The operator supplies separate private directories for the lab and the input

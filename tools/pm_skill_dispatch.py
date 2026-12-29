@@ -4,7 +4,7 @@ import re
 from copy import deepcopy
 
 from tools import pm_runner_entry as entry
-from tools.pm_record_intake import _database
+from tools.pm_record_intake import _database, _legacy_t10
 
 
 _REQUEST = re.compile(
@@ -14,6 +14,8 @@ _REQUEST = re.compile(
 
 
 def select(text):
+    if _legacy_t10(text):
+        return "test_flow", "T10"
     match = _REQUEST.fullmatch(text) if isinstance(text, str) else None
     if not match:
         return None
