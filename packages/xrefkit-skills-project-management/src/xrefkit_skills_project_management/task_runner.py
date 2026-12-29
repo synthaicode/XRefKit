@@ -18,7 +18,7 @@ INSTRUCTIONS = (
 def configured_worker(root, mode):
     """Validate the selected backend before PM records a dispatch."""
     _require(mode == "codex", "invalid PM task worker")
-    executable = pm_codex._executable() if pm_codex.available() else None
+    executable = pm_codex._executable()
     if executable is None:
         raise pm_codex.CodexUnavailable("Codex CLI unavailable")
 
