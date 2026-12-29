@@ -1,10 +1,8 @@
 """Model workers for PM text deliverables. Only the host writes receipts."""
-import http.client
 import json
-import os
 import re
 
-from . import confirmation_interpreter, response_checks as checks
+from . import confirmation_interpreter, pm_codex, response_checks as checks
 from .runtime_bridge import managed_prompt
 from .schedule import _hash, _require, _text
 
@@ -19,10 +17,7 @@ INSTRUCTIONS = (
 
 def configured_worker(root, mode):
     """Validate the selected backend before PM records a dispatch."""
-    _require(mode in ("codex", "responses"), "invalid PM task worker")
-    if mode == "responses":
-        _require(os.environ.get("OPENAI_API_KEY", "").strip(),
-                 "XREFKIT_PM_RUNNER=responses requires OPENAI_API_KEY")
+    _require(mode == "codex", "invalid PM task worker")
     return lambda request: run(root, mode, request)
 
 
@@ -49,31 +44,39 @@ def _encode(record):
 
 
 def _ask(mode, folder, name, instructions, payload):
-    doc = mode == "responses" and payload.get("assignment", payload).get("project_id")
-    prompt = _encode(payload["_wire"] if doc and "_wire" in payload else payload)
+    _require(mode == "codex", "invalid PM task worker")
     stage = "create" if name == "execution" else "review"
-    if mode == "responses":
-        from xrefkit import responses
+    path = folder / (name + ".json")
+    if "_wire" in payload and payload.get("assignment", payload).get("project_id"):
+        # _document_run owns the return budget and checks the saved product.
+        prompt = _encode(payload["_wire"])
+        raw = managed_prompt(stage, lambda: pm_codex.respond(prompt, path, shared_context=instructions))
+        return dict(raw=raw)
 
-        def invoke():
-            try:
-                raw = responses.respond(prompt, folder / (name + ".json"), shared_context=instructions)
-            except ValueError as exc:
-                if doc and str(exc) == "Invalid model output":
-                    raise DocumentFormatError("invalid or empty text response") from exc
-                raise
-            return dict(raw=raw) if doc else json.loads(raw)
+    def parse(raw):
+        reply = json.loads(raw)
+        if not isinstance(reply, dict):
+            raise ValueError("expected worker object")
+        if reply.get("status") == "blocked" or stage == "review":
+            valid = (set(reply) == {"status", "reason"} and reply["status"] in ("blocked", "pass")
+                     and _nonempty(reply["reason"]))
+        elif payload.get("stage") == "skill_run":
+            products = reply.get("products")
+            valid = (reply.get("status") == "done" and set(reply) == {"status", "products"}
+                     and isinstance(products, dict) and set(products) == set(payload["work"]["outputs"])
+                     and all(_nonempty(value) for value in products.values()))
+        else:
+            valid = (reply.get("status") == "done" and set(reply) == {"status", "content"}
+                     and _nonempty(reply["content"]))
+        if not valid:
+            raise ValueError("invalid task reply")
+        return reply
 
-        try:
-            reply = managed_prompt(stage, invoke)
-        except ImportError as exc:
-            raise ValueError("Install or upgrade xrefkit-openai-runtime to use XREFKIT_PM_RUNNER=responses") from exc
-        except (http.client.HTTPException, AttributeError) as exc:
-            raise ValueError("Responses task request failed") from exc
-    else:
-        reply = confirmation_interpreter._run_stage(stage, instructions + prompt)
-    _require(isinstance(reply, dict), "expected a JSON object from the task worker")
-    return reply
+    return pm_codex.checked(instructions + _encode(payload), path, parse, stage=stage)
+
+
+def _nonempty(value):
+    return isinstance(value, str) and bool(value.strip())
 
 
 def _save(root, path, text):
@@ -84,7 +87,7 @@ def _save(root, path, text):
 
 
 # One budget per dispatch, including format, saved-file and quality returns.
-MAX_RETURNS = 2
+MAX_RETURNS = 1
 
 
 def _check_document(root, refs, manifest):
@@ -147,7 +150,7 @@ def _checked_call(root, target, name, instructions, payload, trace, output=None)
     trace.setdefault("calls", []).append(dict(name=name, send=ref, state="unknown"))
     call = trace["calls"][-1]
     try:
-        reply = _ask("responses", target, name, instructions, dict(payload, _wire=wire))
+        reply = _ask("codex", target, name, instructions, dict(payload, _wire=wire))
         usage = target / (name + ".usage.json")
         if usage.is_file():
             api = json.loads(usage.read_bytes())
@@ -463,6 +466,7 @@ def _document_run(root, folder, request, data, procedure, log, blocked):
 def run(root, mode, request):
     """Create and independently review one task's products before issuing a receipt."""
     from . import task_skill
+    _require(mode == "codex", "invalid worker")
     dispatch = request["dispatch_id"]
     _require(re.fullmatch("[a-f0-9]{64}", dispatch), "invalid task dispatch")
     parent = root / "work" / "pm-tasks"
@@ -493,7 +497,7 @@ def run(root, mode, request):
         )
     else:
         instructions += 'Return {"status":"done","content":"complete text deliverable"}.\n'
-    if mode == "responses" and skill and request.get("project_id"):
+    if skill and request.get("project_id"):
         return _document_run(root, folder, request, data, procedure, log, blocked)
     try:
         reply = _ask(mode, folder, "execution", instructions, data)

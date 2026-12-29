@@ -1338,7 +1338,9 @@ def main(argv=None):
                             and submission.get("trigger") == "stakeholder_confirmation")
             if can_dispatch and not command:
                 mode = os.environ.get("XREFKIT_PM_RUNNER", "codex")
-                if mode in ("codex", "responses"):
+                if mode == "responses":
+                    raise ValueError("The Responses runner was removed. Use codex or a custom command.")
+                if mode == "codex":
                     from .task_runner import configured_worker
                     built_in = configured_worker(root, mode)
                 else:

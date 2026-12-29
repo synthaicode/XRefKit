@@ -3,16 +3,16 @@
 Distribution: **xrefkit-skills-project-management 0.1.15**.
 Package ID: `xrefkit.skills.project_management`.
 
-For text tasks, Codex CLI is the default runner and needs no OpenAI runtime.
-To use the direct OpenAI runner, separately install an optional
-`xrefkit-openai-runtime` build that contains `xrefkit_openai_runtime.direct`.
-Install with `python -m pip install "xrefkit-skills-project-management[api]"`.
-From the repository root, you can also run
-`python -m pip install ./packages/xrefkit-openai-runtime`.
-Set `XREFKIT_PM_RUNNER=responses` and `OPENAI_API_KEY`. The key alone does not
-switch runners; unset `XREFKIT_PM_RUNNER` to return to Codex CLI.
-Core's `xrefkit.responses --pm` requires the same direct module. Custom runner
-command arrays remain supported, and analyzer selection is independent.
+For built-in text tasks, use the Codex CLI. The PM runner rejects
+`XREFKIT_PM_RUNNER=responses`. Existing custom command arrays remain supported.
+
+Desktop hosts should pass the authenticated native user turn to
+`desktop_detail.receive(document_host, sid, turn, prompt)` before selecting
+a project or classifying work. Only a return value of `None` falls through.
+Use `desktop_detail.evidence(document_host, actor, request, prompt)` for
+the matching background review. Keep the original receipt, unique detail
+claim and separate plan approval checks in the host. A detail reply alone
+does not authorize dispatch. Installing the package does not edit host scripts.
 
 When `xrefkit-pm advance`, `receive`, `confirm` or `intake` dispatches its
 first plan task, Core opens the project's **Plans** view once per command.

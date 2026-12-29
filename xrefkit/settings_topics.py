@@ -2,18 +2,18 @@
 
 TOPICS = {
     "api": {
-        "title": "OpenAI Responses API と PM の実行先",
-        "location": "PM を起動するプロセスの環境変数。以下は新しい PowerShell 7 セッションでの例。",
-        "default": "XREFKIT_PM_RUNNER 未設定時は codex。OPENAI_API_KEY だけでは PM は切り替わらない。",
-        "requires": "PM パッケージと xrefkit_openai_runtime.direct を含む xrefkit-openai-runtime。外部送信の範囲と料金を確認し、利用者がキーを入力する。 導入例は python -m pip install \"xrefkit-skills-project-management[api]\"。",
-        "set": "$env:OPENAI_API_KEY = Read-Host 'OpenAI API key' -MaskInput\n$env:XREFKIT_PM_RUNNER = 'responses'\n同じシェルから PM を起動する。XREFKIT_PM_RUNNER=responses は PM の組み込み実行先を選ぶ。別途指定された実行コマンドには適用されない。\nBash での設定例（新しいシェル）\nread -r -s -p 'OpenAI API key: ' OPENAI_API_KEY && export OPENAI_API_KEY\nexport XREFKIT_PM_RUNNER=responses",
-        "verify": "-not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)\n$env:XREFKIT_PM_RUNNER -eq 'responses'\n両方 True なら現在のシェルで設定済み。認証と利用枠は未確認。\nBash では [[ $OPENAI_API_KEY =~ [^[:space:]] && $XREFKIT_PM_RUNNER == responses ]] && echo OK",
-        "reset": "Remove-Item Env:XREFKIT_PM_RUNNER -ErrorAction SilentlyContinue\nRemove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue\n同じシェルから PM を起動し直す。\nBash では unset XREFKIT_PM_RUNNER OPENAI_API_KEY",
-        "caution": "API 利用には費用が発生し得る。AI はキーの入力・表示を求めず、チャット、設定ファイル、ログに残さない。環境変数は子プロセスに継承される。起動済みの別プロセスには反映されない。 PM の解析担当の選択は別設定。OpenAI Runtime の host は --provider stub が既定で、実通信には --provider openai と OPENAI_API_KEY が必要。"
+        "title": "PM の Codex 実行と OpenAI API の設定範囲",
+        "location": "PM を起動するシェルの環境変数。",
+        "default": "PM は組み込みの実行先に codex を使用する。",
+        "requires": "PM パッケージと認証済みの Codex CLI。",
+        "set": "PowerShell では $env:XREFKIT_PM_RUNNER = 'codex'、Bash では export XREFKIT_PM_RUNNER=codex を実行する。PM は responses 指定を拒否する。OPENAI_API_KEY の設定は PM の実行先を変更しない。",
+        "verify": "codex --version と codex login status で導入と認証を確認する。",
+        "reset": "PowerShell では Remove-Item Env:XREFKIT_PM_RUNNER -ErrorAction SilentlyContinue、Bash では unset XREFKIT_PM_RUNNER を実行し、同じシェルから PM を起動し直す。",
+        "caution": "別途指定した実行コマンドには適用されない。OpenAI Runtime の host で --provider openai を使う場合は OPENAI_API_KEY が必要。キーはチャットやログに残さない。"
     },
     "azure": {
         "title": "Azure OpenAI 用 Agent Runtime",
-        "location": "別パッケージ xrefkit-agent-runtime のプロファイルと起動環境。PM の responses とは別に設定する。",
+        "location": "別パッケージ xrefkit-agent-runtime のプロファイルと起動環境。PM とは別に設定する。",
         "default": "初回試験は enableLive=false、CLI は --offline、拡張は XREFKIT_AGENT_OFFLINE=1。",
         "requires": "利用者管理のプロジェクト外の JSON に provider=azure-openai、endpoint、deployment、skills、root、ledger と費用上限などを指定。配布元の packages/xrefkit-agent-runtime/README.md の例を参照。",
         "set": "新しい PowerShell 7 で、以下のパスを手元のものに置き換える。\n$env:XREFKIT_AGENT_PROFILE = 'C:/private/profile.json'\n$env:XREFKIT_AGENT_PYTHON = 'C:/private/venv/Scripts/python.exe'\n$env:XREFKIT_AGENT_OFFLINE = '1'\n実通信の範囲と予算が承認された場合だけ、利用者が次を入力する。\n$env:AZURE_OPENAI_API_KEY = Read-Host 'Azure OpenAI API key' -MaskInput\nプロファイルの enableLive を true にし、CLI は --config でそのファイルを指定して --offline を外す。拡張は Remove-Item Env:XREFKIT_AGENT_OFFLINE を実行後に同じシェルから起動する。",
