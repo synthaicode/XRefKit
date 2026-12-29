@@ -1,0 +1,68 @@
+# Isolated Desktop delegation
+
+This opt-in library connects a trusted operator's Desktop record feed to two
+fixed v9.11 review paths. It installs no hooks, profiles, service or MCP
+configuration. Use a disposable PM root with pinned synthetic progress rules.
+Never treat the lab's synthetic requester records as production approval.
+
+| Direct request | Responsible Skill | Formal runner |
+| --- | --- | --- |
+| 作業依頼：設計書を審査してください。 | design_flow | pm_fixed_review D, live Podman |
+| 作業依頼：テストの収集漏れを確認してください。 | test_flow | pm_fixed_review T10, local collection audit |
+
+The selector recognizes a small Japanese grammar with explicit synonyms and
+an optional receipt-only instruction. It makes no general language inference.
+No match means no delegation. A registered assignment can remain pending
+operator review. A Skill ID identifies the responsible review contract.
+Running a fixed check does not perform every stage of the parent Skill.
+
+## Host integration
+
+The operator supplies separate private directories for the lab and the input
+stream, a permitted Desktop workspace, the hash of lab/pm/rules.txt, and a
+trusted material and order provider. Run these processes with the PM package
+and the repository on the Python import path.
+
+    python -m tools.pm_record_intake supervise LAB WORKSPACE SESSIONS RULES_SHA256
+    python -m tools.pm_record_intake mcp LAB WORKSPACE SESSIONS
+
+Use stdio for the second process. Its start_work(session, turn) reads status
+after scanning. The supervisor can register work without any model tool call.
+Supply only authorized local JSONL streams under SESSIONS. Never point this
+at an entire personal session archive. On Windows verify actual file identity
+and workspace membership after normalizing extended drive paths. Preserve
+session metadata, direct composer turn attribution, context and input bytes.
+An operator must exclude historical work before enabling the feed.
+
+After registration the host dispatches assigned turns. The arguments below
+are trusted host inputs. Do not derive paths, permissions, transports,
+credentials, runner options or executable names from message text.
+
+    from tools.pm_record_intake import Intake
+    from tools.pm_skill_dispatch import dispatch
+
+    intake = Intake(lab, workspace, sessions)
+    result = dispatch(intake, session, turn, authorize=check_assignment,
+                      orders=orders, state=runner_state, root=staged_root,
+                      options=design_options)
+
+Build orders keyed by D and T10 using the pm_runner_entry contract. Each plan
+must contain the assigned project, attempt_id equal to "audit-" plus the PM
+run ID, and the corresponding view. Pin the checklist digest and expiry.
+D uses requirements, plan, policy, structure, design and xddp artifacts.
+Use approved inputs and a submitted design. T10 has empty files and artifacts
+and runs pytest on a trusted synthetic Git checkout. It can execute project
+code. Keep it separate from untrusted worktrees and production credentials.
+
+check_assignment(ticket, skill, view) must validate the active PM ticket,
+the operator's Skill and material pins, current scope and execution rights.
+Only literal True permits work. The native executor is pm_runner_entry.execute.
+A cross-OS host may supply a trusted transport with the same interface. It
+must run the same entry point, relay authorization checks, verify the result
+identity and preserve evidence. This repository does not include the private
+Desktop session locator or authentication transport used in the Windows lab.
+
+A done intake means dispatch handling ended. Check the PM task_result and
+runner verdict separately. A failed or indeterminate review blocks the PM
+task. A crash during a claim requires reconciliation before any reissue.
+Neither a successful invocation nor a pass grants human acceptance.
