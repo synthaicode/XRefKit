@@ -97,6 +97,8 @@ if not PUBLISHED_LEGACY:
                 monkeypatch.setattr(os, "access", denied)
 
         assert pm_codex.available() is False
+        assert issubclass(pm_codex.CodexUnavailable, OSError)
+        assert not issubclass(pm_codex.CodexUnavailable, ValueError)
         with pytest.raises(pm_codex.CodexUnavailable):
             pm_codex.respond("request", tmp_path / "answer.json")
         offline.assert_not_called()
@@ -105,11 +107,15 @@ if not PUBLISHED_LEGACY:
     def test_explicit_executable_and_wire_content(offline, tmp_path):
         dest = tmp_path / "answer.json"
         context, prompt, answer = "project A\n", "status?", "完了"
+        os.environ.update(OPENAI_API_KEY="dummy", AZURE_OPENAI_API_KEY="azure", CODEX_API_KEY="token")
         offline.side_effect = reply(answer)
         assert pm_codex.available() is True
         assert pm_codex.respond(prompt, dest, shared_context=context) == answer
         offline.assert_called_once()
         cmd = offline.call_args.args[0]
+        assert {"OPENAI_API_KEY", "AZURE_OPENAI_API_KEY", "CODEX_API_KEY"}.isdisjoint(
+            offline.call_args.kwargs["env"]
+        )
         assert Path(cmd[0]) == tmp_path / "desktop codex.exe"
         assert offline.call_args.kwargs["input"] == (pm_codex.GUARD + context + prompt).encode()
         audit = receipt(dest)
