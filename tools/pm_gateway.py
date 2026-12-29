@@ -3,15 +3,15 @@
 from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
 import sys
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import pm_chat, pm_chat_mcp
+from tools import pm_chat, pm_chat_mcp, pm_skill_dispatch
 
 
 PACK = ("packages/xrefkit-skills-project-management/src/"
@@ -22,8 +22,8 @@ POLICY = """親のあなたが今回のユーザーの依頼を判断し、回�
 意図や対象が不明なら CLARIFY / none とし、ユーザーに確認してください。
 案件の作業依頼は PM_REQUIRED、質問と作業の両方なら MIXED です。
 新規は new と scope（依頼の範囲）、継続は continue を使います。
-t10 はユーザーが今回 T10 の実行を明示した場合だけです。引用、質問、否定は対象外です。
-continue と t10 の case は今回指定された案件 UUID に限り、同じチャットの案件を暗黙に選ぶ場合は省略します。
+設計書の審査（D）、テストの収集漏れの確認（T10）、T10 の実行の定型依頼に全文が一致する場合は、classification を PM_REQUIRED、action を review とし、この 2 項目だけを指定します。引用、質問、否定は対象外です。
+continue の case は今回指定された案件 UUID に限り、同じチャットの案件を暗黙に選ぶ場合は省略します。
 案件の処理はツールに任せ、denied、hold、needs_choice では再実行せず、結果を伝えてください。"""
 
 
@@ -33,8 +33,10 @@ def _transaction(home):
     path = home / ".pm_gateway.sqlite3"
     for suffix in ("", "-journal", "-wal", "-shm"):
         candidate = path.with_name(path.name + suffix)
-        if os.path.lexists(candidate):
+        try:
             pm_chat._file(candidate)
+        except FileNotFoundError:
+            pass  # SQLite sidecars may disappear while another writer commits.
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN IMMEDIATE")
@@ -45,7 +47,17 @@ def _transaction(home):
         db.execute("""CREATE TABLE IF NOT EXISTS pre_model_request (
             session_id TEXT, turn_id TEXT, agent_id TEXT, agent_type TEXT, model TEXT,
             timestamp TEXT DEFAULT CURRENT_TIMESTAMP)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS submissions (
+            session TEXT, turn TEXT, digest TEXT NOT NULL, PRIMARY KEY(session, turn))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS events (
+            session TEXT, turn TEXT, run TEXT UNIQUE NOT NULL, body TEXT NOT NULL,
+            status TEXT NOT NULL, ticket TEXT, receipt TEXT NOT NULL, assignment TEXT,
+            PRIMARY KEY(session, turn))""")
         yield db
+
+
+def _digest(*parts):
+    return sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
 
 
 def _snapshot(chat, turn, prompt, skill):
@@ -96,10 +108,12 @@ def hook(home: Path, event: dict) -> dict:
             else:
                 pm_chat._require(prompt.strip())
                 skill = (ROOT / PACK).read_bytes()
-                snapshot = _snapshot(chat, turn, prompt, skill)
+                snapshot = json.dumps(_snapshot(chat, turn, prompt, skill), ensure_ascii=False)
                 db.execute("""INSERT INTO turns (session_id,turn_id,prompt,snapshot,skill)
                               VALUES (?,?,?,?,?)""",
-                           (chat, turn, prompt, json.dumps(snapshot, ensure_ascii=False), skill))
+                           (chat, turn, prompt, snapshot, skill))
+                db.execute("INSERT INTO submissions VALUES (?,?,?)",
+                           (chat, turn, _digest(chat, turn, prompt, snapshot, sha256(skill).hexdigest())))
         return dict(hookSpecificOutput=dict(hookEventName=name, additionalContext=POLICY))
     except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
         return {}
@@ -127,6 +141,12 @@ def _decision(prompt, evaluation):
     require(type(evaluation) is dict and evaluation.keys() <= {"classification", "action", "case", "scope"})
     require(all(type(v) is str and "\x00" not in v for v in evaluation.values()))
     kind, action = evaluation["classification"], evaluation["action"]
+    route = pm_skill_dispatch.select(prompt)
+    if route:
+        require(evaluation.keys() == {"classification", "action"})
+        require(kind == "PM_REQUIRED" or (kind == "MIXED" and prompt == "T10を実行してください。"))
+        require(action == "review" or (action == "t10" and route[1] == "T10"))
+        return dict(classification=kind, action=action)
     case, scope = evaluation.get("case", ""), evaluation.get("scope", "")
     if kind in ("ANSWER_ONLY", "CLARIFY"):
         require(action == "none" and not case and not scope)
@@ -135,17 +155,51 @@ def _decision(prompt, evaluation):
         if action == "new":
             require(not case and scope.strip())
         else:
-            require(action in ("continue", "t10") and not scope)
+            require(action == "continue" and not scope)
             ids = set(_CASE.findall(prompt))
             require(ids == ({pm_chat._uuid(case)} if case else set()))
-            if action == "t10":
-                target = re.escape(case)
-                prefix = rf"(?:案件\s*)?{target}\s*(?:の|で|について)?\s*" if case else ""
-                suffix = rf"\s+for\s+(?:case\s+)?{target}" if case else ""
-                require(re.fullmatch(
-                    rf"(?:{prefix}T10\s*を\s*実行してください|Run\s+T10(?:\s+now)?{suffix})[。.!！]?",
-                    prompt.strip(), re.I))
     return dict(classification=kind, action=action, case=case, scope=scope)
+
+
+def _turn(db, key):
+    row = db.execute("""SELECT prompt,snapshot,skill,decision,result,digest FROM turns
+                        LEFT JOIN submissions ON session=session_id AND turn=turn_id
+                        WHERE session_id=? AND turn_id=? AND collision=0""", key).fetchone()
+    pm_chat._require(row is not None)
+    prompt, snapshot, skill, decision, result, digest = row
+    # Older non-review turns predate submission digests.
+    if digest is not None or pm_skill_dispatch.select(prompt):
+        pm_chat._require(digest == _digest(*key, prompt, snapshot, sha256(skill).hexdigest()))
+    assessment = json.loads(snapshot)["assessment"]
+    hashes = [s["sha256"] for s in assessment["sources"] if s["kind"] == "instruction"]
+    pm_chat._require(assessment["instruction"] == prompt and
+                     hashes == [sha256(prompt.encode()).hexdigest()])
+    return prompt, decision, result, digest
+
+
+def _waiting(prompt, run):
+    skill, view = pm_skill_dispatch.select(prompt)
+    return dict(status="awaiting_authorization", run=pm_chat._uuid(run), skill=skill, view=view)
+
+
+def _receipt(db, key):
+    """Verify both sides of the immutable turn/event binding in one transaction."""
+    pm_chat._uuid(key[0])
+    pm_chat._require(type(key[1]) is str and key[1].strip())
+    prompt, decision, result, digest = _turn(db, key)
+    event = db.execute("""SELECT run,body,status,ticket,receipt,assignment FROM events
+                          WHERE session=? AND turn=?""", key).fetchone()
+    pm_chat._require(event is not None)
+    run, body, status, ticket, receipt, assignment = event
+    pm_chat._require(body == prompt and receipt == _digest(digest, decision, result))
+    pm_chat._require(decision == json.dumps(_decision(prompt, json.loads(decision))))
+    response = _waiting(prompt, run)
+    pm_chat._require(result == json.dumps(response))
+    if status == "awaiting_authorization":
+        pm_chat._require(ticket is None and assignment is None)
+    else:
+        pm_chat._require(ticket and assignment == _digest(receipt, ticket))
+    return response, status, ticket, receipt
 
 
 def evaluate(home, meta, evaluation) -> dict:
@@ -153,20 +207,29 @@ def evaluate(home, meta, evaluation) -> dict:
         chat, turn = _binding(meta)
         key = (chat, turn)
         with _transaction(home) as db:
-            row = db.execute("""SELECT prompt,decision,result FROM turns
-                                WHERE session_id=? AND turn_id=? AND collision=0""", key).fetchone()
-            if not row:
-                return dict(status="denied")
-            prompt, previous, result = row
+            prompt, previous, result, digest = _turn(db, key)
             decision = _decision(prompt, evaluation)
             encoded = json.dumps(decision, ensure_ascii=False)
             if previous is not None:
                 if previous != encoded:
                     return dict(status="denied")
+                if decision["action"] in ("review", "t10"):
+                    return _receipt(db, key)[0]
                 return json.loads(result) if result else dict(
                     status="hold", classification=decision["classification"])
 
             kind, action = decision["classification"], decision["action"]
+            if action in ("review", "t10"):
+                pm_chat._require(result is None)
+                response = _waiting(prompt, str(uuid4()))
+                saved = json.dumps(response)
+                db.execute("""UPDATE turns SET decision=?,result=?
+                              WHERE session_id=? AND turn_id=?""", (encoded, saved, *key))
+                db.execute("""INSERT INTO events(session,turn,run,body,status,receipt)
+                              VALUES (?,?,?,?,?,?)""",
+                           (*key, response["run"], prompt, response["status"],
+                            _digest(digest, encoded, saved)))
+                return response
             response = None
             if action == "none":
                 response = dict(classification=kind,
