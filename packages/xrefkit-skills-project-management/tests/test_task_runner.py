@@ -187,11 +187,18 @@ if not PUBLISHED_LEGACY:
             if getattr(module, "managed_prompt", None) is original:
                 monkeypatch.setattr(module, "managed_prompt", observe)
 
+        created_key = None
+
         def model(data):
+            nonlocal created_key
             if "candidate" in data:
+                assert created_key is not None
+                assert data["assignment"]["work"]["outputs"] == [created_key]
+                assert data["candidate"] == {created_key: "draft " + created_key}
                 calls.append("review")
                 return {"status": verdict, "reason": "Review outcome"}
             key, = data["work"]["outputs"]
+            created_key = key
             calls.append(key)
             if key == "publish":
                 assert data["input_content"] == {"assemble": "draft assemble", "build": "draft build"}
@@ -214,7 +221,8 @@ if not PUBLISHED_LEGACY:
             assert "publish" not in calls and not list(tmp_path.rglob("product-*.txt"))
             return
         assert result["stop"] == "no_eligible_task", result["results"]
-        assert len(result["results"]) == 3 and calls.count("review") == 3
+        assert len(result["results"]) == 3
+        assert managed == ["create", "review"] * 3
         for receipt in result["results"]:
             assert receipt["status"] == "done"
             key, = receipt["products"]
