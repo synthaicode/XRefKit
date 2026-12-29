@@ -41,7 +41,7 @@ def _print_help() -> None:
         "  package    inspect installed Skill packages\n"
         "  show       show effective Skill bundles\n\n"
         "settings (offline):\n"
-        "  xrefkit help api     OpenAI PM: OPENAI_API_KEY and XREFKIT_PM_RUNNER=responses\n"
+        "  xrefkit help api     PM tasks: signed-in Codex CLI and XREFKIT_PM_CODEX_EXE\n"
         "  xrefkit help azure   Azure agent: AZURE_OPENAI_API_KEY and agent profile\n"
         "  xrefkit help --json  list topics and commands for machine-readable settings help"
     )

@@ -112,34 +112,43 @@ command dispatches its first task. Set `XREFKIT_PM_OPEN_PROGRESS=0` for unattend
 runs. Optional task fields `owner` (nonempty text) and `due` (ISO date) provide
 display metadata without changing authorization, scheduling or dispatch.
 
-PM 0.1.15 runs approved text tasks with a fresh read-only `codex exec --ephemeral`
-by default. Codex selects its own model and authentication. Setting
-`OPENAI_API_KEY` alone never selects the built-in Responses client.
-
-Install `xrefkit-skills-project-management[api]` for direct access.
-To opt in for task execution in this PowerShell session, set the API key
-outside the project and then choose the runner:
+`XREFKIT_PM_RUNNER` defaults to `codex`, the only built-in worker for approved
+text tasks. Sign in to the Codex CLI as the user running PM so the CLI can
+use that user's `.codex` directory. Set `XREFKIT_PM_CODEX_EXE` to the fixed
+absolute path of the installed executable. Windows requires an `.exe`.
+Replace the example path with your installation path.
 
 ```powershell
-$env:XREFKIT_PM_RUNNER = 'responses'
+$env:XREFKIT_PM_CODEX_EXE = 'C:/Tools/Codex/codex.exe'
+$env:XREFKIT_PM_RUNNER = 'codex'
+& $env:XREFKIT_PM_CODEX_EXE login status
 xrefkit-pm advance "C:/Projects/Example Project" 2026-12-03
-# Restore the default for subsequent commands
-Remove-Item Env:XREFKIT_PM_RUNNER -ErrorAction SilentlyContinue
 ```
 
-This sends the assigned task, its project context, verified Skill text and
-declared UTF-8 predecessor contents to OpenAI through Core 0.7.21 and the optional
-`xrefkit-openai-runtime` 0.0.3 or later
-(`gpt-6.2-sol`). Only enable this for approved data. A missing key or failure
-does not switch providers. The PM analyzer, including recovery analysis, is
-selected separately by `XREFKIT_PM_ANALYZER`. Use `codex` or leave the runner
-unset for Codex. Unknown settings are rejected.
+On Linux, for example, use `export XREFKIT_PM_CODEX_EXE=/opt/codex/bin/codex`.
+PM checks the executable before dispatch. An unavailable CLI raises an
+operational `OSError`. PM rejects `responses` before dispatch even when
+`OPENAI_API_KEY` is set. The key does not select a PM worker. PM passes no
+API credentials to the CLI and never falls back to an API. Core's shared API
+settings are independent. `XREFKIT_PM_ANALYZER` separately selects the
+analyzer, including for recovery analysis.
 
-Both built-in workers produce text under `work/pm-tasks/<dispatch_id>/`.
-For a candidate result the host makes a second, independent quality call
-with the same provider. Both calls incur usage. The host records evidence
-and, for Responses, separate usage files. Schema 2 tasks
-use a verified public lock or an installed PM Skill pinned by distribution
+For ordinary text and Skill document tasks, the worker receives the assignment,
+project context, applicable Skill instructions and declared predecessor content.
+Use only approved data. Creation and independent quality review each use one
+managed `pm_codex` call per attempt. Each call runs a fresh, read-only
+`codex exec --ephemeral` and incurs usage. The host stores text and evidence
+under `work/pm-tasks/<dispatch_id>/`. Each call's `.usage.json` receipt records
+the request ID, status and any usage reported by the CLI.
+
+A completed but malformed reply allows one correction. For Skill documents,
+`MAX_RETURNS=1` limits the entire create and review cycle to one return.
+An explicit document retry gets no further automatic correction. Preserve
+the original and retry dispatch IDs and their separate receipts. PM never
+automatically retries an unknown outcome. Reconcile it before dispatching
+more work.
+
+Schema 2 tasks use a verified public lock or an installed PM Skill pinned by distribution
 version or definition SHA-256. The host records outputs, and invokes Core verification and closure before handing
 off products. The model cannot select output paths or approve a plan.
 Use a project-authorized external runner for workspace changes, test

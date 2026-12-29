@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 
 import pytest
 
@@ -233,6 +235,9 @@ STAGES = ("create", "review", "planning", "confirmation")
 @pytest.mark.parametrize("refused", [None, *STAGES])
 def test_T04_all_prompt_boundaries(tmp_path, monkeypatch, refused):
     """bind scopes existing PM prompt entry points to a dispatch for this worker."""
+    from xrefkit import responses
+
+    monkeypatch.setattr(responses, "respond", lambda *a, **kw: pytest.fail("Unexpected API fallback"))
     calls = []
     subprocess_entries = []
     replies = iter([dict(status="done", content="report"), dict(status="pass", reason="checked"),
@@ -261,9 +266,24 @@ def test_T04_all_prompt_boundaries(tmp_path, monkeypatch, refused):
         subprocess_entries.append(argv)
         assert calls[-1][0] == "start"
         calls.append(("model", *calls[-1][1:]))
-        Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(next(replies)))
+        answer = json.dumps(next(replies))
+        if calls[-1][1] in ("planning", "confirmation"):
+            Path(argv[argv.index("--output-last-message") + 1]).write_bytes(answer.encode())
+            return subprocess.CompletedProcess(argv, 0)
+        assert Path(argv[0]) == Path(sys.executable).resolve()
+        assert "--json" in argv
+        Path(argv[argv.index("-o") + 1]).write_bytes(answer.encode())
+        events = [
+            dict(type="thread.started", thread_id="12345678-1234-4321-8765-123456789abc"),
+            dict(type="turn.started"),
+            dict(type="item.completed", item=dict(type="agent_message", text=answer)),
+            dict(type="turn.completed", usage=dict(input_tokens=12, output_tokens=3)),
+        ]
+        stream = "".join(json.dumps(event) + "\n" for event in events)
+        return subprocess.CompletedProcess(argv, 0, stream.encode(), b"")
 
     control.reserve, control.start, control.record_result = reserve, start, record
+    monkeypatch.setenv("XREFKIT_PM_CODEX_EXE", sys.executable)
     monkeypatch.setattr(confirmation_interpreter.shutil, "which", lambda _: "offline")
     monkeypatch.setattr(confirmation_interpreter.subprocess, "run", model)
     outcome = pytest.raises(OSError) if refused else nullcontext()

@@ -29,7 +29,7 @@ if not PUBLISHED_LEGACY:
 
     @pytest.mark.parametrize("case", ["expired", "decision", "repair", "lost", "empty", "changed_retry", "authority"])
     def test_worker_boundary(tmp_path, monkeypatch, case):
-        from xrefkit import responses
+        from xrefkit_skills_project_management import pm_codex
         calls = []
         monkeypatch.setattr(task_skill, "open_task", lambda *a: (None, "procedure"))
         monkeypatch.setattr(task_skill, "inputs", lambda *a: {})
@@ -50,7 +50,7 @@ if not PUBLISHED_LEGACY:
                 assert json.loads(prompt)["work"]["purpose"]=="要件"
                 return "DOCUMENT\n優先順位は判断待ち"
             return "PASS\nC1 PASS 判断待ちを確認"
-        monkeypatch.setattr(responses, "respond", respond)
+        monkeypatch.setattr(pm_codex, "respond", respond)
         if case=="repair":
             original=rc.wire
             def omit(data):
@@ -65,9 +65,9 @@ if not PUBLISHED_LEGACY:
                  plan_hash="a"*64, as_of="2026-12-20", approved_scope=grant, preflight=preflight)
         if case=="lost":
             with pytest.raises(OSError):
-                tr.run(tmp_path,"responses",job)
+                tr.run(tmp_path,"codex",job)
         else:
-            result=tr.run(tmp_path,"responses",job)
+            result=tr.run(tmp_path,"codex",job)
             assert (result["status"]=="done") == (case=="repair")
         folder=tmp_path/"work"/"pm-tasks"/job["dispatch_id"]
         first=process._read(folder/"attempt.json")
@@ -75,7 +75,7 @@ if not PUBLISHED_LEGACY:
             assert process._read(folder/"execution-repair.json")["work"]["before"] is None
             assert calls == ["execution","quality"]
         elif case=="empty":
-            assert len(calls)==3 and process._read(folder/"attempt-3/attempt.json")["action"]=="limit"
+            assert len(calls)==2 and process._read(folder/"attempt-2/attempt.json")["action"]=="limit"
         else:
             expected=dict(expired=["permission","change"],decision=["decision"],lost=["history"],
                           authority=["delivery"],changed_retry=["permission","change"])
@@ -85,7 +85,7 @@ if not PUBLISHED_LEGACY:
 
 
     def test_restore_review_and_restart(tmp_path,monkeypatch):
-        from xrefkit import responses
+        from xrefkit_skills_project_management import pm_codex
         host=Host(tmp_path)
         item=dict(id=host.project,title="会議室予約・隔離試験",source="",detail="fixture/start",
                   schedule="本日①予約の要件整理、②予約の検証条件の順で")
@@ -113,9 +113,9 @@ if not PUBLISHED_LEGACY:
                 return "PASS\nnot covered"
             return "PASS\n"+"\n".join(k+" PASS verified body" for k in json.loads(prompt)["assignment"]["conditions"])
         monkeypatch.setattr(tr,"_save",corrupt)
-        monkeypatch.setattr(responses,"respond",api)
+        monkeypatch.setattr(pm_codex,"respond",api)
         def execute(job):
-            return tr.run(host.root,"responses",job)
+            return tr.run(host.root,"codex",job)
         def authorize(*a):
             return not calls
         driver=Assignment(host.project,rev,authorize,execute)

@@ -3,16 +3,28 @@
 Distribution: **xrefkit-skills-project-management 0.1.15**.
 Package ID: `xrefkit.skills.project_management`.
 
-For text tasks, Codex CLI is the default runner and needs no OpenAI runtime.
-To use the direct OpenAI runner, separately install an optional
-`xrefkit-openai-runtime` build that contains `xrefkit_openai_runtime.direct`.
-Install with `python -m pip install "xrefkit-skills-project-management[api]"`.
-From the repository root, you can also run
-`python -m pip install ./packages/xrefkit-openai-runtime`.
-Set `XREFKIT_PM_RUNNER=responses` and `OPENAI_API_KEY`. The key alone does not
-switch runners; unset `XREFKIT_PM_RUNNER` to return to Codex CLI.
-Core's `xrefkit.responses --pm` requires the same direct module. Custom runner
-command arrays remain supported, and analyzer selection is independent.
+`XREFKIT_PM_RUNNER` defaults to `codex`, the only built-in task runner.
+Sign in to the Codex CLI using the current user's `.codex` directory. Set
+`XREFKIT_PM_CODEX_EXE` to the fixed absolute path of the installed executable,
+such as `C:/Tools/Codex/codex.exe` on Windows (.exe required) or
+`/opt/codex/bin/codex` on Linux. PM checks the executable before dispatch.
+PM rejects `XREFKIT_PM_RUNNER=responses` even when `OPENAI_API_KEY` is set.
+It passes no API credentials to the CLI and has no API fallback.
+Custom commands remain available as JSON argument arrays. Configure the
+analyzer separately with `XREFKIT_PM_ANALYZER`.
+
+Each CLI call writes a `.usage.json` receipt. A completed but malformed reply
+allows one correction. Skill document tasks share one correction across creation
+and review (`MAX_RETURNS=1`). PM never automatically retries an unknown outcome.
+Reconcile the dispatch against its receipts before proceeding.
+
+Desktop hosts should pass the authenticated native user turn to
+`desktop_detail.receive(document_host, sid, turn, prompt)` before selecting
+a project or classifying work. Only a return value of `None` falls through.
+Use `desktop_detail.evidence(document_host, actor, request, prompt)` for
+the matching background review. Keep the original receipt, unique detail
+claim and separate plan approval checks in the host. A detail reply alone
+does not authorize dispatch. Installing the package does not edit host scripts.
 
 When `xrefkit-pm advance`, `receive`, `confirm` or `intake` dispatches its
 first plan task, Core opens the project's **Plans** view once per command.

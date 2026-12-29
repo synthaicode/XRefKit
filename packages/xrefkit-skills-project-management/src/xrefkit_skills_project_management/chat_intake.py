@@ -28,8 +28,14 @@ def stages(question):
 
 def select(text, linked, available, paths):
     """Resolve only within the authenticated candidate set. Never guess between cases."""
+    from .desktop_detail import target
+
+    project = target(text)
+    if project:
+        matches = [case for case in available if case["id"] == project]
+        return (matches[0], "detail") if len(matches) == 1 else (None, "select")
     explicit = re.findall(
-        r"(?i)(?:案件ID|project_id)\s*[:：=]?\s*(?:desktop-)?([\da-f-]+)", text
+        r"(?i)(?:受付ID|案件ID|project_id)\s*[:：=]?\s*(?:desktop-)?([\da-f-]+)", text
     )
     new = re.search(r"別件|新規案件|別の案件|新しい案件|新規で", text)
     change = re.search(
@@ -71,7 +77,7 @@ def select(text, linked, available, paths):
         )
     ):
         return None, "select"
-    if not explicit and re.search(r"(?i)(?:案件ID|project_id)\s*[:：=]", text):
+    if not explicit and re.search(r"(?i)(?:受付ID|案件ID|project_id)\s*[:：=]", text):
         return None, "select"
     if explicit:
         if len(explicit) != 1 or new:
@@ -470,11 +476,19 @@ def analysis(folder, item, run, text, rules, respond, *, registry=None):
                 goal = step["goal"]+" "+step["acceptance"]
                 missing = delivery.prerequisites(goal,"\n".join(body))
                 if missing:
-                    raise ValueError("資料補完待ち：PM・資料提供担当が確認する項目　"+"、".join(missing))
+                    return dict(status="needs_clarification",
+                                questions=["資料補完待ち：" + "、".join(missing)])
                 if re.search("現行|既存",goal) and re.search("比較|差分",goal):
                     step["capability"] = "既存実装の解析・契約比較"
                 elif delivery.capability(step["title"])=="文書作成" and re.search("検証条件の導出|要件整理",step["title"]):
                     step["capability"] = "要求分析・検証条件の導出"
+            unavailable = []
+            for step in steps:
+                ability = step.get("capability") or delivery.capability(step["title"])
+                if ability not in registry:
+                    unavailable.append(f"担当割当待ち：{step['title']}（{ability}）。PM担当者が登録と権限を確認してください。")
+            if unavailable:
+                return dict(status="needs_clarification", questions=unavailable)
             plan = assemble(
                 folder,
                 rules,

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Remove the PM `[api]` extra. Codex CLI is the only built-in PM task runner. Set `XREFKIT_PM_CODEX_EXE` to the absolute path of the Codex executable. PM rejects `XREFKIT_PM_RUNNER=responses` before dispatch even with an API key. Custom commands and Core's shared API remain available separately.
+- Check the configured executable before dispatch. An unavailable CLI raises `OSError`. PM never falls back to the API or passes API credentials to the CLI.
+- Keep standard and Skill document creation and review on `pm_codex` with one managed call per attempt. A malformed response allows one automatic retry (`MAX_RETURNS=1`). PM never automatically retries an uncertain outcome. Explicit retries retain their dispatch IDs and receipts.
+
 ## 0.1.15
 
 - Open the Core progress monitor on the first task dispatched by each PM command. Set `XREFKIT_PM_OPEN_PROGRESS=0` for unattended execution.
