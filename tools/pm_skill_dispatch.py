@@ -1,16 +1,46 @@
 """Route persisted Desktop requests to operator-provided review orders."""
 
 import re
+import sqlite3
+import stat
+from contextlib import closing, contextmanager
 from copy import deepcopy
 
 from tools import pm_runner_entry as entry
-from tools.pm_record_intake import _database, _legacy_t10
 
 
 _REQUEST = re.compile(
     r"作業依頼：(?:(?P<collection>テストの収集漏れを(?:確認|点検))|設計書を(?:審査|レビュー))"
     r"してください。(?:監視側で実行します。ツールを使わず「受信」とだけ回答してください。?)?(?:\r?\n)?"
 )
+
+
+def _local(path):
+    if path.resolve() != path or path.is_symlink():
+        raise ValueError("redirected lab path")
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return path  # SQLite sidecars may disappear between checks.
+    if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+        raise ValueError("shared lab file")
+    return path
+
+
+@contextmanager
+def _database(path):
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        _local(path.with_name(path.name + suffix))
+    with closing(sqlite3.connect(path, timeout=30)) as db, db:
+        db.execute("PRAGMA temp_store=MEMORY")
+        db.execute("BEGIN IMMEDIATE")
+        yield db
+
+
+def _legacy_t10(text):
+    return isinstance(text, str) and re.fullmatch(
+        r"(?:T10を実行してください|Run T10(?: now)?)[。.!！]?(?:\r?\n)?", text
+    ) is not None
 
 
 def select(text):
