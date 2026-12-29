@@ -16,7 +16,16 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 
+def _legacy_t10(text):
+    return isinstance(text, str) and re.fullmatch(
+        r"(?:T10を実行してください|Run T10(?: now)?)[。.!！]?(?:\r?\n)?", text
+    ) is not None
+
+
 def _route(text):
+    if _legacy_t10(text):
+        return "pending"
+
     # Interpret only complete trailing exclusions, leaving the recorded text intact.
     action = r"(?:調査|確認|実装|実証|修正|追加|作成|検証|更新|提案)"
     operation = rf"(?:{action}|変更|マージ|削除|実行|デプロイ)"

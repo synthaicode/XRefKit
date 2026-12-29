@@ -5,16 +5,42 @@ import contextlib
 import hashlib
 import io
 import json
+import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from xrefkit.__main__ import main as xrefkit_main
 from xrefkit.dashboard import build_payload
 
 
+def external_directory(repo: Path):
+    for base in (Path(tempfile.gettempdir()).resolve(), repo.parent.resolve()):
+        if base.is_relative_to(repo):
+            continue
+        try:
+            return tempfile.TemporaryDirectory(dir=base)
+        except OSError:
+            continue
+    raise RuntimeError(f"No writable temporary directory outside {repo}")
+
+
 class McpClientIntegrationTests(unittest.TestCase):
+    def test_external_directory_layouts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            repo = root / "checkout"
+            inside, outside = repo / "tmp", root / "tmp"
+            inside.mkdir(parents=True)
+            outside.mkdir()
+            for default, expected in ((outside, outside), (inside, root)):
+                with self.subTest(default=default), patch.object(tempfile, "tempdir", str(default)):
+                    with external_directory(repo) as private:
+                        self.assertEqual(Path(private).resolve().parent, expected)
+                    self.assertFalse(Path(private).exists())
+
     def test_startup_and_skill_links_resolve_over_mcp(self) -> None:
         try:
             import anyio
@@ -25,38 +51,52 @@ class McpClientIntegrationTests(unittest.TestCase):
 
         # errlog needs a real OS file handle on Windows (subprocess creation
         # calls stderr.fileno()), so a plain io.StringIO() will not work here.
-        captured_stderr = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
-        audit_dir = tempfile.TemporaryDirectory()
+        repo = Path(__file__).resolve().parents[1]
+        audit_dir = external_directory(repo)
+        self.addCleanup(audit_dir.cleanup)
+        captured_stderr = tempfile.TemporaryFile(dir=audit_dir.name, mode="w+", encoding="utf-8")
+        self.addCleanup(captured_stderr.close)
         audit_path = Path(audit_dir.name) / "xid_audit.jsonl"
-        run_log = Path(audit_dir.name) / "run.md"
+        run_log = Path(audit_dir.name).resolve() / "run.md"
+        # An implicit root and external output bypass Git checkpoint creation.
+        self.assertFalse(run_log.is_relative_to(repo))
         run_stdout = io.StringIO()
-        with contextlib.redirect_stdout(run_stdout):
+        with (
+            contextlib.chdir(repo),
+            contextlib.redirect_stdout(run_stdout),
+            patch("xrefkit.decision_trace._checkpoint",
+                  side_effect=AssertionError("unexpected Git checkpoint")) as checkpoint,
+        ):
             self.assertEqual(
                 0,
                 xrefkit_main(
                     [
-                        "skill", "run", "--root", r"C:\dev\itsm\XRefKit",
+                        "skill", "run",
                         "--meta", "skills/csharp_review/meta.md",
                         "--task", "MCP correlation integration", "--out", str(run_log), "--json",
                     ]
                 ),
             )
+        checkpoint.assert_not_called()
         run_payload = json.loads(run_stdout.getvalue())
+        trace = run_payload["decision_trace_checkpoint"]
+        self.assertEqual(trace["status"], "unavailable")
+        self.assertEqual(trace["reason"], "run output is outside the implicit project root")
         run_id = run_payload["run_id"]
         results: dict[str, object] = {}
 
         async def scenario() -> None:
             server = StdioServerParameters(
-                command="python",
+                command=sys.executable,
                 args=[
                     "-m",
                     "xrefkit.mcp.server",
                     "--repo",
-                    r"C:\dev\itsm\XRefKit",
+                    str(repo),
                     "--audit-log",
                     str(audit_path),
                 ],
-                cwd=r"C:\dev\itsm\XRefKit",
+                cwd=str(repo),
             )
             async with stdio_client(server, errlog=captured_stderr) as (read, write):
                 async with ClientSession(read, write) as session:
@@ -320,7 +360,7 @@ class McpClientIntegrationTests(unittest.TestCase):
                     self.assertEqual(len(cache_aware_skill["documents"]), 1)
                     definition = cache_aware_skill["documents"][0]
                     source_path = "skills/csharp_review/SKILL.v1.md"
-                    raw = (Path(__file__).resolve().parents[1] / source_path).read_bytes()
+                    raw = (repo / source_path).read_bytes()
                     self.assertEqual(cache_aware_skill["path"], source_path)
                     self.assertEqual(definition["xid"], skill["definition_xid"])
                     self.assertEqual(definition["content"].encode("utf-8"), raw)
@@ -473,7 +513,6 @@ class McpClientIntegrationTests(unittest.TestCase):
 
         captured_stderr.seek(0)
         console_output = captured_stderr.read()
-        captured_stderr.close()
         # The MCP server logger may wrap fields differently depending on the
         # platform/terminal width. Normalize all whitespace before checking
         # the structured field sequence so the assertion is not tied to the
@@ -510,7 +549,7 @@ class McpClientIntegrationTests(unittest.TestCase):
                 ),
             )
         dashboard = build_payload(
-            Path(r"C:\dev\itsm\XRefKit"),
+            repo,
             Path(audit_dir.name),
             audit_path,
         )
@@ -523,7 +562,6 @@ class McpClientIntegrationTests(unittest.TestCase):
         )
         self.assertTrue(correlated_run["mcp_events"])
         self.assertTrue(correlated_run["queried_xids"])
-        audit_dir.cleanup()
 
 
 if __name__ == "__main__":

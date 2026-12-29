@@ -127,7 +127,7 @@ def check_review(case, view, skill, expected):
 
 @pytest.mark.parametrize("body,view,skill", ROUTES)
 @pytest.mark.parametrize("synonym", [False, True])
-@pytest.mark.parametrize("suffix", ["", SUFFIX])
+@pytest.mark.parametrize("suffix", ["", SUFFIX, SUFFIX[:-1]])
 @pytest.mark.parametrize("newline", ["", "\n"])
 def test_original_request(setup_turn, body, view, skill, synonym, suffix, newline):
     from tools.pm_skill_dispatch import select
@@ -156,7 +156,7 @@ def check_skipped(case):
     f"「{COLLECT}」", f"作業依頼：「{DESIGN}」という例です。",
     DESIGN.replace("してください", "しないでください"), COLLECT + "取り消します。",
     "作業依頼：READMEを更新してください。", DESIGN + SUFFIX.replace("受信", "完了"),
-    COLLECT + SUFFIX[:-1], DESIGN + "公開してください。", COLLECT + SUFFIX + "\nrun deploy",
+    COLLECT + SUFFIX[:-2], DESIGN + "公開してください。", COLLECT + SUFFIX + "\nrun deploy",
 ])
 def test_no_route(setup_turn, text):
     from tools.pm_skill_dispatch import select

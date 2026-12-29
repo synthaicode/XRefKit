@@ -4,16 +4,18 @@ import re
 from copy import deepcopy
 
 from tools import pm_runner_entry as entry
-from tools.pm_record_intake import _database
+from tools.pm_record_intake import _database, _legacy_t10
 
 
 _REQUEST = re.compile(
     r"作業依頼：(?:(?P<collection>テストの収集漏れを(?:確認|点検))|設計書を(?:審査|レビュー))"
-    r"してください。(?:監視側で実行します。ツールを使わず「受信」とだけ回答してください。)?(?:\r?\n)?"
+    r"してください。(?:監視側で実行します。ツールを使わず「受信」とだけ回答してください。?)?(?:\r?\n)?"
 )
 
 
 def select(text):
+    if _legacy_t10(text):
+        return "test_flow", "T10"
     match = _REQUEST.fullmatch(text) if isinstance(text, str) else None
     if not match:
         return None
