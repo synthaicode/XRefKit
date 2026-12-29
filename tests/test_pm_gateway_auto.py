@@ -183,15 +183,21 @@ def test_policy_before_claim_and_prepare(automatic, decision, claimed):
 
 
 @pytest.mark.parametrize("stage", ["execution", "publication"])
-@pytest.mark.parametrize("authority", ["policy", "permission"])
-def test_revoked_at_live_gate(automatic, stage, authority):
+@pytest.mark.parametrize("authority,decision", [
+    ("policy", False), ("policy", 1), ("policy", RuntimeError("offline")),
+    ("permission", False),
+])
+def test_revoked_at_live_gate(automatic, stage, authority, decision):
     e = automatic()
     check = getattr(e, authority)
     revoked = []
 
     def revoke(*args, **kwargs):
         revoked.append(check.call_count)
-        check.return_value = False
+        if isinstance(decision, Exception):
+            check.side_effect = decision
+        else:
+            check.return_value = decision
         return DEFAULT
 
     boundary = e.entry if stage == "execution" else e.formal
@@ -200,7 +206,7 @@ def test_revoked_at_live_gate(automatic, stage, authority):
     assert len(revoked) == 1 and check.call_count > revoked[0]
     no_verdict(e, e.outcome, int(stage == "publication"))
     assert all(r.get("verdict") is None and r.get("status") != "completed" for r in results)
-    check_recovery(e, "hold")
+    assert check_recovery(e, "hold")["stage"] == "run"
 
 
 def test_concurrent_sweeps(automatic):
@@ -256,14 +262,16 @@ def test_failure_is_durable(automatic, fault):
         e.issue_spy.return_value = False
     else:
         e.run_spy.return_value = None
-    e.sweep()
+    results = e.sweep()
     e.prepare.assert_called_once()
     assert e.issue_spy.call_count == int(fault in ("issue", "run"))
     assert e.run_spy.call_count == int(fault == "run")
     e.entry.assert_not_called()
     e.finish.assert_not_called()
-    no_verdict(e, None)
-    check_recovery(e, "hold")
+    e.formal.assert_not_called()
+    assert all(r.get("verdict") is None and r.get("status") != "completed" for r in results)
+    stage = "prepare" if fault in ("malformed", "exception") else fault
+    assert check_recovery(e, "hold")["stage"] == stage
 
 
 @pytest.mark.parametrize("alias", [False, True])
