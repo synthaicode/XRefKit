@@ -1,4 +1,8 @@
-"""One read-only Codex process per PM inference. Never repeat unknown outcomes."""
+"""One read-only Codex process per PM inference. Never repeat unknown outcomes.
+
+Set XREFKIT_PM_CODEX_EXE to the absolute path of an existing executable
+Codex CLI file (.exe on Windows). Desktop never searches PATH.
+"""
 
 import hashlib
 import json
@@ -8,8 +12,6 @@ import subprocess
 import tempfile
 import time
 import uuid
-
-import shutil
 
 from .confirmation_interpreter import CodexUnavailable
 from .runtime_bridge import managed_prompt
@@ -66,15 +68,35 @@ def decode(stream, last, audit):
     return finals[0]
 
 
+def _executable():
+    value = os.environ.get("XREFKIT_PM_CODEX_EXE")
+    if not value or "\x00" in value:
+        return None
+    try:
+        path = Path(value)
+        if not path.is_absolute() or (os.name == "nt" and path.suffix.lower() != ".exe"):
+            return None
+        path = path.resolve(strict=True)
+        if os.name == "nt" and path.suffix.lower() != ".exe":
+            return None
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return None
+
+
+def available() -> bool:
+    return _executable() is not None
+
+
 def respond(prompt, dest, *, shared_context=None):
     full = (shared_context or "") + prompt
     secret = os.environ.get("OPENAI_API_KEY", "").strip()
     if secret and secret in full:
         raise Incomplete("credential in request")
-    exe = (shutil.which("codex.exe") if os.name == "nt" else None) or shutil.which(
-        "codex"
-    )
-    if not exe:
+    exe = _executable()
+    if exe is None:
         raise CodexUnavailable("Codex CLI unavailable")
     audit = dict(
         provider="codex-exec",
@@ -99,7 +121,7 @@ def respond(prompt, dest, *, shared_context=None):
         with tempfile.TemporaryDirectory(prefix="pm-inference-") as tmp:
             output = Path(tmp) / "final.txt"
             cmd = [
-                str(Path(exe).resolve(strict=True)),
+                str(exe),
                 "exec",
                 "--ignore-user-config",
                 "--ephemeral",
@@ -146,7 +168,7 @@ def respond(prompt, dest, *, shared_context=None):
             json.dump(audit, f, ensure_ascii=False)
 
 
-def checked(prompt, dest, parse, *, stage):
+def checked(prompt, dest, parse, *, stage="desktop_intake"):
     """Only a completed but malformed text answer can trigger a second inference."""
     dest = Path(dest)
     for attempt in range(2):
