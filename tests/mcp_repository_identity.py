@@ -4,8 +4,10 @@ import hashlib
 import subprocess
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 
+from test_pm_review_runner import hostile_git, isolated_git, verify_repo
 from xrefkit.mcp.catalog import XRefCatalog
 from xrefkit.mcp.repository import repository_fingerprint, repository_identity
 
@@ -21,11 +23,17 @@ def git(cwd: Path, *arguments: str) -> str:
             *arguments,
         ],
         cwd=cwd,
-        text=True,
+        encoding="utf-8",
         capture_output=True,
         check=True,
     )
     return result.stdout.strip()
+
+
+def init_repo(repo: Path) -> None:
+    repo.mkdir()
+    git(repo, "init", "-q")
+    verify_repo(repo, partial(git, repo))
 
 
 def make_commit(repo: Path, name: str, content: str) -> None:
@@ -34,13 +42,25 @@ def make_commit(repo: Path, name: str, content: str) -> None:
     git(repo, "commit", "-m", f"add {name}")
 
 
+class IdentityIsolationTests(unittest.TestCase):
+    def check_identity(self, mode):
+        self.enterContext(hostile_git(mode))
+        case = RepositoryIdentityTests()
+        self.addCleanup(lambda: self.assertTrue(case.doCleanups()))
+        case.setUp()
+        case.test_git_repo_uses_root_commit_basis()
+
+    def test_inherited_worktree(self):
+        self.check_identity("worktree")
+
+    def test_inherited_index(self):
+        self.check_identity("index")
+
+
 class RepositoryIdentityTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp_dir.name)
-
-    def tearDown(self) -> None:
-        self.temp_dir.cleanup()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(isolated_git(self.root))
 
     def test_non_git_directory_falls_back_to_path_basis(self) -> None:
         plain = self.root / "plain"
@@ -57,8 +77,7 @@ class RepositoryIdentityTests(unittest.TestCase):
 
     def test_git_repo_without_commits_falls_back_to_path_basis(self) -> None:
         repo = self.root / "empty"
-        repo.mkdir()
-        git(repo, "init", "-q")
+        init_repo(repo)
 
         _fingerprint, basis = repository_identity(repo)
 
@@ -66,8 +85,7 @@ class RepositoryIdentityTests(unittest.TestCase):
 
     def test_git_repo_uses_root_commit_basis(self) -> None:
         repo = self.root / "repo"
-        repo.mkdir()
-        git(repo, "init", "-q")
+        init_repo(repo)
         make_commit(repo, "a.md", "first\n")
 
         fingerprint, basis = repository_identity(repo)
@@ -81,8 +99,7 @@ class RepositoryIdentityTests(unittest.TestCase):
 
     def test_fingerprint_is_stable_across_later_commits(self) -> None:
         repo = self.root / "repo"
-        repo.mkdir()
-        git(repo, "init", "-q")
+        init_repo(repo)
         make_commit(repo, "a.md", "first\n")
         before = repository_fingerprint(repo)
 
@@ -92,12 +109,12 @@ class RepositoryIdentityTests(unittest.TestCase):
 
     def test_clone_at_different_path_shares_fingerprint(self) -> None:
         origin = self.root / "origin"
-        origin.mkdir()
-        git(origin, "init", "-q")
+        init_repo(origin)
         make_commit(origin, "a.md", "first\n")
         clone = self.root / "somewhere-else" / "clone"
         clone.parent.mkdir()
         git(self.root, "clone", "-q", origin.as_uri(), str(clone))
+        verify_repo(clone, partial(git, clone))
 
         self.assertEqual(
             repository_fingerprint(clone),
@@ -107,12 +124,12 @@ class RepositoryIdentityTests(unittest.TestCase):
 
     def test_shallow_clone_falls_back_to_path_basis(self) -> None:
         origin = self.root / "origin"
-        origin.mkdir()
-        git(origin, "init", "-q")
+        init_repo(origin)
         make_commit(origin, "a.md", "first\n")
         make_commit(origin, "b.md", "second\n")
         shallow = self.root / "shallow"
         git(self.root, "clone", "-q", "--depth", "1", origin.as_uri(), str(shallow))
+        verify_repo(shallow, partial(git, shallow))
 
         fingerprint, basis = repository_identity(shallow)
 
@@ -121,8 +138,7 @@ class RepositoryIdentityTests(unittest.TestCase):
 
     def test_catalog_identity_reports_basis_and_scope(self) -> None:
         repo = self.root / "repo"
-        repo.mkdir()
-        git(repo, "init", "-q")
+        init_repo(repo)
         make_commit(repo, "a.md", "first\n")
 
         identity = XRefCatalog.build(repo).get_repository_identity()

@@ -18,7 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 api = ["xrefkit-openai-runtime>=0.0.3,<0.1"]
 mcp = ["mcp>=1.28.0,<2", "uvicorn>=0.30"]
-test = ["pytest>=8.0.0"]
+test = ["pytest>=8.0.0", "mcp>=1.28.0,<2", "uvicorn>=0.30"]
 
 [project.scripts]
 xrefkit = "xrefkit.cli:main"
@@ -33,3 +33,4 @@ xrefkit = ["resources/**/*", "skill_knowledge_audit.html", "pm_progress_view.htm
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+python_files = ["test_*.py", "*_test.py", "mcp_*.py"]
