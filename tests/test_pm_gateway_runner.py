@@ -12,8 +12,7 @@ from uuid import uuid4
 
 import pytest
 
-from test_pm_desktop_host import race
-from test_pm_gateway import LITERAL, REVIEW, offline_gateway, turn_event, waiting, worker
+from test_pm_gateway import LITERAL, REVIEW, offline_gateway, race, turn_event, waiting, worker
 from test_pm_runner_entry import prepare
 from test_pm_skill_dispatch import COLLECT, DESIGN
 from tools import pm_gateway as gateway, pm_skill_dispatch as routes
@@ -26,8 +25,7 @@ def setup_review(tmp_path, monkeypatch, worker):
     from xrefkit_skills_project_management import desktop_continuity as continuity
     from tools import pm_gateway_runner as api
 
-    home = tmp_path / "home"
-    home.mkdir(mode=0o700)
+    home = tmp_path
     pm = home / "pm"
     pm.mkdir(mode=0o700)
     e = SimpleNamespace(home=home, pm=pm, now=1893456060, active=Mock(return_value=pm),
@@ -42,12 +40,13 @@ def setup_review(tmp_path, monkeypatch, worker):
     monkeypatch.setattr(routes.entry, "execute", e.entry)
     monkeypatch.setattr(routes.entry.formal, "dispatch", e.formal)
 
-    def seed(body=COLLECT, verdict="pass", action="review"):
-        e.event, meta = turn_event(body)
+    def seed(body=COLLECT, verdict="pass", action="review", *, key=(None, None)):
+        e.event, meta = turn_event(body, *key)
         e.key = meta["threadId"], meta["turnId"]
         e.skill, e.view = ("design_flow", "D") if body == DESIGN else ("test_flow", "T10")
         gateway.hook(home, e.event)
         reply = gateway.evaluate(home, meta, dict(REVIEW, action=action))
+        e.reply = reply
         run = waiting(reply, e.skill, e.view)
         e.state, e.order, e.root = prepare(tmp_path, e.view)
         e.order["plan"]["attempt_id"] = "audit-" + run
@@ -302,6 +301,45 @@ def test_live_gates(setup_review, stage, fault):
     assert changed == [fault]
     e.entry.assert_called_once()
     no_verdict(e, result, int(stage == "publication"))
+    calls = [e.dispatch, e.entry, e.formal, e.finish]
+    counts = [mock.call_count for mock in calls]
+    assert e.run() is None
+    assert [mock.call_count for mock in calls] == counts
+
+
+@pytest.mark.parametrize("substitute", [False, True])
+def test_operator_staged_workspace(setup_review, tmp_path, substitute):
+    e = setup_review(DESIGN)
+    assign(e)
+    staged = e.root
+    expected = (*e.key, e.ticket, "design_flow", "D", e.order)
+    e.permission.side_effect = lambda *args: args == expected
+
+    def event():
+        with closing(sqlite3.connect(e.home / ".pm_gateway.sqlite3")) as db:
+            db.row_factory = sqlite3.Row
+            row, = db.execute("SELECT * FROM events")
+            return dict(row)
+
+    before = event()
+    assert before["status"] == "assigned"
+    if substitute:
+        _, _, e.root = prepare(tmp_path / "other", "D")
+        assert e.root != staged
+        (e.root / e.order["plan"]["files"]["design"]["path"]).write_bytes(b"changed")
+        assert e.run() is None
+        e.entry.assert_not_called()
+        e.formal.assert_not_called()
+        e.finish.assert_not_called()
+        assert event() == before
+    else:
+        assert e.run()["verdict"] == "pass"
+        e.formal.assert_called_once_with(e.state, e.order["plan"], staged,
+                                         options=e.options, invoke=None)
+        assert e.permission.call_count >= 3
+        assert all(c == call(*expected) for c in e.permission.call_args_list)
+        e.finish.assert_called_once()
+        assert e.finish.call_args.kwargs["blocked"] is None
 
 
 @pytest.mark.parametrize("throws", [False, True])

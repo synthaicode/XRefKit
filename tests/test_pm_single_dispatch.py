@@ -12,11 +12,11 @@ from unittest.mock import Mock
 import pytest
 
 from test_pm_chat_mcp import CASE, CHAT, NESTED, TURN, metadata, turn
-from test_pm_record_intake import desktop, encode
-from test_pm_runner_entry import prepare
+from test_pm_gateway import REVIEW, offline_gateway, worker
+from test_pm_gateway_runner import assign, setup_review
 from test_pm_skill_dispatch import COLLECT, DESIGN
 from tools import pm_chat_mcp as chat, pm_skill_dispatch as skills
-from tools.pm_record_intake import Intake, _route
+from tools import pm_gateway as gateway
 
 
 DENIED = {"status": "denied"}
@@ -70,7 +70,6 @@ def test_allowed_workers(tmp_path, monkeypatch, capsys, action):
 @pytest.mark.parametrize("body", [JP, "Run T10", "Run T10 now"])
 @pytest.mark.parametrize("ending", ["", "\n", "。", ".", "!\n", "！\r\n"])
 def test_standalone_commands(body, ending):
-    assert _route(body + ending) == "pending"
     assert skills.select(body + ending) == ("test_flow", "T10")
 
 
@@ -81,7 +80,6 @@ def test_standalone_commands(body, ending):
     JP + "。その後に報告", "Run T10 and deploy",
 ])
 def test_non_standalone_commands(body):
-    assert _route(body) != "pending"
     assert skills.select(body) is None
 
 
@@ -113,7 +111,6 @@ def observe(turn, metadata, tmp_path, monkeypatch):
             patch.setattr(chat, "_run_worker", worker)
             for obj, names in [
                 (chat.subprocess, ["run", "Popen"]), (chat.pm_chat, ["turn", "_policy", "_run"]),
-                (Intake, ["__init__", "scan", "drain", "_move", "execute"]),
                 (skills, ["dispatch"]), (skills.entry, ["execute"]),
             ]:
                 for name in names:
@@ -138,8 +135,11 @@ def observe(turn, metadata, tmp_path, monkeypatch):
 
 @pytest.fixture
 def stored(tmp_path):
-    path = Intake(tmp_path, tmp_path, tmp_path).path
+    path = tmp_path / "intake.sqlite"
     with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""CREATE TABLE events(
+            session TEXT, turn TEXT, run TEXT UNIQUE, body TEXT, status TEXT, ticket TEXT,
+            PRIMARY KEY(session,turn))""")
         db.execute("INSERT INTO events VALUES (?,?,?,?,?,NULL)",
                    (CHAT, TURN, CASE, COLLECT, "assigned"))
     return path
@@ -206,60 +206,59 @@ def test_invalid_database(stored, observe, kind):
     observe()
 
 
-def test_observe_during_dispatch_and_replay(tmp_path, monkeypatch, observe):
-    observe()
-    packages = Path(__file__).resolve().parents[1] / "packages"
-    monkeypatch.syspath_prepend(str(packages / "xrefkit-skills-project-management/src"))
-    from xrefkit_skills_project_management import desktop_continuity
+def test_missing_database(observe):
+    observe(no_db=True)
 
-    monkeypatch.setattr(desktop_continuity, "finish", Mock())
-    state, order, root = prepare(tmp_path / "host", "T10")
-    sessions = tmp_path / "sessions"
-    sessions.mkdir()
-    paths = tmp_path, root, sessions
-    pair = CHAT, TURN
-    data = encode(desktop(paths, pair, "Run T10 now!"))
-    (sessions / "turn.jsonl").write_bytes(data)
-    intake = Intake(*paths)
-    assert intake.scan() == 1
-    run = intake.status(*pair)["run"]
-    order["plan"]["attempt_id"] = "audit-" + run
-    order["expires_at"] = 4102444800
-    submit = Mock(return_value=dict(run=run, dispatch=CASE, project=order["plan"]["project"]))
-    intake.drain(submit)
+
+def test_observe_across_reopen(stored, observe):
+    for status in ("running", "done"):
+        with closing(sqlite3.connect(stored)) as db, db:
+            db.execute("UPDATE events SET status=?", (status,))
+        observe(status)
+        observe(status)
+
+
+def test_gateway_dispatch_and_replay(setup_review, observe):
+    e = setup_review("Run T10 now!", key=(CHAT, TURN))
+    run = e.ticket["run"]
+    meta = dict(threadId=CHAT, turnId=TURN)
+
+    def check_row(status):
+        with closing(sqlite3.connect(e.home / ".pm_gateway.sqlite3")) as db:
+            assert db.execute("SELECT session,turn,run,status FROM events").fetchall() == [
+                (CHAT, TURN, run, status)]
+        assert not (e.home / "intake.sqlite").exists()
+        observe(no_db=True)
+
+    assign(e)
+    check_row("assigned")
     entered, release = Event(), Event()
 
-    def host(state, order, root, *, authorize):
-        assert authorize(order)
+    def transport(state, order, root, *, authorize):
+        assert authorize(order) is True
         entered.set()
         assert release.wait(15)
         return dict(status="completed", verdict="pass")
 
-    runner = Mock(side_effect=host)
-    auth = Mock(return_value=True)
-    kwargs = dict(authorize=auth, orders={"T10": order}, state=state, root=root,
-                  transport=runner)
+    runner = Mock(side_effect=transport)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(skills.dispatch, intake, *pair, **kwargs)
+        future = pool.submit(e.run, transport=runner)
         try:
             assert entered.wait(10)
-            observe("running", run)
+            check_row("running")
             assert not future.done()
         finally:
             release.set()
         assert future.result(timeout=10)["verdict"] == "pass"
 
-    reopened = Intake(*paths)
-    assert reopened.status(*pair) == dict(status="done", run=run)
-    observe("done", run)
-    (sessions / "replay.jsonl").write_bytes(data)
-    assert reopened.scan() == 0
-    reopened.drain(submit)
-    assert skills.dispatch(reopened, *pair, **kwargs) is None
-    observe("done", run)
-    with closing(sqlite3.connect(reopened.path)) as db:
-        assert db.execute("SELECT session,turn,run,status FROM events").fetchall() == [
-            (*pair, run, "done")]
-    submit.assert_called_once()
+    check_row("done")
+    assert gateway.hook(e.home, e.event.copy())
+    assert gateway.evaluate(e.home, meta, REVIEW) == e.reply
+    check_row("done")
+    assert e.issue() is False
+    assert e.run(transport=runner) is None
+    check_row("done")
+    e.dispatch.assert_called_once()
     runner.assert_called_once()
-    assert auth.call_count == 2
+    assert e.permission.call_count == 2
+    e.finish.assert_called_once_with(e.pm, e.ticket, f"test_flow/T10/audit-{run}/pass", blocked=None)

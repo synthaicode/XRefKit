@@ -1,18 +1,19 @@
 """Desktop intake and decision checks with the isolated PM worker replaced."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
 import json
 import socket
 import sqlite3
 import subprocess
+import threading
 from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
 
-from test_pm_desktop_host import race
 from test_pm_fixed_review import forbidden
 from test_pm_skill_dispatch import COLLECT, DESIGN, SUFFIX
 from tools import pm_chat_mcp, pm_gateway as pm, pm_skill_dispatch as routes
@@ -27,6 +28,17 @@ CLASSES = ("ANSWER_ONLY", "CLARIFY", "PM_REQUIRED", "MIXED")
 BLOCKED = ("denied", "hold")
 REVIEW = dict(classification="PM_REQUIRED", action="review")
 LITERAL = "T10を実行してください。"
+
+
+def race(*tasks):
+    barrier = threading.Barrier(len(tasks), timeout=5)
+
+    def start(task):
+        barrier.wait()
+        return task()
+
+    with ThreadPoolExecutor(len(tasks)) as pool:
+        return list(pool.map(start, tasks))
 
 
 def turn_event(body, sid=None, turn=None):
@@ -158,13 +170,12 @@ def test_denied_worker_replay(tmp_path, worker):
 def intake(worker, monkeypatch):
     from importlib.util import find_spec
     from pathlib import Path
-    from tools import pm_desktop_host
 
     src = Path(pm.__file__).resolve().parents[1] / "packages/xrefkit-skills-project-management/src"
     monkeypatch.syspath_prepend(str(src))
     from xrefkit_skills_project_management import desktop_continuity
 
-    guards = [(routes, "dispatch"), (pm_desktop_host, "issue"), (desktop_continuity, "submit")]
+    guards = [(routes, "dispatch"), (desktop_continuity, "submit")]
     if find_spec("tools.pm_gateway_runner"):
         from tools import pm_gateway_runner
         guards.append((pm_gateway_runner, "issue"))
