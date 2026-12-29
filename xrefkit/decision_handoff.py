@@ -296,6 +296,97 @@ def apply_transition(root: Path, journal: Path, command: dict) -> dict:
     return {"receipt": receipt, "state": next_state, "reused": False}
 
 
+def _review_view(card):
+    """Put the operator summary before the original evidence and history."""
+    def display(value):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+    opinions = card.get("opinions", {})
+    entries = opinions.values() if isinstance(opinions, dict) else opinions
+    reasons = [entry["reason"] for entry in entries
+               if isinstance(entry, dict) and entry.get("reason")]
+    summary = [
+        f"判断事項　{display(card['question'])}",
+        f"通常判断できない理由　{display(card['reason'])}",
+        f"合議案　{display(card['proposal'])}（{card['outcome']}）",
+        f"判断根拠　{display(reasons or opinions)}",
+        f"異論・選択肢と影響　{display(card['options'])}",
+        f"適用範囲　{display(card['scope'])}　待機中　{card['waiting']}件",
+        "承認後は正式反映を待ちます。今回限りの決定は指定要求だけに適用します。",
+        "差戻しは追加調査を求め、却下は同じ提案の再提出を抑止します。",
+    ]
+    return {"summary": "\n".join(summary), **card}
+
+
+def special_review(judgment, operation, **fields):
+    """Authenticated in-process console only. The bound judgment checks authority."""
+    if operation == "list" and not fields:
+        return [_review_view(card) for card in judgment.queue()]
+    if operation == "detail" and fields.keys() == {"decision_id"}:
+        return _review_view(judgment.detail(fields["decision_id"]))
+    required = {"decision_id", "version", "digest", "action", "reason"}
+    if operation == "respond" and required <= fields.keys() <= required | {"request_ids", "proposal"}:
+        return _review_view(judgment.respond(**fields))
+    raise ValueError("unsupported special review operation or fields")
+
+
+def pm_restart(*, root, journal, parent_log, pm_log, source_log, current, assessment):
+    """Bind services.restart to registered runs and authenticated PM callbacks.
+
+    current(request_id) supplies fresh PM authority at every step. The host's
+    assessment(effect_id, item, card) supplies stable impact and unknown evidence.
+    The journal deduplicates by request/action and verifies identical replay.
+    """
+    def restart(effect_id, item, card):
+        name = item["request_id"]
+        try:
+            _require_text(effect_id, "effect_id")
+            # A superseding Knowledge pin alone cannot bind a PM return.
+            proposal = card.get("proposal")
+            if not isinstance(proposal, dict):
+                raise OSError("PM delivery held pending a bound decision")
+            decision = dict(
+                disposition="decided",
+                decision=_require_text(proposal.get("rule"), "rule"),
+                approval_ref=_require_text(card.get("digest"), "digest"),
+                evidence=[_require_text(card.get("decision_id"), "decision_id")],
+            )
+            path = _within(root.resolve(), str(journal))
+            binding = _digest([name, decision])
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("""CREATE TABLE IF NOT EXISTS special_restart(
+                    effect_id TEXT PRIMARY KEY, binding TEXT NOT NULL, receipt TEXT)""")
+                db.execute("INSERT OR IGNORE INTO special_restart VALUES (?,?,NULL)",
+                           (effect_id, binding))
+                saved, receipt = db.execute(
+                    "SELECT binding, receipt FROM special_restart WHERE effect_id=?",
+                    (effect_id,)).fetchone()
+                if saved != binding:
+                    raise ValueError("conflicting PM restart")
+                if receipt is not None:
+                    return
+            review = assessment(effect_id, item, card)
+            if review.get("outcome") != "resume":
+                raise OSError("PM assessment withheld resume")
+            for action, actor, data in (("return", pm_log, decision),
+                                        ("acknowledge", source_log, {}),
+                                        ("assess", source_log, review)):
+                result = apply_transition(root, journal, dict(
+                    schema_version=1, request_id=name, action=action,
+                    parent_log=str(parent_log), run_log=str(actor), data=data,
+                    current=current(name)))
+            if result["state"] != "assessed" or result["receipt"]["data"]["outcome"] != "resume":
+                raise OSError("missing assessed PM receipt")
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("""UPDATE special_restart SET receipt=?
+                              WHERE effect_id=? AND binding=? AND receipt IS NULL""",
+                           (_json(result["receipt"]), effect_id, binding))
+        except (ValueError, sqlite3.Error) as exc:
+            raise OSError("PM delivery held") from exc
+
+    return restart
+
+
 def cmd_decision_handoff(args) -> int:
     root = Path(args.root).resolve()
     try:
