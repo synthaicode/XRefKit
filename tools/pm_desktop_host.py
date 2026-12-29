@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 import sqlite3
 import time
 from contextlib import closing, contextmanager
@@ -75,6 +76,27 @@ def _record(state, line, root):
     return kind, payload, _consume(state, line, str(root))
 
 
+def _bootstrap(payload, turn, root):
+    """Recognize the linked Desktop preamble without consuming the direct request."""
+    link = payload.get("internal_chat_message_metadata_passthrough")
+    parts = payload.get("content")
+    if not (payload.get("type") == "message" and isinstance(payload.get("id"), str)
+            and payload["id"].strip() and isinstance(link, dict) and link.get("turn_id") == turn
+            and isinstance(parts, list) and len(parts) == 2
+            and all(isinstance(p, dict) and p.get("type") == "input_text"
+                    and isinstance(p.get("text"), str) for p in parts)):
+        return False
+
+    agents, env = (p["text"].replace("\r\n", "\n") for p in parts)
+    header = re.fullmatch(r"# AGENTS\.md instructions for ([^\r\n]+)\n\n"
+                          r"<INSTRUCTIONS>\n.+\n</INSTRUCTIONS>", agents, re.DOTALL)
+    context = re.fullmatch(r"<environment_context>\n[ \t]*<cwd>([^\r\n]+)</cwd>\n"
+                           r"(?:.*\n)?</environment_context>", env, re.DOTALL)
+    return bool(header and context and agents.count("</INSTRUCTIONS>") == 1
+                and env.count("</environment_context>") == 1 and env.count("<cwd>") == 1
+                and _path(header[1]) == root and _path(context[1]) == root)
+
+
 @contextmanager
 def _events(q):
     with _database(q.path) as db:
@@ -122,7 +144,8 @@ class DesktopHost:
                 return None
 
             context = event = None
-            closed = False
+            bootstrap_seen = False
+            closure = None
             while stream.tell() < end:
                 kind, payload, found = _record(state, _line(stream), self.root)
                 if kind == "session_meta" or (
@@ -133,16 +156,20 @@ class DesktopHost:
                         raise ValueError("ambiguous context")
                     context = payload
                 elif kind == "response_item" and payload.get("role") == "user":
+                    if (state.get("ready") and not bootstrap_seen
+                            and _bootstrap(payload, turn, self.root)):
+                        bootstrap_seen = True
+                        continue
                     if not found or event is not None:
                         raise ValueError("ambiguous input")
                     event = found
                 elif kind == "event_msg" and payload["type"] in ("task_complete", "turn_aborted"):
-                    if payload.get("turn_id", turn) != turn:
-                        raise ValueError("foreign closure")
-                    closed = True
+                    if payload.get("turn_id", turn) != turn or closure is not None:
+                        raise ValueError("ambiguous closure")
+                    closure = payload["type"]
             if stream.seek(0, 2) != end or not event or event[:2] != (sid, turn):
                 return None
-            return turn, event[2], context, closed
+            return turn, event[2], context, closure
 
     def _receive(self, sid, requested, cwd, rollout, *, monitor=False):
         from tools.pm_skill_dispatch import select
@@ -150,9 +177,12 @@ class DesktopHost:
         item = self._current(sid, requested, cwd, rollout)
         if not item:
             return None
-        turn, body, context, closed = item
+        turn, body, context, closure = item
         route = select(body)
-        if (monitor and not route) or (closed and (requested is None or not route)):
+        observe_only = closure is not None and not monitor
+        if monitor and (not route or closure == "turn_aborted"):
+            return None
+        if observe_only and (requested is None or not route):
             return None
         with _events(self.intake) as db:
             row = db.execute("SELECT run,body,status FROM events WHERE session=? AND turn=?",
@@ -161,7 +191,7 @@ class DesktopHost:
                 run, saved, status = row
                 if saved != body:
                     raise ValueError("changed input")
-            elif closed:
+            elif observe_only:
                 return None
             else:
                 status = _WAIT if route else _route(body)
@@ -273,7 +303,7 @@ def run(q, sid, turn, *, order, permission, state, workspace, options=None):
     """Supply the same live gate to intake and both Runner checkpoints."""
     from tools.pm_skill_dispatch import dispatch, select
 
-    if (not _uuid(sid) or not _uuid(turn) or Path(workspace).resolve() != Path(q.workspace)
+    if (not _uuid(sid) or not _uuid(turn)
             or not isinstance(order, dict) or not _unexpired(order.get("expires_at"))):
         return None
     with _events(q) as db:

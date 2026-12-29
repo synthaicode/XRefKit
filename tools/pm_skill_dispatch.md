@@ -94,3 +94,53 @@ A done intake means dispatch handling ended. Check the PM task_result and
 runner verdict separately. A failed or indeterminate review blocks the PM
 task. A crash during a claim requires reconciliation before any reissue.
 Neither a successful invocation nor a pass grants human acceptance.
+
+## Connecting an existing Desktop MCP host
+
+Use `tools.pm_desktop_host` to connect the record monitor and the existing
+`start_work` handler. The adapter has no installation side effects. Keep
+Desktop hooks disabled. The host supplies a trusted Codex home, a project
+root, a separate private state directory for that project, and a fixed UTC
+cutover timestamp. Persist these settings across restarts. Never accept them
+from a tool argument. Run the monitor and MCP workers under the same owner.
+
+    from tools.pm_desktop_host import DesktopHost, issue, run
+
+    host = DesktopHost(codex_home, project_root, private_state, since=cutover)
+    # Supervisor, in a dedicated thread
+    host.watch(stop_event, interval=2)
+
+    # MCP intake worker, using authenticated client metadata
+    receipt = host.handle(session_id, turn_id, operation, legacy, scope, audit)
+
+Use the same settings in both processes. The monitor checks the latest turn
+of each eligible thread, including the most recent completed request. An aborted turn does not create a receipt. It is not a historical queue. A turn superseded
+between polls may need reconciliation. The adapter expects the Desktop
+`state_5.sqlite` thread index and linked composer messages under `sessions/`.
+Recheck these assumptions after Desktop changes. The handler accepts an
+omitted turn ID only for an active turn. After closure, the client needs an
+exact turn ID to observe an existing fixed-route receipt.
+
+Registration does not require a particular permission profile. Fixed D and
+T10 requests never fall back to the old executor. The final Japanese period
+of the receipt-only suffix is optional. The original body remains intact.
+For other requests, keep the existing permission checks inside
+`scope(context, session_id, True)` and `legacy(session_id, turn_id, operation)`.
+Raise ValueError from scope to retain the receipt without granting execution.
+Supply an audit callback accepting an event name and keyword fields.
+
+The trusted coordinator binds a live PM ticket and runs a frozen order:
+
+    if issue(host.intake, session_id, turn_id, ticket):
+        result = run(host.intake, session_id, turn_id, order=order,
+                     permission=check, state=runner_state, workspace=staged_root,
+                     options=design_options)
+
+Keep issue and run outside the MCP tool surface. Bind the ticket to the
+recorded run, the project and the approved request before issuing it.
+`check(session, turn, ticket, skill, view, order)` must revalidate all these
+bindings, the materials and current rights at each call. Use None for T10
+options. Never use the disposable lab supervisor to grant production rights.
+Keep the private ledger and callbacks outside the review worker's write scope.
+No chat profile or process-local database protects against an administrator
+who can modify the host itself.
