@@ -1,7 +1,11 @@
 """Desktop intake and decision checks with the isolated PM worker replaced."""
 
 import asyncio
+from contextlib import closing
+from hashlib import sha256
+import json
 import socket
+import sqlite3
 import subprocess
 from unittest.mock import Mock
 from uuid import UUID, uuid4
@@ -185,6 +189,29 @@ def waiting(reply, skill, view):
     return reply["run"]
 
 
+def receipts(home, meta):
+    with closing(sqlite3.connect(home / ".pm_gateway.sqlite3")) as db:
+        db.row_factory = sqlite3.Row
+        return db.execute("SELECT * FROM turns WHERE session_id=? AND turn_id=?",
+                          (meta["threadId"], meta["turnId"])).fetchall()
+
+
+def assert_receipt(home, meta, body, decision, run):
+    rows = receipts(home, meta)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["collision"] == 0
+    assert row["prompt"] == body
+    assessment = json.loads(row["snapshot"])["assessment"]
+    assert assessment["instruction"] == body
+    assert [s["sha256"] for s in assessment["sources"] if s["kind"] == "instruction"] == [
+        sha256(body.encode("utf-8")).hexdigest()]
+    assert json.loads(row["decision"]) == decision
+    result = json.loads(row["result"])
+    assert result["status"] == "awaiting_authorization"
+    assert result["run"] == run
+
+
 @pytest.mark.parametrize("body,skill,view,action,kind", [
     (body, skill, view, action, kind)
     for body, skill, view in [
@@ -207,9 +234,10 @@ def test_review_intake(tmp_path, intake, monkeypatch, body, skill, view, action,
     decision = dict(classification=kind, action=action)
     pm.hook(tmp_path, event)
     assert prepare.call_args.args[0]["instruction"] == body
-    original = waiting(pm.evaluate(tmp_path, meta, decision), skill, view)
+    original = waiting(pm.evaluate(tmp_path, meta, decision.copy()), skill, view)
     pm.hook(tmp_path, event.copy())
     assert waiting(pm.evaluate(tmp_path, meta, decision.copy()), skill, view) == original
+    assert_receipt(tmp_path, meta, body, decision, original)
 
 
 def denied(reply):
@@ -217,19 +245,42 @@ def denied(reply):
     assert not reply.get("run") and not reply.get("ticket")
 
 
+def assert_rejected(home, body, decision):
+    event, meta = turn_event(body)
+    pm.hook(home, event)
+    denied(pm.evaluate(home, meta, decision))
+    for row in receipts(home, meta):
+        if row["result"] is not None:
+            denied(json.loads(row["result"]))
+
+
 @pytest.mark.parametrize("body", [DESIGN, COLLECT, LITERAL])
 @pytest.mark.parametrize("decision", [
     NEW, dict(REVIEW, action="continue"), dict(REVIEW, classification="ANSWER_ONLY"),
     dict(REVIEW, classification="CLARIFY"), dict(REVIEW, classification="UNKNOWN"),
-    dict(REVIEW, scope=""), dict(REVIEW, case=""), dict(REVIEW, scope="importer"),
-    dict(REVIEW, case=OTHER), dict(REVIEW, prompt=DESIGN), dict(REVIEW, run=OTHER),
-    dict(REVIEW, ticket=OTHER), dict(REVIEW, order="order"), dict(REVIEW, permission="yes"),
-    dict(REVIEW, workspace="home"), dict(REVIEW, transport="wsl"),
 ])
 def test_no_model_authority(tmp_path, intake, body, decision):
-    event, meta = turn_event(body)
-    pm.hook(tmp_path, event)
-    denied(pm.evaluate(tmp_path, meta, decision))
+    assert_rejected(tmp_path, body, decision)
+
+
+@pytest.mark.parametrize("body,action,kind", [
+    (DESIGN, "review", "PM_REQUIRED"),
+    *((body, action, kind) for action in ("review", "t10")
+      for body, kind in [(COLLECT, "PM_REQUIRED"), (LITERAL, "PM_REQUIRED"), (LITERAL, "MIXED")]),
+])
+@pytest.mark.parametrize("extra", [
+    dict(scope=""), dict(case=""), dict(scope="importer"), dict(case=OTHER),
+    dict(prompt=DESIGN), dict(run=OTHER), dict(ticket=OTHER), dict(order="order"),
+    dict(permission="yes"), dict(workspace="home"), dict(transport="wsl"),
+])
+def test_reject_injected_fields(tmp_path, intake, body, action, kind, extra):
+    assert_rejected(tmp_path, body, dict(classification=kind, action=action, **extra))
+
+
+@pytest.mark.parametrize("body", [DESIGN, COLLECT])
+@pytest.mark.parametrize("action", ["review", "t10"])
+def test_reject_mixed_selector(tmp_path, intake, body, action):
+    assert_rejected(tmp_path, body, dict(classification="MIXED", action=action))
 
 
 @pytest.mark.parametrize("body,kind", [
@@ -237,9 +288,7 @@ def test_no_model_authority(tmp_path, intake, body, decision):
     (LITERAL, "ANSWER_ONLY"), (LITERAL, "CLARIFY"),
 ])
 def test_wrong_t10_decision(tmp_path, intake, body, kind):
-    event, meta = turn_event(body)
-    pm.hook(tmp_path, event)
-    denied(pm.evaluate(tmp_path, meta, dict(classification=kind, action="t10")))
+    assert_rejected(tmp_path, body, dict(classification=kind, action="t10"))
 
 
 @pytest.mark.parametrize("action", ["review", "t10"])
@@ -250,9 +299,7 @@ def test_wrong_t10_decision(tmp_path, intake, body, kind):
 ])
 def test_not_literal(tmp_path, intake, body, action):
     assert routes.select(body) is None
-    event, meta = turn_event(body)
-    pm.hook(tmp_path, event)
-    denied(pm.evaluate(tmp_path, meta, dict(REVIEW, action=action)))
+    assert_rejected(tmp_path, body, dict(REVIEW, action=action))
 
 
 def test_review_binding(tmp_path, intake):
@@ -277,14 +324,18 @@ def test_review_race_and_keys(tmp_path, intake):
 
     first, second = race(submit, submit)
     assert first == second == submit()
+    assert_receipt(tmp_path, meta, COLLECT, REVIEW, first)
     denied(pm.evaluate(tmp_path, meta, dict(REVIEW, action="t10")))
     assert submit() == first
     runs = {first}
     for other, key in (turn_event(COLLECT, sid=event["session_id"]),
                        turn_event(COLLECT, turn=event["turn_id"])):
         pm.hook(tmp_path, other)
-        runs.add(waiting(pm.evaluate(tmp_path, key, REVIEW), "test_flow", "T10"))
+        run = waiting(pm.evaluate(tmp_path, key, REVIEW.copy()), "test_flow", "T10")
+        assert_receipt(tmp_path, key, COLLECT, REVIEW, run)
+        runs.add(run)
     assert len(runs) == 3
+    assert_receipt(tmp_path, meta, COLLECT, REVIEW, first)
 
 
 @pytest.mark.parametrize("evaluated", [False, True])

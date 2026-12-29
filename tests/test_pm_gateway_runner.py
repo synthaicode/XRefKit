@@ -47,8 +47,6 @@ def setup_review(tmp_path, monkeypatch, worker):
         e.key = meta["threadId"], meta["turnId"]
         e.skill, e.view = ("design_flow", "D") if body == DESIGN else ("test_flow", "T10")
         gateway.hook(home, e.event)
-        e.sources = [p for p in home.iterdir() if p.is_file()
-                     and p.read_bytes().startswith(b"SQLite format 3\0")]
         reply = gateway.evaluate(home, meta, dict(REVIEW, action=action))
         run = waiting(reply, e.skill, e.view)
         e.state, e.order, e.root = prepare(tmp_path, e.view)
@@ -212,53 +210,58 @@ def test_permission_requires_true(setup_review, decision):
     e.finish.assert_not_called()
 
 
-def corrupt(e, field, remove=False):
-    """Find the original Gateway record by content, independent of runner storage."""
+def corrupt(e, field):
     alternate = COLLECT.replace("確認", "点検")
     if field == "collision":
         assert gateway.hook(e.home, dict(e.event, prompt=alternate)) == {}
         return
 
-    def quoted(name):
-        return '"' + name.replace('"', '""') + '"'
+    where = " WHERE session_id=? AND turn_id=?"
+    with closing(sqlite3.connect(e.home / ".pm_gateway.sqlite3")) as db, db:
+        if field == "row":
+            assert db.execute("DELETE FROM turns" + where, e.key).rowcount == 1
+            return
 
-    def replacement(value):
-        if field == "prompt":
-            return alternate if value == COLLECT else None
-        if isinstance(value, str) and value.startswith("{"):
-            data = json.loads(value)
-            if field == "decision" and data.get("action") == "review":
-                return json.dumps(dict(data, action="t10"))
-            if field == "result" and data.get("run") == e.ticket["run"] and "status" in data:
-                return json.dumps(dict(data, run=str(uuid4())))
-
-    # Only touch storage present at hook time. Each test seeds a single turn.
-    for path in e.sources:
-        with closing(sqlite3.connect(path)) as db, db:
-            for (name,) in db.execute("SELECT name FROM sqlite_schema WHERE type='table'"):
-                table = quoted(name)
-                rows = db.execute(f"SELECT * FROM {table}")
-                for row in rows:
-                    for (column, *_), value in zip(rows.description, row):
-                        new = replacement(value)
-                        if new is not None:
-                            col = quoted(column)
-                            sql = f"UPDATE {table} SET {col}=? WHERE {col}=?"
-                            assert db.execute(sql, ("" if remove else new, value)).rowcount == 1
-                            return
-    pytest.fail("Gateway receipt not found for fault injection")
+        db.row_factory = sqlite3.Row
+        row, = db.execute("SELECT * FROM turns" + where, e.key)
+        assert row["prompt"] == COLLECT
+        mode, _, column = field.rpartition("_")
+        if mode == "empty":
+            value = ""
+        elif mode == "null":
+            assert row[column] is not None
+            value = None
+        elif field == "prompt":
+            value = alternate
+        elif field in ("instruction", "digest"):
+            column = "snapshot"
+            snapshot = json.loads(row[column])
+            assessment = snapshot["assessment"]
+            if field == "instruction":
+                assessment["instruction"] = alternate
+            else:
+                source, = (s for s in assessment["sources"] if s["kind"] == "instruction")
+                source["sha256"] = "0" * 64
+            value = json.dumps(snapshot, ensure_ascii=False)
+        elif field == "decision":
+            value = json.dumps(dict(json.loads(row[column]), action="t10"))
+        else:
+            assert field == "result"
+            value = json.dumps(dict(json.loads(row[column]), run=str(uuid4())))
+        assert value != row[column]
+        assert db.execute(f"UPDATE turns SET {column}=?" + where, (value, *e.key)).rowcount == 1
 
 
 @pytest.mark.parametrize("assigned", [False, True])
-@pytest.mark.parametrize("field,remove", [
-    ("prompt", False), ("decision", False), ("result", False), ("collision", False),
-    ("prompt", True), ("decision", True), ("result", True),
+@pytest.mark.parametrize("field", [
+    "prompt", "decision", "result", "collision", "instruction", "digest",
+    "empty_prompt", "empty_decision", "empty_result", "row", "null_decision", "null_result",
 ])
-def test_receipt_required(setup_review, assigned, field, remove):
+def test_receipt_required(setup_review, assigned, field):
     e = setup_review()
     if assigned:
         assign(e)
-    corrupt(e, field, remove)
+    corrupt(e, field)
     if not assigned:
         reject_issue(e)
     no_verdict(e, e.run())
