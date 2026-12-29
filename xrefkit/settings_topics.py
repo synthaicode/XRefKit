@@ -4,12 +4,12 @@ TOPICS = {
     "api": {
         "title": "PM の Codex 実行と OpenAI API の設定範囲",
         "location": "PM を起動するシェルの環境変数。",
-        "default": "PM は組み込みの実行先に codex を使用する。",
-        "requires": "PM パッケージと認証済みの Codex CLI。",
-        "set": "PowerShell では $env:XREFKIT_PM_RUNNER = 'codex'、Bash では export XREFKIT_PM_RUNNER=codex を実行する。PM は responses 指定を拒否する。OPENAI_API_KEY の設定は PM の実行先を変更しない。",
-        "verify": "codex --version と codex login status で導入と認証を確認する。",
-        "reset": "PowerShell では Remove-Item Env:XREFKIT_PM_RUNNER -ErrorAction SilentlyContinue、Bash では unset XREFKIT_PM_RUNNER を実行し、同じシェルから PM を起動し直す。",
-        "caution": "別途指定した実行コマンドには適用されない。OpenAI Runtime の host で --provider openai を使う場合は OPENAI_API_KEY が必要。キーはチャットやログに残さない。"
+        "default": "XREFKIT_PM_RUNNER の既定値は codex。PM タスクの組み込み実行先は Codex CLI のみ。OPENAI_API_KEY を設定しても実行先は変わらず、PM は responses 指定を実行前に拒否する。",
+        "requires": "PM パッケージと、実行ユーザーの .codex にサインイン情報を保存した Codex CLI。XREFKIT_PM_CODEX_EXE に実行ファイル（Windows では .exe）の固定の絶対パスを指定する。",
+        "set": "実際のインストール先に合わせて次の例を書き換える。\nPowerShell では $env:XREFKIT_PM_CODEX_EXE = 'C:/Tools/Codex/codex.exe'\nBash では export XREFKIT_PM_CODEX_EXE=/opt/codex/bin/codex\n独自のコマンドを使う場合は、実行ファイルの絶対パスを先頭にした JSON 配列を XREFKIT_PM_RUNNER に指定する。分析用の XREFKIT_PM_ANALYZER は別に設定する。",
+        "verify": "PowerShell では & $env:XREFKIT_PM_CODEX_EXE login status、Bash では \"$XREFKIT_PM_CODEX_EXE\" login status で指定した CLI の認証状態を確認する。",
+        "reset": "組み込みの CLI に戻すには、XREFKIT_PM_CODEX_EXE を残し、PowerShell では Remove-Item Env:XREFKIT_PM_RUNNER -ErrorAction SilentlyContinue、Bash では unset XREFKIT_PM_RUNNER を実行する。",
+        "caution": "PM は CLI に API 認証情報を渡さず、API にも切り替えない。各呼び出しの利用記録（.usage.json）を保存する。完了した応答の形式が不正な場合に限り、1 回だけ修正を求める。結果が不明な場合は自動再試行せず、記録を照合する。Core の共有 API は別の設定で、OpenAI Runtime の host で --provider openai を使う場合は OPENAI_API_KEY が必要。キーはチャットやログに残さない。"
     },
     "azure": {
         "title": "Azure OpenAI 用 Agent Runtime",

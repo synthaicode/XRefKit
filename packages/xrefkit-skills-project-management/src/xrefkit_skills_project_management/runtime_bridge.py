@@ -9,7 +9,18 @@ from .schedule import _bytes, _hash
 
 
 _binding = ContextVar("pm_dispatch", default=None)
+_prompt_scope = ContextVar("pm_prompt_scope", default=())
 _CLAIM = ("plan_hash", "detail_plan", "task", "as_of", "confirmation_inputs", "routed_items", "retry")
+
+
+@contextmanager
+def prompt_scope(*parts):
+    """Distinguish authorized repeats without changing the managed stage."""
+    token = _prompt_scope.set(tuple(part for part in parts if part is not None))
+    try:
+        yield
+    finally:
+        _prompt_scope.reset(token)
 
 
 def managed_prompt(stage, invoke):
@@ -81,7 +92,8 @@ class PMBridge:
     def _start(self, key, stage, *, started_calls=None):
         self._require_local()
         attempt = _hash(_bytes(key))
-        call = {"attempt_id": attempt, "call_id": _hash(_bytes([attempt, stage]))}
+        scope = _prompt_scope.get() if started_calls is not None else ()
+        call = {"attempt_id": attempt, "call_id": _hash(_bytes([attempt, stage, *scope]))}
         if self.call_factory is not None:
             call.update(self.call_factory(list(key), stage))
         call["stage"] = stage

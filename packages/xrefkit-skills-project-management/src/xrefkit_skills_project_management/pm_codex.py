@@ -4,6 +4,7 @@ Set XREFKIT_PM_CODEX_EXE to the absolute path of an existing executable
 Codex CLI file (.exe on Windows). Desktop never searches PATH.
 """
 
+from contextvars import ContextVar
 import hashlib
 import json
 import os
@@ -13,8 +14,9 @@ import tempfile
 import time
 import uuid
 
-from .confirmation_interpreter import CodexUnavailable
-from .runtime_bridge import managed_prompt
+from .runtime_bridge import managed_prompt, prompt_scope
+
+_worker_executable = ContextVar("pm_worker_executable", default=None)
 
 GUARD = (
     "This is a text-only PM inference. Do not use tools, run commands, read files, "
@@ -25,6 +27,10 @@ GUARD = (
 
 class Incomplete(OSError):
     """CLI failure, interruption or uncertain transport. No automatic retry."""
+
+
+class CodexUnavailable(Incomplete):
+    """The configured Codex CLI is unavailable."""
 
 
 def digest(s):
@@ -95,7 +101,7 @@ def respond(prompt, dest, *, shared_context=None):
     secret = os.environ.get("OPENAI_API_KEY", "").strip()
     if secret and secret in full:
         raise Incomplete("credential in request")
-    exe = _executable()
+    exe = _worker_executable.get() or _executable()
     if exe is None:
         raise CodexUnavailable("Codex CLI unavailable")
     audit = dict(
@@ -115,8 +121,11 @@ def respond(prompt, dest, *, shared_context=None):
         for k, v in os.environ.items()
         if not k.upper().startswith(("OPENAI_", "AZURE_OPENAI_", "CODEX_"))
     }
-    if os.getenv("CODEX_HOME"):
-        env["CODEX_HOME"] = str(Path(os.environ["CODEX_HOME"]).resolve())
+    try:
+        env["CODEX_HOME"] = str(Path.home() / ".codex")
+    except RuntimeError:
+        # A stripped environment may have no home. Never inherit an override.
+        pass
     try:
         with tempfile.TemporaryDirectory(prefix="pm-inference-") as tmp:
             output = Path(tmp) / "final.txt"
@@ -173,7 +182,8 @@ def checked(prompt, dest, parse, *, stage="desktop_intake"):
     dest = Path(dest)
     for attempt in range(2):
         path = dest if not attempt else dest.with_name(dest.stem + "-retry.json")
-        raw = managed_prompt(stage, lambda: respond(prompt, path))
+        with prompt_scope("checked-retry" if attempt else None):
+            raw = managed_prompt(stage, lambda: respond(prompt, path))
         try:
             return parse(raw)
         except (ValueError, TypeError, KeyError, IndexError):

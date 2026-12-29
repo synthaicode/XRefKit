@@ -2,8 +2,8 @@
 import json
 import re
 
-from . import confirmation_interpreter, pm_codex, response_checks as checks
-from .runtime_bridge import managed_prompt
+from . import pm_codex, response_checks as checks
+from .runtime_bridge import managed_prompt, prompt_scope
 from .schedule import _hash, _require, _text
 
 INSTRUCTIONS = (
@@ -18,7 +18,18 @@ INSTRUCTIONS = (
 def configured_worker(root, mode):
     """Validate the selected backend before PM records a dispatch."""
     _require(mode == "codex", "invalid PM task worker")
-    return lambda request: run(root, mode, request)
+    executable = pm_codex._executable() if pm_codex.available() else None
+    if executable is None:
+        raise pm_codex.CodexUnavailable("Codex CLI unavailable")
+
+    def worker(request):
+        token = pm_codex._worker_executable.set(executable)
+        try:
+            return run(root, mode, request)
+        finally:
+            pm_codex._worker_executable.reset(token)
+
+    return worker
 
 
 class DocumentFormatError(ValueError):
@@ -50,7 +61,9 @@ def _ask(mode, folder, name, instructions, payload):
     if "_wire" in payload and payload.get("assignment", payload).get("project_id"):
         # _document_run owns the return budget and checks the saved product.
         prompt = _encode(payload["_wire"])
-        raw = managed_prompt(stage, lambda: pm_codex.respond(prompt, path, shared_context=instructions))
+        with prompt_scope("attempt-2" if folder.name == "attempt-2" else None,
+                          "quality-recheck" if name == "quality-recheck" else None):
+            raw = managed_prompt(stage, lambda: pm_codex.respond(prompt, path, shared_context=instructions))
         return dict(raw=raw)
 
     def parse(raw):
@@ -499,10 +512,7 @@ def run(root, mode, request):
         instructions += 'Return {"status":"done","content":"complete text deliverable"}.\n'
     if skill and request.get("project_id"):
         return _document_run(root, folder, request, data, procedure, log, blocked)
-    try:
-        reply = _ask(mode, folder, "execution", instructions, data)
-    except confirmation_interpreter.CodexUnavailable:
-        return blocked("Codex CLI is unavailable. Install it or configure a task runner.")
+    reply = _ask(mode, folder, "execution", instructions, data)
     if reply.get("status") == "blocked":
         return blocked(reply.get("reason"))
     _require(reply.get("status") == "done", "invalid worker status")

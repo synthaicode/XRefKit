@@ -3,8 +3,20 @@
 Distribution: **xrefkit-skills-project-management 0.1.15**.
 Package ID: `xrefkit.skills.project_management`.
 
-For built-in text tasks, use the Codex CLI. The PM runner rejects
-`XREFKIT_PM_RUNNER=responses`. Existing custom command arrays remain supported.
+`XREFKIT_PM_RUNNER` defaults to `codex`, the only built-in task runner.
+Sign in to the Codex CLI using the current user's `.codex` directory. Set
+`XREFKIT_PM_CODEX_EXE` to the fixed absolute path of the installed executable,
+such as `C:/Tools/Codex/codex.exe` on Windows (.exe required) or
+`/opt/codex/bin/codex` on Linux. PM checks the executable before dispatch.
+PM rejects `XREFKIT_PM_RUNNER=responses` even when `OPENAI_API_KEY` is set.
+It passes no API credentials to the CLI and has no API fallback.
+Custom commands remain available as JSON argument arrays. Configure the
+analyzer separately with `XREFKIT_PM_ANALYZER`.
+
+Each CLI call writes a `.usage.json` receipt. A completed but malformed reply
+allows one correction. Skill document tasks share one correction across creation
+and review (`MAX_RETURNS=1`). PM never automatically retries an unknown outcome.
+Reconcile the dispatch against its receipts before proceeding.
 
 Desktop hosts should pass the authenticated native user turn to
 `desktop_detail.receive(document_host, sid, turn, prompt)` before selecting
