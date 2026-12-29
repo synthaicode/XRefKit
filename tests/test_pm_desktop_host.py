@@ -503,7 +503,7 @@ def test_operator_staged_workspace(env, tmp_path, substitute):
     env.api.run(env.q, *t.pair, order=order, permission=env.permission,
                 state=state, workspace=workspace)
     if substitute:
-        env.dispatch.assert_not_called()
+        assert env.q.status(*t.pair)["status"] == "assigned"
         env.execute.assert_not_called()
         env.finish.assert_not_called()
     else:
