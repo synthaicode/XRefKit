@@ -546,6 +546,16 @@ def test_core_tag_routing_and_candidate_gate():
     assert steps.index(mode) < min(steps.index(candidate), steps.index(legacy))
     assert candidate["if"] == "steps.mode.outputs.version == '0.8.0'"
     assert legacy["if"] == "steps.mode.outputs.version != '0.8.0'"
+    gate = '"${RUNNER_TEMP}/xrefkit-skill-compatibility"'
+    assert f"--scope all --output {gate}" in legacy["run"]
+    mcp, = [s for s in steps if s.get("if") == legacy["if"]
+            and "check_combined_package_mcp.py" in s.get("run", "")]
+    blocking(mcp)
+    assert steps.index(legacy) < steps.index(mcp)
+    lines = [line.strip() for line in mcp["run"].splitlines()]
+    install = '"$venv/bin/python" -m pip install "${wheel}[mcp]" "$gate"/published/*/dist/*.whl'
+    check = '"$venv/bin/python" -I "${GITHUB_WORKSPACE}/tools/check_combined_package_mcp.py" "$gate/report.json"'
+    assert lines.index(f"gate={gate}") < lines.index(install) < lines.index(check)
 
 
 def train_condition(step, legacy=False):
@@ -598,16 +608,16 @@ def test_core_dispatch_and_final_release():
     blocking(dispatch)
     command, = [s for s in dispatch["steps"] if "skill_release_dispatch.py dispatch" in s.get("run", "")]
     blocking(command)
+    assert "if" not in command
     assert "python tools/skill_release_dispatch.py dispatch" in command["run"]
     release = jobs["github-release"]
     assert set(release["needs"]) == {"publish-to-pypi", "dispatch-skills"}
     condition = " ".join(release["if"].split())
-    assert "needs.publish-to-pypi.result == 'success'" in condition
-    assert "needs.dispatch-skills.result == 'success'" in condition
-    assert ("needs.dispatch-skills.result == 'skipped'" in condition
-            or "github.ref != 'refs/tags/v0.8.0'" in condition)
-    assert "&&" in condition and "||" in condition
-    assert any(check in condition for check in ("always()", "!cancelled()", "!failure()"))
+    assert condition == (
+        "!cancelled() && needs.publish-to-pypi.result == 'success' && "
+        "((github.ref == 'refs/tags/v0.8.0' && needs.dispatch-skills.result == 'success') || "
+        "(github.ref != 'refs/tags/v0.8.0' && needs.dispatch-skills.result == 'skipped'))"
+    )
     assert [key for key, job in jobs.items() for step in job.get("steps", [])
             if "gh release create" in step.get("run", "")] == ["github-release"]
 
@@ -621,6 +631,7 @@ def test_skill_checks_parent_and_every_predecessor_before_own_upload(name):
     events = []
     for step in steps:
         blocking(step)
+        assert "if" not in step
         action = step.get("uses", "")
         if action.startswith("actions/download-artifact@"):
             inputs = step["with"]
