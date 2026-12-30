@@ -1,6 +1,7 @@
 """Linux crash recovery with synthetic auth and a local Podman double."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
+from io import BytesIO
 import json
 import multiprocessing
 import os
@@ -33,6 +34,7 @@ class Podman:
         self.root = root
         self.failure = None
         self.removals = []
+        self.inspected = {}
 
     def publish(self, name, label, cid=CID):
         key, value = label.split("=", 1)
@@ -52,12 +54,20 @@ class Podman:
         if command == "exists":
             return reply(int(row is None))
         if command == "rm":
+            if args[:args.index("rm")] not in ((), ("container",)):
+                pytest.fail(f"unexpected removal prefix {args}")
+            options = args[args.index("rm") + 1:-1]
+            if any(a not in ("-f", "--force", "--ignore", "--") for a in options):
+                pytest.fail(f"unsafe removal arguments {args}")
+            if target != CID or not row or self.inspected.get(target) != row:
+                pytest.fail("removal requires the inspected full container ID")
             self.removals.append(target)
         if command == self.failure:
             return reply(125, err="storage unavailable")
         if not row:
             return reply(125, err=f"Error: no such container: {target}")
         if command == "inspect":
+            self.inspected[row["Id"]] = row
             return reply(0, json.dumps([row]))
         (self.root / row["Id"]).unlink()
         return reply(0, row["Id"] + "\n")
@@ -101,7 +111,35 @@ def state(tmp_path):
 
 
 def owner(pipe, state, source, engine, phase):
+    if phase == "staged":
+        with cleanup.temporary_source(state, BytesIO(SECRET)) as staged:
+            pipe.send((staged, cleanup.recover(state)))
+            pipe.recv()
+        return
+
+    snapshots = []
+    if phase == "intent":
+        def before_mkdir(event, args):
+            if event != "os.mkdir" or snapshots:
+                return
+            raw, _, fd = args
+            path = Path(os.fsdecode(raw))
+            if not path.is_absolute() and fd not in (None, -1):
+                path = Path(os.readlink(f"/proc/self/fd/{fd}")) / path
+            if Path("/dev/shm") in path.absolute().parents:
+                files = []
+                snapshots.append(files)
+                for p in state.rglob("*"):
+                    mode = p.lstat().st_mode
+                    if stat.S_ISREG(mode) and not mode & 0o077:
+                        files.append(p.read_bytes())
+
+        sys.addaudithook(before_mkdir)
     with cleanup.lease(state, source) as job:
+        if phase == "intent":
+            pipe.send((job.auth, job.name, job.label, snapshots))
+            pipe.recv()
+            return
         if phase != "copied":
             engine.publish(job.name, job.label)
         if phase == "registered":
@@ -132,6 +170,30 @@ def assert_clear(state, engine):
     for _ in range(2):
         assert cleanup.recover(state) is True
     assert engine.removals == before
+
+
+def test_intent_precedes_first_shm_mkdir(state, source, engine):
+    with running(state, source, engine, "intent") as (auth, name, label, snapshots):
+        pass
+    assert cleanup.recover(state) is True
+    assert not auth.exists()
+    files, = snapshots
+    assert any(
+        name.encode() in data and label.partition("=")[2].encode() in data
+        and os.fsencode(auth.parent.name) in data for data in files
+    )
+
+
+def test_staged_source_survives_owner_recovery_until_killed(state, engine):
+    with running(state, None, engine, "staged") as (staged, clear):
+        assert clear is True
+        assert Path("/dev/shm") in staged.parents
+        assert staged.resolve(strict=True) == staged
+        assert staged.read_bytes() == SECRET
+    assert staged.exists()
+    assert cleanup.recover(state) is True
+    assert not os.path.lexists(staged)
+    assert_clear(state, engine)
 
 
 @pytest.mark.parametrize("phase", ["copied", "published", "registered"])
@@ -281,13 +343,43 @@ def test_state_alias_cannot_reclaim_another_runner(state, source, engine):
 def test_replaced_copy_cannot_redirect_cleanup(state, source, engine):
     with running(state, source, engine, "copied") as (auth, _, _):
         pass
-    auth.unlink()
-    auth.symlink_to(source)
-    try:
-        assert cleanup.recover(state) is False
-        assert auth.is_symlink() and source.read_bytes() == SECRET
-    finally:
-        auth.unlink(missing_ok=True)
+    assert Path("/dev/shm") in auth.parent.parents
+    assert auth.resolve(strict=True) == auth
+    with ExitStack() as stack:
+        directory = os.open(auth.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, directory)
+        parent = os.fstat(directory)
+        assert parent.st_uid == os.getuid() and not parent.st_mode & 0o077
+        assert os.path.samestat(parent, auth.parent.resolve(strict=True).stat())
+
+        def entry():
+            return os.stat(auth.name, dir_fd=directory, follow_symlinks=False)
+
+        info = entry()
+        assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        assert info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o400
+        assert not os.path.samestat(info, source.stat())
+        copy = os.open(auth.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        stack.callback(os.close, copy)
+        assert os.path.samestat(info, os.fstat(copy))
+        assert os.read(copy, len(SECRET) + 1) == SECRET
+        assert os.path.samestat(info, entry())
+        os.unlink(auth.name, dir_fd=directory)
+        os.symlink(source, auth.name, dir_fd=directory)
+        link = os.open(auth.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory)
+        stack.callback(os.close, link)
+        assert stat.S_ISLNK(os.fstat(link).st_mode)
+        assert os.readlink(auth.name, dir_fd=directory) == str(source)
+        try:
+            assert cleanup.recover(state) is False
+            assert os.path.samestat(os.fstat(link), entry())
+            assert source.read_bytes() == SECRET
+        finally:
+            try:
+                if os.path.samestat(os.fstat(link), entry()):
+                    os.unlink(auth.name, dir_fd=directory)
+            except FileNotFoundError:
+                pass
     assert cleanup.recover(state) is True
 
 
