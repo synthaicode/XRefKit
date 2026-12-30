@@ -319,6 +319,174 @@ def test_compatibility_uses_exact_candidates(tmp_path, train, monkeypatch, scope
                    for row in report["results"])
 
 
+REPOSITORY = "owner/repo"
+CORE_ID = "7351"
+CORE_JOB = {"name": "Core / Publish package to PyPI", "status": "completed", "conclusion": "success"}
+BAD_IDENTITY = [
+    {"repository": {"full_name": "fork/repo"}},
+    {"head_sha": "f" * 40},
+    {"head_branch": "main"},
+    {"path": ".github/workflows/other.yml"},
+]
+
+
+def skill_file(name):
+    return "python-skill-" + name.removeprefix("xrefkit-skills-") + "-package.yml"
+
+
+def run_record(filename, event, status="completed"):
+    return {
+        "repository": {"full_name": REPOSITORY}, "path": ".github/workflows/" + filename,
+        "head_sha": SHA, "head_branch": "v0.8.0", "event": event,
+        "status": status, "conclusion": "success" if status == "completed" else None,
+    }
+
+
+@pytest.fixture
+def dispatcher():
+    from tools import skill_release_dispatch
+    return skill_release_dispatch
+
+
+def write_project_versions(root, versions):
+    for name in NAMES:
+        directory = root if name == NAMES[0] else root / "packages" / name
+        directory.mkdir(parents=True, exist_ok=True)
+        version = versions.get(name, "0.8.0")
+        (directory / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "{version}"\n', encoding="utf-8"
+        )
+
+
+@pytest.mark.parametrize("ref", ["refs/pull/42/merge", "refs/tags/v0.8.0"])
+def test_mode_initial_release(tmp_path, dispatcher, ref):
+    write_project_versions(tmp_path, {})
+    assert dispatcher.mode(tmp_path, ref) == "0.8.0"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_mode_independent_patch_on_pr(tmp_path, dispatcher, name):
+    write_project_versions(tmp_path, {name: "0.8.1"})
+    assert dispatcher.mode(tmp_path, "refs/pull/42/merge") == "independent"
+
+
+def test_mode_matching_later_versions_are_independent(tmp_path, dispatcher):
+    write_project_versions(tmp_path, dict.fromkeys(NAMES, "0.8.1"))
+    assert dispatcher.mode(tmp_path, "refs/tags/v0.8.1") == "independent"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_mode_standalone_patch_tag(tmp_path, dispatcher, name):
+    write_project_versions(tmp_path, {name: "0.8.1"})
+    tag = "v0.8.1" if name == NAMES[0] else f"{name}-v0.8.1"
+    assert dispatcher.mode(tmp_path, f"refs/tags/{tag}") == "independent"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_mode_rejects_mixed_versions_on_initial_core_tag(tmp_path, dispatcher, name):
+    write_project_versions(tmp_path, {name: "0.8.1"})
+    with pytest.raises(ValueError):
+        dispatcher.mode(tmp_path, "refs/tags/v0.8.0")
+
+
+def test_dispatch_waits_for_each_returned_run(dispatcher):
+    expected = []
+    payload = {"ref": "v0.8.0", "inputs": {"core_run_id": CORE_ID}}
+    for name, child in zip(NAMES[1:], (905, 817, 941, 883), strict=True):
+        filename = skill_file(name)
+        expected.append((f"actions/workflows/{filename}/dispatches", payload, {"workflow_run_id": child}))
+        for status in ("in_progress", "completed"):
+            expected.append((f"actions/runs/{child}", None, run_record(filename, "workflow_dispatch", status)))
+
+    def api(path, data=None):
+        target, body, response = expected.pop(0)
+        assert (path, data) == (target, body)
+        return response
+
+    dispatcher.dispatch(REPOSITORY, SHA, CORE_ID, api, lambda delay: None)
+    assert not expected
+
+
+@pytest.mark.parametrize("change", [
+    *BAD_IDENTITY, {"event": "push"}, {"conclusion": "failure"}, {"conclusion": "cancelled"},
+    {"conclusion": None}, {"repository": {}}, {"status": "in_progress", "conclusion": None},
+])
+def test_dispatch_stops_on_invalid_failed_or_timed_out_run(dispatcher, monkeypatch, change):
+    child = run_record(skill_file(NAMES[1]), "workflow_dispatch") | change
+    now = 0
+    calls = []
+
+    def sleep(delay):
+        nonlocal now
+        now += delay
+
+    def api(path, data=None):
+        calls.append(path)
+        if len(calls) == 1:
+            return {"workflow_run_id": 905}
+        assert path == "actions/runs/905" and data is None
+        if len(calls) > 10000:
+            pytest.fail("polling did not terminate")
+        return child
+
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(time, "time", lambda: now)
+    with pytest.raises(ValueError):
+        dispatcher.dispatch(REPOSITORY, SHA, CORE_ID, api, sleep)
+    assert len(calls) >= 2
+
+
+@pytest.mark.parametrize("response", [{}, {"workflow_run_id": "invalid"}, {"message": "Forbidden"}])
+def test_dispatch_requires_returned_run_id(dispatcher, response):
+    calls = []
+
+    def api(path, data=None):
+        calls.append(path)
+        assert len(calls) == 1
+        return response
+
+    with pytest.raises(ValueError):
+        dispatcher.dispatch(REPOSITORY, SHA, CORE_ID, api, lambda delay: None)
+    assert calls
+
+
+@pytest.mark.parametrize("sha,run_id", [(SHA, "123x"), (SHA, ""), (SHA[:8], CORE_ID), ("z" * 40, CORE_ID)])
+def test_invalid_source_arguments(dispatcher, sha, run_id):
+    def unexpected(path, data=None):
+        pytest.fail("invalid source passed to GitHub")
+
+    with pytest.raises(ValueError):
+        dispatcher.validate(REPOSITORY, sha, run_id, unexpected)
+    with pytest.raises(ValueError):
+        dispatcher.dispatch(REPOSITORY, sha, run_id, unexpected, lambda delay: None)
+
+
+@pytest.mark.parametrize("change,jobs", [
+    ({}, [CORE_JOB]),
+    *((change, [CORE_JOB]) for change in [*BAD_IDENTITY, {"event": "workflow_dispatch"}, {"repository": {}}]),
+    ({}, []),
+    ({}, [dict(CORE_JOB, name="Core / Build")]),
+    ({}, [dict(CORE_JOB, status="in_progress")]),
+    ({}, [dict(CORE_JOB, conclusion="failure")]),
+])
+def test_validate_requires_matching_push_and_completed_core_publish(dispatcher, change, jobs):
+    parent = run_record("python-package.yml", "push", "in_progress") | change
+    source = f"actions/runs/{CORE_ID}"
+    calls = []
+
+    def api(path, data=None):
+        assert data is None
+        calls.append(path)
+        return {source: parent, source + "/jobs?per_page=100": {"jobs": jobs}}[path]
+
+    if change or jobs != [CORE_JOB]:
+        with pytest.raises(ValueError):
+            dispatcher.validate(REPOSITORY, SHA, CORE_ID, api)
+    else:
+        dispatcher.validate(REPOSITORY, SHA, CORE_ID, api)
+        assert calls == [source, source + "/jobs?per_page=100"]
+
+
 WORKFLOWS = REPO / ".github/workflows"
 
 
@@ -342,13 +510,13 @@ def test_core_tag_routing_and_candidate_gate():
     core = workflow("python-package.yml")
     assert "pull_request" in core["on"]
     assert any(fnmatchcase("v0.8.0", tag) for tag in core["on"]["push"]["tags"])
-    coordinators = []
-    for path in WORKFLOWS.glob("*.y*ml"):
-        jobs = workflow(path.name).get("jobs", {})
-        for job_id, job in jobs.items():
-            if "coordinated_release.py verify" in runs(job.get("steps", [])):
-                coordinators.append((path.name, job_id))
-    assert coordinators == [("python-package.yml", "publish-to-pypi")]
+    verifiers = {(path.name, key) for path in WORKFLOWS.glob("*.y*ml")
+                 for key, job in workflow(path.name).get("jobs", {}).items()
+                 if "coordinated_release.py verify" in runs(job.get("steps", []))}
+    assert verifiers == {
+        ("python-package.yml", "publish-to-pypi"),
+        ("python-package.yml", "github-release"),
+    } | {(skill_file(name), "publish-coordinated") for name in NAMES[1:]}
     publish = core["jobs"]["publish-to-pypi"]
     assert "skill-compatibility" in publish["needs"]
     assert publish["if"] == "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
@@ -368,11 +536,7 @@ def test_core_tag_routing_and_candidate_gate():
     mode, = [s for s in steps if s.get("id") == "mode"]
     blocking(mode)
     assert "if" not in mode
-    assert [line.strip() for line in mode["run"].splitlines() if line.strip()] == [
-        "if [[ -f dist/xrefkit-0.8.0-py3-none-any.whl ]]; then",
-        'echo "version=0.8.0" >> "$GITHUB_OUTPUT"',
-        "fi",
-    ]
+    assert mode["run"].strip() == 'python tools/skill_release_dispatch.py mode >> "$GITHUB_OUTPUT"'
     assert '--scope candidate' in script and '--scope all' in script
     assert "--scope published" not in script
     assert re.search(r'coordinated_release\.py seal train "?\$\{?GITHUB_SHA\}?"?', script)
@@ -382,6 +546,16 @@ def test_core_tag_routing_and_candidate_gate():
     assert steps.index(mode) < min(steps.index(candidate), steps.index(legacy))
     assert candidate["if"] == "steps.mode.outputs.version == '0.8.0'"
     assert legacy["if"] == "steps.mode.outputs.version != '0.8.0'"
+    gate = '"${RUNNER_TEMP}/xrefkit-skill-compatibility"'
+    assert f"--scope all --output {gate}" in legacy["run"]
+    mcp, = [s for s in steps if s.get("if") == legacy["if"]
+            and "check_combined_package_mcp.py" in s.get("run", "")]
+    blocking(mcp)
+    assert steps.index(legacy) < steps.index(mcp)
+    lines = [line.strip() for line in mcp["run"].splitlines()]
+    install = '"$venv/bin/python" -m pip install "${wheel}[mcp]" "$gate"/published/*/dist/*.whl'
+    check = '"$venv/bin/python" -I "${GITHUB_WORKSPACE}/tools/check_combined_package_mcp.py" "$gate/report.json"'
+    assert lines.index(f"gate={gate}") < lines.index(install) < lines.index(check)
 
 
 def train_condition(step, legacy=False):
@@ -397,41 +571,97 @@ def test_publish_only_verified_pairs_in_order():
                if 'coordinated_release.py verify train "${GITHUB_SHA}"' in step.get("run", "")]
     train_condition(steps[verify])
     gate_steps = workflow("python-package.yml")["jobs"]["skill-compatibility"]["steps"]
-    artifacts = {step["with"]["name"] for step in gate_steps
-                 if step.get("uses", "").startswith("actions/upload-artifact@")
-                 and "train" in step["with"]["path"]}
-    assert artifacts
+    store, = [step for step in gate_steps
+              if step.get("uses", "").startswith("actions/upload-artifact@")
+              and step["with"]["name"] == "coordinated-0.8.0"]
+    blocking(store)
+    assert "train" in store["with"]["path"]
+    assert "coordinated_release.py seal" in runs(gate_steps[:gate_steps.index(store)])
     restore, = [step for step in steps[:verify]
                 if step.get("uses", "").startswith("actions/download-artifact@")
-                and step.get("with", {}).get("name") in artifacts]
+                and step.get("with", {}).get("name") == "coordinated-0.8.0"]
     train_condition(restore)
     fresh, = [i for i, step in enumerate(steps) if "--scope published" in step.get("run", "")]
     train_condition(steps[fresh], legacy=True)
     uploads = [i for i, step in enumerate(steps)
                if step.get("uses", "").startswith("pypa/gh-action-pypi-publish@")]
-    assert len(uploads) == 6
-    releases = [i for i, step in enumerate(steps) if "gh release create" in step.get("run", "")]
-    assert releases and fresh < min(releases)
+    assert len(uploads) == 2
     legacy, = [i for i in uploads if steps[i].get("with", {}).get("packages-dir", "dist/") == "dist/"]
     assert fresh < legacy
     train_condition(steps[legacy], legacy=True)
-    coordinated = [i for i in uploads if i != legacy]
-    assert verify < coordinated[0]
-    assert [i for i, step in enumerate(steps) if "coordinated_release.py confirm" in step.get("run", "")] == [
-        i + 1 for i in coordinated]
-    for i, name in zip(coordinated, NAMES):
-        upload, confirm = steps[i:i + 2]
-        train_condition(upload)
-        train_condition(confirm)
-        assert upload["with"]["packages-dir"] == f"train/{name}/"
-        assert confirm["run"].strip().endswith(
-            'coordinated_release.py confirm train "${GITHUB_SHA}" ' + name)
+    coordinated, = [i for i in uploads if i != legacy]
+    assert verify < coordinated
+    train_condition(steps[coordinated])
+    assert steps[coordinated]["with"]["packages-dir"] == "train/xrefkit/"
+    confirm, = [i for i, step in enumerate(steps) if "coordinated_release.py confirm" in step.get("run", "")]
+    assert coordinated < confirm
+    train_condition(steps[confirm])
+    assert steps[confirm]["run"].strip().endswith('coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit')
+
+
+def test_core_dispatch_and_final_release():
+    jobs = workflow("python-package.yml")["jobs"]
+    dispatch = jobs["dispatch-skills"]
+    assert dispatch["needs"] in ("publish-to-pypi", ["publish-to-pypi"])
+    train_condition(dispatch)
+    assert dispatch["permissions"] == {"contents": "read", "actions": "write"}
+    blocking(dispatch)
+    command, = [s for s in dispatch["steps"] if "skill_release_dispatch.py dispatch" in s.get("run", "")]
+    blocking(command)
+    assert "if" not in command
+    assert "python tools/skill_release_dispatch.py dispatch" in command["run"]
+    release = jobs["github-release"]
+    assert set(release["needs"]) == {"publish-to-pypi", "dispatch-skills"}
+    condition = " ".join(release["if"].split())
+    assert condition == (
+        "!cancelled() && needs.publish-to-pypi.result == 'success' && "
+        "((github.ref == 'refs/tags/v0.8.0' && needs.dispatch-skills.result == 'success') || "
+        "(github.ref != 'refs/tags/v0.8.0' && needs.dispatch-skills.result == 'skipped'))"
+    )
+    assert [key for key, job in jobs.items() for step in job.get("steps", [])
+            if "gh release create" in step.get("run", "")] == ["github-release"]
+
+
+@pytest.mark.parametrize("name", NAMES[1:])
+def test_skill_checks_parent_and_every_predecessor_before_own_upload(name):
+    job = workflow(skill_file(name))["jobs"]["publish-coordinated"]
+    blocking(job)
+    steps = job["steps"]
+    assert not re.search(r"\s-m\s+build\b", runs(steps))
+    events = []
+    for step in steps:
+        blocking(step)
+        assert "if" not in step
+        action = step.get("uses", "")
+        if action.startswith("actions/download-artifact@"):
+            inputs = step["with"]
+            assert inputs["name"] == "coordinated-0.8.0"
+            assert inputs["run-id"] == "${{ inputs.core_run_id }}"
+            assert inputs["github-token"] == "${{ github.token }}"
+            events.append("download")
+        if action.startswith("pypa/gh-action-pypi-publish@"):
+            events.append("upload " + step["with"]["packages-dir"])
+        for line in step.get("run", "").splitlines():
+            if "skill_release_dispatch.py validate" in line:
+                env = job.get("env", {}) | step.get("env", {})
+                assert env["CORE_RUN_ID"] == "${{ inputs.core_run_id }}"
+                events.append(line.strip())
+            if "coordinated_release.py" in line:
+                events.append(line.strip())
+    confirm = 'python tools/coordinated_release.py confirm train "${GITHUB_SHA}" '
+    assert events == [
+        "python tools/skill_release_dispatch.py validate",
+        "download",
+        'python tools/coordinated_release.py verify train "${GITHUB_SHA}"',
+        *(confirm + predecessor for predecessor in NAMES[:NAMES.index(name)]),
+        f"upload train/{name}/",
+        confirm + name,
+    ]
 
 
 @pytest.mark.parametrize("name", NAMES[1:])
 def test_standalone_tag_rejects_coordinated_version(name):
-    filename = "python-skill-" + name.removeprefix("xrefkit-skills-") + "-package.yml"
-    data = workflow(filename)
+    data = workflow(skill_file(name))
     assert data["on"]["push"]["tags"] == [name + "-v*.*.*"]
     build = data["jobs"]["build-distribution"]
     publish = data["jobs"]["publish-to-pypi"]

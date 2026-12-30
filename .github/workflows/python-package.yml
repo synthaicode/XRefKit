@@ -342,9 +342,7 @@ jobs:
       - name: Select compatibility checks from the built Core
         id: mode
         run: |
-          if [[ -f dist/xrefkit-0.8.0-py3-none-any.whl ]]; then
-            echo "version=0.8.0" >> "$GITHUB_OUTPUT"
-          fi
+          python tools/skill_release_dispatch.py mode >> "$GITHUB_OUTPUT"
       - name: Check both published Skills and repository candidates
         if: steps.mode.outputs.version != '0.8.0'
         shell: bash
@@ -355,7 +353,7 @@ jobs:
           test -f "$wheel"
           python tools/check_skill_compatibility.py --core-wheel "$wheel" \
             --scope all --output "${RUNNER_TEMP}/xrefkit-skill-compatibility"
-      - name: Exercise published Brownfield and Csharp together through installed MCP
+      - name: Exercise verified published Skills together through installed MCP
         if: steps.mode.outputs.version != '0.8.0'
         shell: bash
         working-directory: ${{ runner.temp }}
@@ -364,9 +362,10 @@ jobs:
           venv="${RUNNER_TEMP}/xrefkit-combined-mcp"
           python -m venv "$venv"
           wheel="$(find "${GITHUB_WORKSPACE}/dist" -maxdepth 1 -name 'xrefkit-*.whl' -print -quit)"
-          "$venv/bin/python" -m pip install "${wheel}[mcp]" \
-            xrefkit-skills-brownfield==0.1.6 xrefkit-skills-csharp==0.1.4
-          "$venv/bin/python" "${GITHUB_WORKSPACE}/tools/check_combined_package_mcp.py"
+          gate="${RUNNER_TEMP}/xrefkit-skill-compatibility"
+          "$venv/bin/python" -m pip install "${wheel}[mcp]" "$gate"/published/*/dist/*.whl
+          "$venv/bin/python" -m pip check
+          "$venv/bin/python" -I "${GITHUB_WORKSPACE}/tools/check_combined_package_mcp.py" "$gate/report.json"
       - name: Validate the coordinated 0.8.0 wheels and source distributions
         if: steps.mode.outputs.version == '0.8.0'
         shell: bash
@@ -495,7 +494,7 @@ jobs:
       name: pypi
       url: https://pypi.org/p/xrefkit
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
       # actions/checkout v4.2.2; pinned to the release commit.
@@ -547,50 +546,57 @@ jobs:
       - name: Confirm both xrefkit files on PyPI
         if: github.ref == 'refs/tags/v0.8.0'
         run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit
-      - name: Publish xrefkit-skills-project-management 0.8.0
-        if: github.ref == 'refs/tags/v0.8.0'
-        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
+
+  dispatch-skills:
+    name: Core / Coordinate independent Skill publishers
+    needs: publish-to-pypi
+    if: github.ref == 'refs/tags/v0.8.0'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          packages-dir: train/xrefkit-skills-project-management/
-          skip-existing: false
-          verify-metadata: true
-          print-hash: true
-      - name: Confirm both xrefkit-skills-project-management files on PyPI
-        if: github.ref == 'refs/tags/v0.8.0'
-        run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-project-management
-      - name: Publish xrefkit-skills-brownfield 0.8.0
-        if: github.ref == 'refs/tags/v0.8.0'
-        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
-          packages-dir: train/xrefkit-skills-brownfield/
-          skip-existing: false
-          verify-metadata: true
-          print-hash: true
-      - name: Confirm both xrefkit-skills-brownfield files on PyPI
-        if: github.ref == 'refs/tags/v0.8.0'
-        run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-brownfield
-      - name: Publish xrefkit-skills-csharp 0.8.0
-        if: github.ref == 'refs/tags/v0.8.0'
-        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
+          python-version: "3.12"
+      - name: Dispatch one Skill at a time and wait for its exact run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/skill_release_dispatch.py dispatch
+
+  github-release:
+    name: Core / Attach verified distributions after publication
+    needs: [publish-to-pypi, dispatch-skills]
+    if: >-
+      !cancelled() && needs.publish-to-pypi.result == 'success' &&
+      ((github.ref == 'refs/tags/v0.8.0' && needs.dispatch-skills.result == 'success') ||
+       (github.ref != 'refs/tags/v0.8.0' && needs.dispatch-skills.result == 'skipped'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          packages-dir: train/xrefkit-skills-csharp/
-          skip-existing: false
-          verify-metadata: true
-          print-hash: true
-      - name: Confirm both xrefkit-skills-csharp files on PyPI
-        if: github.ref == 'refs/tags/v0.8.0'
-        run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-csharp
-      - name: Publish xrefkit-skills-batch-regression 0.8.0
-        if: github.ref == 'refs/tags/v0.8.0'
-        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
-          packages-dir: train/xrefkit-skills-batch-regression/
-          skip-existing: false
-          verify-metadata: true
-          print-hash: true
-      - name: Confirm both xrefkit-skills-batch-regression files on PyPI
+          python-version: "3.12"
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        if: github.ref != 'refs/tags/v0.8.0'
+        with:
+          name: xrefkit-python-distribution
+          path: dist
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
         if: github.ref == 'refs/tags/v0.8.0'
-        run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-batch-regression
+        with:
+          name: coordinated-0.8.0
+          path: train
+      - name: Recheck coordinated distributions for the GitHub release
+        if: github.ref == 'refs/tags/v0.8.0'
+        run: python tools/coordinated_release.py verify train "${GITHUB_SHA}"
       - name: Create GitHub Release when missing
         env:
           GH_TOKEN: ${{ github.token }}

@@ -16,23 +16,32 @@ The checker reconciles it with every `packages/**/pyproject.toml` declaring
 the `xrefkit.skill_packages` entry-point group. A new unlisted package or
 a mismatched path fails the inventory check.
 
-Core `0.8.0` requires `--scope candidate` for all four official Skills listed
-below. Other Core versions retain `--scope all` for both
-candidate and published checks. PRs and pushes to `main` validate only.
-Only a matching Core version tag push can publish.
+Run `python tools/skill_release_dispatch.py mode` on any event without a token.
+It reads the root and four Skill `pyproject.toml` files. The coordinated launch
+uses `--scope candidate` only when all five declare `0.8.0`. Any mismatch
+on `refs/tags/v0.8.0` stops the workflow before upload. Independent upgrades
+use `--scope all`, including PRs changing a single Skill while Core remains
+at `0.8.0`. PRs and pushes to `main` validate only. Later releases use each
+project's own matching version tag and Trusted Publisher.
 
 The **published** scope retrieves the current non-yanked wheel directly from
 official PyPI, verifies its SHA256, and checks its actual `Requires-Dist`.
 It installs that wheel and the exact candidate Core wheel in an isolated venv.
 It never substitutes the repository's repaired Skill project for the public
-wheel. For Core versions other than `0.8.0`, the workflow repeats
-`--scope published` before the first external release action to detect
-registry changes since the earlier compatibility job.
-After the individual checks pass, a further clean environment installs all
-published official Skills together and loads them with all their package IDs
-enabled, catching shared dependency and registry/XID conflicts. Source-only
-rows are confirmed by a PyPI 404; an outage blocks the check, and a newly
-published source-only row requires an inventory update.
+wheel. In independent mode, the workflow repeats `--scope published` before
+the first external release action to detect registry changes since the
+earlier compatibility job.
+
+After the individual checks pass, a clean environment installs the Core
+wheel and the actual downloaded wheels from `"$gate"/published/*/dist/*.whl`.
+Run `tools/check_combined_package_mcp.py "$gate/report.json"` there. The
+installed Core must match `core_version`. All four published rows must pass
+and match installed and discovered Skill versions. The coordinated check
+takes no argument and requires all five versions to be `0.8.0`. Both checks
+require resolved slots for Skills with required Knowledge.
+A source-only inventory row needs a PyPI 404. An outage blocks the check,
+and a newly published source-only row requires an inventory update.
+
 After all candidate checks pass, a separate environment also installs and
 enables every candidate together, including source-only packages. Individual
 success cannot mask candidate dependency or XID collisions.
@@ -88,10 +97,19 @@ regressions without collecting those cases.
 
 ## Coordinated release of 0.8.0
 
-Before pushing the single Core tag `v0.8.0`, confirm that **all five PyPI
-projects** trust the GitHub Actions publisher for repository
-`synthaicode/XRefKit`, workflow `python-package.yml`, environment `pypi`.
-Standalone Skill tag checks reject `0.8.0`. XDDP Design ships within Brownfield.
+Before pushing `v0.8.0`, verify each existing PyPI Trusted Publisher for
+`synthaicode/XRefKit` and environment `pypi` against the table below.
+GitHub requires each dispatchable workflow with its `workflow_dispatch`
+trigger on the default branch. Include the same definitions in the tagged
+commit. Standalone Skill tags reject `0.8.0`. XDDP Design ships within Brownfield.
+
+| Order | PyPI project and directory name | Trusted workflow |
+| --- | --- | --- |
+| 1 | `xrefkit` | `python-package.yml` |
+| 2 | `xrefkit-skills-project-management` | `python-skill-project-management-package.yml` |
+| 3 | `xrefkit-skills-brownfield` | `python-skill-brownfield-package.yml` |
+| 4 | `xrefkit-skills-csharp` | `python-skill-csharp-package.yml` |
+| 5 | `xrefkit-skills-batch-regression` | `python-skill-batch-regression-package.yml` |
 
 1. `skill-compatibility` checks the built Core wheel against the four candidate
    wheels individually and together. Review the candidate `report.json` for
@@ -101,27 +119,35 @@ Standalone Skill tag checks reject `0.8.0`. XDDP Design ships within Brownfield.
    `python tools/coordinated_release.py seal train "${GITHUB_SHA}"` on the fresh
    tree. The tool checks filenames and embedded names and versions, then
    records the commit and SHA256 of every file in `train/manifest.json`.
-3. `publish-to-pypi` restores the same-run artifact and runs
-   `python tools/coordinated_release.py verify train "${GITHUB_SHA}"` before
-   uploading anything. It uses the verified files without rebuilding.
-4. Upload each pair in the order below. Immediately after each upload, run
-   `python tools/coordinated_release.py confirm train "${GITHUB_SHA}" NAME`.
-   This rechecks the entire train and polls PyPI for both exact filenames
-   and SHA256 digests. A single matching file can appear first. A conflicting
-   digest, unexpected file or exhausted retry limit stops publication.
+3. Save the sealed tree as `coordinated-0.8.0`. Core's `publish-to-pypi`
+   restores that artifact, runs
+   `python tools/coordinated_release.py verify train "${GITHUB_SHA}"`,
+   uploads only `train/xrefkit/` and confirms Core on PyPI.
+4. After success, `dispatch-skills` uses contents read and actions write
+   without OIDC. It dispatches each Skill in table order on `v0.8.0` with
+   the Core run ID as `core_run_id`. For each dispatch it waits for the
+   exact returned run ID, checking repository, workflow path, commit SHA,
+   tag and `workflow_dispatch` event. Only completed success advances.
+5. Each Skill's `publish-coordinated` runs only on that tag and event.
+   Before downloading, `python tools/skill_release_dispatch.py validate`
+   checks the source run via GitHub REST. It must be a `python-package.yml`
+   push for the same repository, SHA and tag with a completed, successful
+   `Core / Publish package to PyPI` job. The parent workflow is still running.
+6. Download `coordinated-0.8.0` from that exact Core run without rebuilding.
+   Verify the manifest and run
+   `python tools/coordinated_release.py confirm train "${GITHUB_SHA}" NAME`
+   for every preceding project in order. This checks both PyPI filenames
+   and SHA256 digests against the sealed files. Upload only the current
+   project's pair from `train/NAME/` and confirm it the same way.
+7. Core's `github-release` creates the GitHub Release after Core and all
+   four dispatched runs succeed. Independent Core releases skip dispatch.
 
-| Order | PyPI project and directory name |
-| --- | --- |
-| 1 | `xrefkit` |
-| 2 | `xrefkit-skills-project-management` |
-| 3 | `xrefkit-skills-brownfield` |
-| 4 | `xrefkit-skills-csharp` |
-| 5 | `xrefkit-skills-batch-regression` |
-
-**Publication is not atomic.** Keep `skip-existing: false`. After a partial
-failure, stop and manually reconcile every visible PyPI filename and digest
-with the original manifest and candidate report before considering a rerun.
-Earlier uploads can remain public even when confirmation fails.
+**Publication is not atomic.** Keep `skip-existing: false`. On failure,
+timeout or missing dispatch ID, stop for manual reconciliation. Check the
+original run IDs, manifest, candidate report and every visible PyPI filename
+and digest. An upload can succeed before confirmation fails, and a timed-out
+child can still be running. Never blindly reuse or rerun a failed run or
+retry a dispatch.
 
 ## Local use and boundary
 
