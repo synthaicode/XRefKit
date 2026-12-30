@@ -200,13 +200,25 @@ def cli(monkeypatch, *args):
 
 
 @pytest.mark.parametrize("name", NAMES)
-@pytest.mark.parametrize("fault", ["transient", "local", "timeout", "404", "json",
-                                   "missing", "extra", WHEEL, SDIST])
+@pytest.mark.parametrize("fault", ["transient", "partial", "local", "wrong-sha", "tampered",
+                                   "timeout", "404", "json", "missing", "extra", WHEEL, SDIST])
 def test_confirm(monkeypatch, train, release, name, fault):
     release.seal(train, SHA)
+    sha = SHA
     if fault == "local":
         next((train / "xrefkit").glob("*.whl")).unlink()
+    elif fault == "wrong-sha":
+        sha = "f" * 40
+    elif fault == "tampered":
+        other = NAMES[-1] if name != NAMES[-1] else NAMES[0]
+        with zipfile.ZipFile(next((train / other).glob("*.whl")), "a") as wheel:
+            wheel.comment = b"changed after sealing"
     calls = []
+    now = 0.0
+
+    def sleep(delay):
+        nonlocal now
+        now += delay
 
     def fetch(url, data=None, timeout=None, **kwargs):
         calls.append(getattr(url, "full_url", url))
@@ -220,16 +232,24 @@ def test_confirm(monkeypatch, train, release, name, fault):
             raise TimeoutError
         if fault == "json":
             return io.BytesIO(b"{")
-        return io.BytesIO(json.dumps(pypi(train / name, fault)).encode())
+        response_fault = fault
+        if fault == "partial":
+            response_fault = "missing" if len(calls) == 1 else None
+        return io.BytesIO(json.dumps(pypi(train / name, response_fault)).encode())
 
     monkeypatch.setattr(urllib.request, "urlopen", fetch)
-    monkeypatch.setattr(time, "sleep", lambda delay: None)
-    status = cli(monkeypatch, "confirm", train, SHA, name)
-    if fault == "transient":
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(time, "sleep", sleep)
+    status = cli(monkeypatch, "confirm", train, sha, name)
+    if fault in ("transient", "partial"):
         assert status == 0 and len(calls) == 2
+    elif fault in ("local", "wrong-sha", "tampered"):
+        assert status != 0
+        assert calls == []
     else:
         assert status != 0
-        assert bool(calls) == (fault != "local")
+        assert calls
 
 
 def test_cli_handoff(monkeypatch, train):
@@ -345,27 +365,28 @@ def test_core_tag_routing_and_candidate_gate():
     for step in steps:
         if "--scope" in step.get("run", "") or "coordinated_release.py" in step.get("run", ""):
             blocking(step)
-    assert "version" in str(steps).lower() or "pyproject.toml" in script
+    mode, = [s for s in steps if s.get("id") == "mode"]
+    blocking(mode)
+    assert "if" not in mode
+    assert [line.strip() for line in mode["run"].splitlines() if line.strip()] == [
+        "if [[ -f dist/xrefkit-0.8.0-py3-none-any.whl ]]; then",
+        'echo "version=0.8.0" >> "$GITHUB_OUTPUT"',
+        "fi",
+    ]
     assert '--scope candidate' in script and '--scope all' in script
     assert "--scope published" not in script
     assert re.search(r'coordinated_release\.py seal train "?\$\{?GITHUB_SHA\}?"?', script)
     assert script.index("--scope candidate") < script.index("coordinated_release.py seal")
-    candidate = next(s for s in steps if "--scope candidate" in s.get("run", ""))
-    if "--scope all" in candidate["run"]:
-        assert re.search(r"if\b[^\n]*={1,2}\s*['\"]?0\.8\.0.*--scope candidate.*\belse\b.*--scope all",
-                         candidate["run"], re.S)
-    else:
-        legacy = next(s for s in steps if "--scope all" in s.get("run", ""))
-        assert "==" in candidate["if"] and "0.8.0" in candidate["if"]
-        assert "!=" in legacy["if"] and "0.8.0" in legacy["if"]
+    candidate, = [s for s in steps if "--scope candidate" in s.get("run", "")]
+    legacy, = [s for s in steps if "--scope all" in s.get("run", "")]
+    assert steps.index(mode) < min(steps.index(candidate), steps.index(legacy))
+    assert candidate["if"] == "steps.mode.outputs.version == '0.8.0'"
+    assert legacy["if"] == "steps.mode.outputs.version != '0.8.0'"
 
 
 def train_condition(step, legacy=False):
     operator = "!=" if legacy else "=="
-    condition = step["if"].replace('"', "'")
-    assert (f"github.ref {operator} 'refs/tags/v0.8.0'" in condition
-            or f"github.ref_name {operator} 'v0.8.0'" in condition)
-    assert "||" not in condition
+    assert step["if"] == f"github.ref {operator} 'refs/tags/v0.8.0'"
 
 
 def test_publish_only_verified_pairs_in_order():
@@ -380,8 +401,10 @@ def test_publish_only_verified_pairs_in_order():
                  if step.get("uses", "").startswith("actions/upload-artifact@")
                  and "train" in step["with"]["path"]}
     assert artifacts
-    assert any(step.get("uses", "").startswith("actions/download-artifact@")
-               and step.get("with", {}).get("name") in artifacts for step in steps[:verify])
+    restore, = [step for step in steps[:verify]
+                if step.get("uses", "").startswith("actions/download-artifact@")
+                and step.get("with", {}).get("name") in artifacts]
+    train_condition(restore)
     fresh, = [i for i, step in enumerate(steps) if "--scope published" in step.get("run", "")]
     train_condition(steps[fresh], legacy=True)
     uploads = [i for i, step in enumerate(steps)
@@ -410,9 +433,13 @@ def test_standalone_tag_rejects_coordinated_version(name):
     filename = "python-skill-" + name.removeprefix("xrefkit-skills-") + "-package.yml"
     data = workflow(filename)
     assert data["on"]["push"]["tags"] == [name + "-v*.*.*"]
-    checks = [step for job in data["jobs"].values() for step in job.get("steps", [])
-              if 'if expected == "0.8.0":' in step.get("run", "")]
-    assert checks
-    for step in checks:
-        blocking(step)
-        assert re.search(r'if expected == "0\.8\.0":\s+(?:raise |sys\.exit\()', step["run"])
+    build = data["jobs"]["build-distribution"]
+    publish = data["jobs"]["publish-to-pypi"]
+    blocking(build)
+    blocking(publish)
+    needs = publish["needs"]
+    assert "build-distribution" in ([needs] if isinstance(needs, str) else needs)
+    check, = [step for step in build["steps"] if step.get("name") == "Verify package tag and version"]
+    blocking(check)
+    assert check["if"] == "startsWith(github.ref, 'refs/tags/')"
+    assert re.search(r'if expected == "0\.8\.0":\s+(?:raise |sys\.exit\()', check["run"])

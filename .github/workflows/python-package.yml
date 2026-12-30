@@ -14,6 +14,7 @@ on:
       - "governance/**"
       - "observations/**"
       - "packages/**"
+      - "integration/brownfield_project_management/**"
       - "projects/*/package.json"
       - "projects/*/package-lock.json"
       - "projects/*/README.md"
@@ -49,6 +50,7 @@ on:
       - "governance/**"
       - "observations/**"
       - "packages/**"
+      - "integration/brownfield_project_management/**"
       - "projects/*/package.json"
       - "projects/*/package-lock.json"
       - "projects/*/README.md"
@@ -375,10 +377,14 @@ jobs:
           python tools/check_skill_compatibility.py --core-wheel dist/xrefkit-0.8.0-py3-none-any.whl --scope candidate --output "$gate"
           mkdir -p train/xrefkit
           cp dist/* train/xrefkit/
+          core_sha="$(jq -er '.core_sha256' "$gate/report.json")"
+          echo "$core_sha  train/xrefkit/xrefkit-0.8.0-py3-none-any.whl" | sha256sum --check
           for skill in project-management brownfield csharp batch-regression; do
             name="xrefkit-skills-$skill"
             mkdir "train/$name"
             cp "$gate/candidate/$name/dist/"*.whl "train/$name/"
+            sha="$(jq -er --arg name "$name" '.results[] | select(.name == $name and .scope == "candidate" and .status == "passed") | .sha256' "$gate/report.json")"
+            echo "$sha  train/$name/${name//-/_}-0.8.0-py3-none-any.whl" | sha256sum --check
             python -m build --sdist --outdir "$PWD/train/$name" "packages/$name"
           done
           python -m twine check train/*/*
@@ -449,6 +455,8 @@ jobs:
           "$venv/bin/python" -m pip install "train/xrefkit/xrefkit-0.8.0-py3-none-any.whl[mcp]" train/xrefkit-skills-*/*.whl "xrefkit-skills-project-management[documents]==0.8.0" "xrefkit-skills-brownfield[project-management]==0.8.0"
           "$venv/bin/python" -m pip check
           "$venv/bin/python" -I tools/check_combined_package_mcp.py
+          "$venv/bin/python" -m pip install pytest jsonschema reportlab
+          "$venv/bin/python" -I -m pytest integration/brownfield_project_management/tests --import-mode=importlib -o pythonpath= -q
           python -m venv "$venv-source"
           "$venv-source/bin/python" -m pip install train/*/*.tar.gz
           "$venv-source/bin/python" -m pip check
