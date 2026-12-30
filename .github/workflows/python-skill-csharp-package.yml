@@ -228,10 +228,45 @@ jobs:
       - run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit
       - run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-project-management
       - run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-brownfield
+      - run: python tools/coordinated_release.py stage train "${GITHUB_SHA}" xrefkit-skills-csharp
       - uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
         with:
-          packages-dir: train/xrefkit-skills-csharp/
+          packages-dir: upload/
           skip-existing: false
           verify-metadata: true
           print-hash: true
       - run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-csharp
+
+  recover-skill:
+    concurrency: recover-xrefkit-skills-csharp-080
+    name: CSharp / Recover verified 0.8.0 pair
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'synthaicode/XRefKit' && github.ref == 'refs/heads/main' && inputs.core_run_id == '52739411050'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/xrefkit-skills-csharp
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          name: coordinated-0.8.0
+          github-token: ${{ github.token }}
+          run-id: '52739411050'
+          path: train
+      - run: python tools/recover_skills.py prepare xrefkit-skills-csharp
+      - uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
+        with:
+          packages-dir: upload/
+          skip-existing: false
+          verify-metadata: true
+          print-hash: true
+      - run: python tools/coordinated_release.py confirm train 379ec8688a53a42083caaa4292bf4103f3a037f4 xrefkit-skills-csharp

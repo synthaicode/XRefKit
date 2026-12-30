@@ -13,10 +13,10 @@ publication remains independent of changed paths.
 | Workflow | Events | Checked inputs and behavior |
 | --- | --- | --- |
 | `python-package.yml` | PR; filtered `main` push; `v*.*.*` tag | Repository Core, full root pytest suite, governance validation, package build/security/install gates, and official Skill compatibility against the exact built Core wheel. |
-| `python-skill-project-management-package.yml` | Filtered PR and `xrefkit-skills-project-management-v*.*.*` tag, `workflow_dispatch` on `v0.8.0` | Project Management package and workflow. Standalone publication excludes 0.8.0. |
-| `python-skill-brownfield-package.yml` | Filtered PR; `xrefkit-skills-brownfield-v*.*.*` tag, `workflow_dispatch` on `v0.8.0` | Brownfield package tree including XDDP Design, its workflow, artifact inspection and import-smoke tools. The release check installs public Core and the optional Project Management extra. |
-| `python-skill-csharp-package.yml` | Filtered PR; `xrefkit-skills-csharp-v*.*.*` tag, `workflow_dispatch` on `v0.8.0` | CSharp package tree, its workflow, artifact inspection tool. Package tests run against an installed public Core dependency. |
-| `python-skill-batch-regression-package.yml` | Filtered PR; `xrefkit-skills-batch-regression-v*.*.*` tag, `workflow_dispatch` on `v0.8.0` | Batch regression package tree, its workflow, artifact inspection and import-smoke tools. Package tests run against an installed public Core dependency. |
+| `python-skill-project-management-package.yml` | Filtered PR and `xrefkit-skills-project-management-v*.*.*` tag, `workflow_dispatch` on `v0.8.0` or pinned recovery on `main` | Project Management package and workflow. Standalone publication excludes 0.8.0. |
+| `python-skill-brownfield-package.yml` | Filtered PR; `xrefkit-skills-brownfield-v*.*.*` tag, `workflow_dispatch` on `v0.8.0` or pinned recovery on `main` | Brownfield package tree including XDDP Design, its workflow, artifact inspection and import-smoke tools. The release check installs public Core and the optional Project Management extra. |
+| `python-skill-csharp-package.yml` | Filtered PR; `xrefkit-skills-csharp-v*.*.*` tag, `workflow_dispatch` on `v0.8.0` or pinned recovery on `main` | CSharp package tree, its workflow, artifact inspection tool. Package tests run against an installed public Core dependency. |
+| `python-skill-batch-regression-package.yml` | Filtered PR; `xrefkit-skills-batch-regression-v*.*.*` tag, `workflow_dispatch` on `v0.8.0` or pinned recovery on `main` | Batch regression package tree, its workflow, artifact inspection and import-smoke tools. Package tests run against an installed public Core dependency. |
 | `xref-check.yml` (`slides-app-quality`) | Filtered PR and `main` push | `projects/slides-app/**`, `tools/run_quality_gate.py`, `requirements.txt`, and its workflow. Runs the Slides npm check, not the Core governance gate. |
 | `pages.yml` | Filtered `main` push; release lifecycle events; manual dispatch; completion of `python-package` | `site/**`, site build/release tools, its workflow, and the asset/video source trees listed in `site/source_manifest.json`. A workflow completion deploys only after a successful same-repository version-tag push, not a main-branch build. Release and manual events remain independent of path filters. |
 | `skill-bundle-release.yml` | `xrefkit-skills-*-v*.*.*` tag; manual dispatch | Selected Skill package assets, manifest, and workflow; builds bundle release assets. No PR or branch CI. |
@@ -86,14 +86,14 @@ versions. A mismatch on `refs/tags/v0.8.0` stops publication before upload.
 
 Each project retains its own PyPI Trusted Publisher for `synthaicode/XRefKit`
 in environment `pypi`. Core uses `python-package.yml`. Each Skill uses its
-corresponding workflow in the event matrix. Before tagging, ensure all four
-Skill workflows support `workflow_dispatch` on the default branch and at
-the tagged commit.
+corresponding workflow in the event matrix. The coordinated tag path in
+the current workflow definitions has the following dependencies.
 
 1. Core seals the commit and ten SHA256 digests in `train/manifest.json`
    with the checked wheels and separately built sdists in `coordinated-0.8.0`.
-   `publish-to-pypi` verifies the artifact, uploads only `train/xrefkit/`
-   and confirms both Core files on PyPI.
+   `publish-to-pypi` verifies the artifact and stages the Core pair in a
+   fresh `upload/`. The publisher writes attestations there. Confirmation
+   checks both PyPI files against the unchanged `train/`.
 2. On successful Core publication for `v0.8.0`, `dispatch-skills` has
    contents read and actions write without OIDC. It passes `core_run_id`
    to Project Management, Brownfield, CSharp and Batch Regression in order.
@@ -105,8 +105,8 @@ the tagged commit.
    from `python-package.yml` and a successful `Core / Publish package to PyPI`
    job. Download the artifact from that exact run, verify the manifest
    and confirm every predecessor's filenames and hashes on PyPI with
-   `tools/coordinated_release.py`. Publish only the Skill's own pair
-   without rebuilding, then confirm it.
+   `tools/coordinated_release.py`. Stage only the Skill's own pair in
+   `upload/` without rebuilding, publish and confirm against `train/`.
 4. `github-release` requires successful Core publication and successful
    dispatch of all four Skills. Independent Core tags allow skipped dispatch.
 
@@ -117,6 +117,24 @@ Uploads can remain public. Never blindly reuse a failed run or retry dispatch.
 XDDP Design ships only with Brownfield and has no separate release.
 Run the 26 XDDP cases only for versions that include the Skill. Exclude
 them from the historical Brownfield `0.4.1` job.
+
+## Skill recovery for 0.8.0
+
+The local operator runs `tools/recover_skills.py dispatch HEAD_SHA` with
+`GH_TOKEN`. Before each Skill dispatch it checks `main` at that SHA and
+`v0.8.0` at `379ec8688a53a42083caaa4292bf4103f3a037f4`. It waits for
+the exact child run on `main` to succeed before advancing in publication
+order. Recovery leaves Core, the tag and the GitHub Release gate untouched.
+
+| Dependency | Required condition for each Skill |
+| --- | --- |
+| `recover-skill` | `workflow_dispatch` in `synthaicode/XRefKit` on `refs/heads/main` with `core_run_id` equal to `52739411050`. Independent of build jobs, with per-Skill concurrency and environment `pypi`. |
+| Artifact access | Contents and Actions read. Restore `coordinated-0.8.0` from run `52739411050` into `train/` without rebuilding. |
+| `recover_skills.py prepare NAME` | Require manifest SHA256 `9cc531e6d9c5688c6147272ffa9bf25e12171668fc329e5708fc439e99dcb363`, all ten files at the original tag SHA, exact PyPI pairs for Core and all earlier Skills, then HTTP 404 for the target version. |
+| Trusted publication | OIDC write. Publish only the verified copy in `upload/` with the same action as the tag job. Confirm against `train/` at the original tag SHA. |
+
+Stop and reconcile before any explicit `--start NAME` resume. Follow the
+[operator procedure](../guides/112_core_skill_release_compatibility.md#xid-0C41A7D389B2).
 
 ## Maintaining Coverage
 
