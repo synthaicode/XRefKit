@@ -1,6 +1,9 @@
 """Closed Desktop work plans. Test code requires an isolated, trusted host."""
 
+import ast
 from hashlib import sha256
+from html.parser import HTMLParser
+from io import BytesIO
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -49,9 +52,10 @@ def environment():
     return env
 
 
-def _git(repo, *args):
+def _git(repo, *args, input_bytes=None):
     return subprocess.run(["git", "--literal-pathspecs", *args], cwd=repo, env=environment(),
-                          stdin=subprocess.DEVNULL, capture_output=True, check=True,
+                          stdin=subprocess.DEVNULL if input_bytes is None else None,
+                          input=input_bytes, capture_output=True, check=True,
                           timeout=60).stdout
 
 
@@ -87,6 +91,130 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
+_MIB = 1024 * 1024
+
+
+def _snapshot(repo, revision, files):
+    require(type(files) is dict and 1 <= len(files) <= 12)
+    fixed._check_names(files)
+    for name in files:
+        require(_path(name).suffix in (".md", ".py", ".html", ".toml"))
+
+    # Bound the entire batch before requesting any contents. Only object IDs
+    # from the literal tree lookup enter the line-oriented cat-file protocol.
+    tree = _git(repo, "ls-tree", "-lz", revision, "--", *files)
+    entries = {}
+    for record in tree.decode().split("\0")[:-1]:
+        meta, name = record.split("\t", 1)
+        mode, kind, oid, size = meta.split()
+        require(name in files and name not in entries and mode in ("100644", "100755")
+                and kind == "blob" and 0 <= int(size) <= _MIB)
+        entries[name] = (oid, int(size))
+    fixed._exact(entries, files)
+    request = "".join(oid + "\n" for oid, _ in entries.values())
+    stream = BytesIO(_git(repo, "cat-file", "--batch", input_bytes=request.encode()))
+    snapshot = []
+    for name, (oid, size) in entries.items():
+        require(stream.readline() == f"{oid} blob {size}\n".encode())
+        original = stream.read(size)
+        require(stream.read(1) == b"\n" and digest(original) == files[name])
+        path = repo / name
+        chat._directory(path.parent)
+        chat._file(path)
+        with path.open("rb") as source:
+            info = os.fstat(source.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= _MIB)
+            require(os.path.samestat(info, path.lstat()))
+            data = source.read(_MIB + 1)
+        require(len(data) == info.st_size and b"\0" not in data)
+        snapshot.append((dict(path=name, blob=oid, sha256=digest(data), changed=data != original),
+                         data))
+    require(not stream.read())
+    return snapshot
+
+
+class _Headings(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.items = []
+        self.tag = None
+
+    def handle_starttag(self, tag, attrs):
+        if re.fullmatch("h[1-6]", tag):
+            self.tag, self.line, self.parts = tag, self.getpos()[0], []
+
+    def handle_data(self, data):
+        if self.tag:
+            self.parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == self.tag:
+            self.items.append([self.line, "".join(self.parts).strip()])
+            self.tag = None
+
+
+def _outline(suffix, text, lines):
+    if suffix == ".py":
+        functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+        for node in ast.parse(text.removeprefix("\ufeff")).body:
+            if isinstance(node, functions + (ast.ClassDef,)):
+                yield [node.lineno, node.name]
+            if isinstance(node, ast.ClassDef):
+                for method in node.body:
+                    if isinstance(method, functions):
+                        yield [method.lineno, f"{node.name}.{method.name}"]
+    elif suffix == ".html":
+        parser = _Headings()
+        parser.feed(text)
+        parser.close()
+        yield from parser.items
+    else:
+        for number, line in enumerate(lines, 1):
+            if suffix == ".md":
+                match = re.fullmatch(r" {0,3}#{1,6}[ \t](.*)", line)
+                if match:
+                    title = match[1].strip()
+                    prefix = title.rstrip("#")
+                    if not prefix or prefix.endswith((" ", "\t")):
+                        title = prefix.rstrip()
+                    yield [number, title]
+            else:
+                match = re.fullmatch(r"\s*\[(.+)\]\s*(?:#.*)?", line)
+                if match:
+                    section = match[1]
+                    if section.startswith("[") and section.endswith("]"):
+                        section = section[1:-1]
+                    yield [number, section.strip()]
+
+
+def _investigate(snapshot, revision, symbol):
+    pattern = re.compile(r"\b" + re.escape(symbol) + r"\b") if symbol else None
+    files = []
+    for metadata, data in snapshot:
+        text = data.decode().replace("\r\n", "\n").replace("\r", "\n")
+        lines = text.split("\n")
+        if not lines[-1]:
+            lines.pop()
+        outline = []
+        count = 0
+        for item in _outline(Path(metadata["path"]).suffix, text, lines):
+            count += 1
+            if count <= 60:
+                outline.append(item)
+        numbers = []
+        matches = 0
+        if pattern:
+            for number, line in enumerate(lines, 1):
+                if pattern.search(line):
+                    matches += 1
+                    if matches <= 120:
+                        numbers.append(number)
+        files.append(dict(metadata, lines=len(lines), outline=outline, omitted=count - len(outline),
+                          line_numbers=numbers, matched_lines=matches,
+                          omitted_matches=matches - len(numbers)))
+    return dict(revision=revision, files=files)
+
+
 def _document(home, name, create=False, preflight=False):
     relative = _path(name)
     require(relative.suffix in (".md", ".txt", ".rst"))
@@ -104,10 +232,15 @@ def _document(home, name, create=False, preflight=False):
 def validate(home, grant, body, *, preflight=False):
     plan = grant["plan"]
     kind = plan["kind"]
-    fields = {"inspect": "path sha256", "create": "path text", "test": "tests",
+    fields = {"inspect": "path sha256", "investigate": "files symbol",
+              "create": "path text", "test": "tests",
               "edit_test": "tests path sha256 before after"}
     fixed._exact(plan, ["kind", *fields[kind].split()])
     repo, revision = Path(grant["repo"]), grant["revision"]
+    if kind == "investigate":
+        symbol = plan["symbol"]
+        require(type(symbol) is str and (not symbol or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", symbol)))
+        return _snapshot(repo, revision, plan["files"])
     if kind == "create":
         name, text = plan["path"], plan["text"]
         require(_path(name).suffix in (".md", ".txt", ".rst") and name in body
@@ -202,6 +335,8 @@ def execute(home, grant, body, authorize):
     data = validate(home, grant, body)
     plan = grant["plan"]
     require(authorize() is True)
+    if plan["kind"] == "investigate":
+        return "pass", _investigate(data, grant["revision"], plan["symbol"])
     if plan["kind"] == "create":
         target = _document(home, plan["path"], create=True)
         data = plan["text"].encode()
@@ -212,8 +347,11 @@ def execute(home, grant, body, authorize):
             os.fsync(stream.fileno())
     elif plan["kind"] != "inspect":
         return _test(home, grant, data, authorize)
-    return "pass", dict(path=plan["path"], sha256=digest(data), bytes=len(data),
-                        lines=len(data.splitlines()))
+    evidence = dict(path=plan["path"], sha256=digest(data), bytes=len(data),
+                    lines=len(data.splitlines()))
+    if plan["kind"] == "inspect":
+        evidence["preview"] = data.decode()[:2000]
+    return "pass", evidence
 
 
 def verify_output(home, plan):

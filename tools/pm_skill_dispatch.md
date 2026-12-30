@@ -94,12 +94,35 @@ waterline. Retain cross-session selection rights in `policy.json`. Use one plan.
 
 ```json
 {"kind":"inspect","path":"README.md","sha256":"..."}
+{"kind":"investigate","files":{"README.md":"...","tools/a.py":"..."},"symbol":"foo"}
 {"kind":"create","path":"memo.md","text":"approved text"}
 {"kind":"test","tests":["tests/test_x.py::test_x"]}
 {"kind":"edit_test","tests":["tests/test_x.py::test_x"],"path":"sample.py","sha256":"...","before":"one","after":"two"}
 ```
 
-Pin tracked Git blob bytes. Creation requires literal path and text in the
+Replace each digest placeholder with the lowercase SHA-256 of the tracked
+Git blob contents at the approved revision. `inspect` returns the first
+2,000 decoded UTF-8 characters of that blob in `preview`, preserving newlines.
+
+For `investigate`, approve the exact file selection on a routed `new` or
+`continue` turn. Select 1–12 distinct repository-relative regular files
+ending in `.md`, `.py`, `.html` or `.toml`. Each must also exist without
+links in the worktree. Both versions must fit within 1 MiB each. Use an
+ASCII identifier for `symbol` or `""` to skip searching. No template or
+command is accepted. The worker reads current UTF-8 text without importing
+or running selected code.
+
+Evidence records the approved `revision` and a `files` list. Each entry
+includes its `path`, committed Git object ID (`blob`), current byte `sha256`,
+`changed` relative to the blob, and total `lines`. The worktree `outline`
+lists up to 60 `[line, name]` pairs for Python top-level functions, classes
+and their methods, Markdown or HTML headings, or TOML sections. `omitted`
+counts remaining entries. Whole-word, case-sensitive matches count once
+per line in `matched_lines`. The first 120 matching line numbers appear in
+`line_numbers`, with the rest counted in `omitted_matches`. Keep the selected
+snapshot stable through publication and lookup. Drift causes a hold.
+
+Creation requires literal path and text in the
 request and an absent destination under `outputs`. Test execution uses a
 disposable checkout. Both pytest routes execute trusted project code.
 Enforce isolation from secrets, private state, source writes and network at
@@ -111,10 +134,17 @@ PYTHON -I -B -X utf8 CHECKOUT/tools/pm_gateway_manager.py HOME_DIR once
 PYTHON -I -B -X utf8 CHECKOUT/tools/pm_gateway_manager.py HOME_DIR serve
 PYTHON -I -B -X utf8 CHECKOUT/tools/pm_gateway_manager.py HOME_DIR stop
 PYTHON -I -B -X utf8 CHECKOUT/tools/pm_gateway_manager.py HOME_DIR status RUN
+PYTHON -I -B -X utf8 CHECKOUT/tools/pm_gateway_manager.py HOME_DIR result GRANT_UUID
 ```
 
-Python callers use `once(home)`, `serve(home, stop_event)` and
-`status(home, run)`. Once returns new summaries. Status rechecks current
+After `serve`, pass the original grant's `id` to `result` to retrieve the
+same JSON as `status RUN`. The host finds the run in its private journal.
+No database query by the operator is needed. An unclaimed or unknown grant
+returns `null`. Lookup cannot start work or redirect a claim. Keep previews
+and investigation evidence private.
+
+Python callers use `once(home)`, `serve(home, stop_event)`,
+`result(home, identifier)` and `status(home, run)`. Once returns new summaries. Status rechecks current
 authority and evidence. Keep grants available while results are needed.
 Disable a grant to revoke it. Stop ends polling after current work.
 Reconcile holds and interrupted claims manually. Never reuse a grant ID.

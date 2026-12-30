@@ -194,6 +194,7 @@ class Assignment:
         self.state = home / "runner"
         self.case = None
         self.ticket = None
+        self.snapshot = None
         with gateway._transaction(home) as db:
             if "turn" in grant:
                 body, decision, response, receipt = gateway._case_receipt(db, key)
@@ -229,7 +230,11 @@ class Assignment:
                                           (self.case,)).fetchone()
                 require(scope == self.response["scope"] and
                         (g["action"] != "new" or owner == self.key[0]))
-            work.validate(home, g, self.body, preflight=preflight)
+            data = work.validate(home, g, self.body, preflight=preflight)
+            if g["plan"]["kind"] == "investigate":
+                current = [metadata for metadata, _ in data]
+                require(self.snapshot is None or self.snapshot == current)
+                self.snapshot = current
         else:
             _order(g, self.response, self.state)
         chat._unchanged(home, raw)
@@ -281,6 +286,13 @@ class Assignment:
         desktop.active(self.home / "pm", self.ticket)
         return self.check()
 
+    def check_snapshot(self, evidence):
+        if self.grant["plan"]["kind"] == "investigate":
+            require(evidence["revision"] == self.grant["revision"])
+            recorded = [{key: row[key] for key in ("path", "blob", "sha256", "changed")}
+                        for row in evidence["files"]]
+            require(recorded == self.snapshot)
+
     def policy(self, sid, turn, body, response):
         return ((sid, turn) == self.key and body == self.body and response == self.response
                 and self.check())
@@ -315,6 +327,7 @@ class Assignment:
         self.submit()
         verdict, evidence = work.execute(self.home, self.grant, self.body, self.active)
         require(verdict in ("pass", "fail") and evidence and self.active())
+        self.check_snapshot(evidence)
         summary = dict(run=self.run, status="completed", verdict=verdict, evidence=evidence)
         desktop.finish(self.home / "pm", self.ticket, self.reference(summary),
                        blocked=None if verdict == "pass" else "Selected tests failed")
@@ -370,6 +383,8 @@ class Assignment:
                     and all(recovered[k] == order["plan"][k]
                             for k in ("attempt_id", "revision", "project", "view")))
         self.check()
+        if self.case:
+            self.check_snapshot(summary["evidence"])
 
 
 def _hold(run):
@@ -443,6 +458,18 @@ def status(home, run):
         return _hold(run)
 
 
+def result(home, identifier):
+    """Resolve an existing claim without submitting or consuming any work."""
+    try:
+        chat._uuid(identifier)
+        with _journal(Path(home)) as db:
+            row = db.execute("SELECT run FROM claims WHERE id=?", (identifier,)).fetchone()
+        if row:
+            return status(home, chat._uuid(row[0]))
+    except Exception:
+        return None
+
+
 def serve(home, stop):
     while not stop.is_set():
         once(home)
@@ -464,9 +491,9 @@ class _Stop:
 
 def main(args):
     if (len(args) not in (2, 3) or not Path(args[0]).is_absolute()
-            or args[1] not in ("once", "serve", "stop", "status")
-            or (args[1] == "status") != (len(args) == 3)):
-        raise SystemExit("expected ABS_HOME once|serve|stop|status [RUN]")
+            or args[1] not in ("once", "serve", "stop", "status", "result")
+            or (args[1] in ("status", "result")) != (len(args) == 3)):
+        raise SystemExit("expected ABS_HOME once|serve|stop|status RUN|result GRANT_UUID")
     home, command = Path(args[0]), args[1]
     chat._directory(home, private=True)
     stop = _Stop(home)
@@ -478,6 +505,8 @@ def main(args):
     elif command == "stop":
         if not stop.is_set():
             stop.path.touch(mode=0o600, exist_ok=False)
+    elif command == "result":
+        print(json.dumps(result(home, args[2])))
     else:
         print(json.dumps(once(home) if command == "once" else status(home, args[2])))
 
