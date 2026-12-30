@@ -44,7 +44,7 @@ def _check_source(repo, sha, run_id):
         raise ValueError("Invalid Core run ID")
 
 
-def _run(api, run_id, repo, sha, filename, event):
+def _run(api, run_id, repo, sha, filename, event, *, ref=TAG):
     run = api(f"actions/runs/{run_id}")
     if (
         not isinstance(run, dict)
@@ -52,7 +52,8 @@ def _run(api, run_id, repo, sha, filename, event):
         or run["repository"].get("full_name") != repo
         or run.get("path") != f".github/workflows/{filename}"
         or run.get("head_sha") != sha
-        or run.get("head_branch") != TAG
+        or run.get("head_branch") != ref
+        or (ref == "main" and (type(run.get("id")) is not int or run["id"] != run_id))
         or run.get("event") != event
         or ("id" in run and str(run["id"]) != str(run_id))
     ):
@@ -79,26 +80,31 @@ def validate(repo, sha, run_id, api):
 def dispatch(repo, sha, run_id, api, sleep):
     _check_source(repo, sha, run_id)
     for skill in SKILLS:
-        filename = f"python-skill-{skill}-package.yml"
-        response = api(
-            f"actions/workflows/{filename}/dispatches",
-            {"ref": TAG, "inputs": {"core_run_id": run_id}},
-        )
-        child = response.get("workflow_run_id") if isinstance(response, dict) else None
-        if type(child) is not int or child <= 0:
-            raise ValueError(f"No valid run ID returned for {filename}")
-        print(f"Waiting for {filename} run {child}", flush=True)
-        for attempt in range(MAX_POLLS):
-            if attempt:
-                sleep(15)
-            run = _run(api, child, repo, sha, filename, "workflow_dispatch")
-            status = run.get("status")
-            if status == "completed" and run.get("conclusion") == "success":
-                break
-            if status not in ACTIVE_STATUSES or run.get("conclusion") is not None:
-                raise ValueError(f"{filename} run {child} failed or returned invalid status")
-        else:
-            raise ValueError(f"Timed out waiting for {filename} run {child}")
+        _dispatch_skill(repo, sha, run_id, skill, api, sleep)
+
+
+def _dispatch_skill(repo, sha, run_id, skill, api, sleep, *, recovery=False):
+    ref = "main" if recovery else TAG
+    filename = f"python-skill-{skill}-package.yml"
+    response = api(
+        f"actions/workflows/{filename}/dispatches",
+        {"ref": ref, "inputs": {"core_run_id": run_id}},
+    )
+    child = response.get("workflow_run_id") if isinstance(response, dict) else None
+    if type(child) is not int or child <= 0:
+        raise ValueError(f"No valid run ID returned for {filename}")
+    print(f"Waiting for {filename} run {child}", flush=True)
+    for attempt in range(MAX_POLLS):
+        if attempt:
+            sleep(15)
+        run = _run(api, child, repo, sha, filename, "workflow_dispatch", ref=ref)
+        status = run.get("status")
+        if status == "completed" and run.get("conclusion") == "success":
+            break
+        if status not in ACTIVE_STATUSES or run.get("conclusion") is not None:
+            raise ValueError(f"{filename} run {child} failed or returned invalid status")
+    else:
+        raise ValueError(f"Timed out waiting for {filename} run {child}")
 
 
 def _github(repo, token):

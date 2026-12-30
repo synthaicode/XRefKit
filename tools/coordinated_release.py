@@ -1,4 +1,4 @@
-"""Seal, verify and confirm the five Core and Skill distributions for 0.8.0."""
+"""Seal, verify, stage and confirm the Core and Skill distributions for 0.8.0."""
 from __future__ import annotations
 
 import argparse
@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import tarfile
 import time
 import urllib.error
@@ -55,8 +56,8 @@ def _inventory(directory: Path, expected: set[str]) -> None:
         raise ValueError(f"{directory}: missing {expected - actual}, unexpected {actual - expected}")
 
 
-def _digests(directory: Path) -> dict[str, str]:
-    name = directory.name
+def _digests(directory: Path, *, project: str | None = None) -> dict[str, str]:
+    name = directory.name if project is None else project
     if name not in PROJECTS:
         raise ValueError(f"Unknown project: {name}")
     stem = f"{name.replace('-', '_')}-{VERSION}"
@@ -112,6 +113,20 @@ def verify(root: Path, sha: str) -> dict:
     return record
 
 
+def stage(root: Path, sha: str, name: str, destination: Path) -> None:
+    """Give the publisher a disposable pair so signing cannot alter the train."""
+    if name not in PROJECTS:
+        raise ValueError(f"Unknown project: {name}")
+    expected = verify(root, sha)["projects"][name]
+    if destination.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"Upload directory must be outside {root}")
+    destination.mkdir()
+    for filename in expected:
+        shutil.copyfile(root / name / filename, destination / filename)
+    if _digests(destination, project=name) != expected:
+        raise ValueError(f"Staged files do not match the manifest for {name}")
+
+
 class IncompleteRelease(ValueError):
     """All visible files match, but PyPI has not listed both yet."""
 
@@ -158,16 +173,18 @@ def confirm(root: Path, sha: str, name: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("seal", "verify", "confirm"):
+    for command in ("seal", "verify", "stage", "confirm"):
         sub = commands.add_parser(command)
         sub.add_argument("root", type=Path)
         sub.add_argument("sha")
-        if command == "confirm":
+        if command in ("stage", "confirm"):
             sub.add_argument("name", choices=PROJECTS)
     args = parser.parse_args()
     try:
         if args.command == "confirm":
             confirm(args.root, args.sha, args.name)
+        elif args.command == "stage":
+            stage(args.root, args.sha, args.name, Path("upload"))
         elif args.command == "seal":
             seal(args.root, args.sha)
         else:
