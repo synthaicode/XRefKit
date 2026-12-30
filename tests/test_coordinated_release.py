@@ -410,7 +410,7 @@ def test_standalone_tag_rejects_coordinated_version(name):
     filename = "python-skill-" + name.removeprefix("xrefkit-skills-") + "-package.yml"
     data = workflow(filename)
     assert data["on"]["push"]["tags"] == [name + "-v*.*.*"]
-    checks = [step for job in data["jobs"].values() for step in job["steps"]
+    checks = [step for job in data["jobs"].values() for step in job.get("steps", [])
               if 'if expected == "0.8.0":' in step.get("run", "")]
     assert checks
     for step in checks:
