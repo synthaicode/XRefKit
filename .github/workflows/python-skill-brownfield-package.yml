@@ -77,6 +77,8 @@ jobs:
           if not tag.startswith(prefix):
               raise SystemExit(f"unexpected Skill Package tag: {tag}")
           expected = tag.removeprefix(prefix)
+          if expected == "0.8.0":
+              raise SystemExit("Use the coordinated Core tag v0.8.0 for all five distributions")
           actual = tomllib.loads(Path(os.environ["PACKAGE_PROJECT"]).read_text())["project"]["version"]
           if actual != expected:
               raise SystemExit(f"tag/package version mismatch: tag={expected}, package={actual}")

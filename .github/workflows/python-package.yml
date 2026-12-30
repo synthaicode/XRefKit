@@ -181,7 +181,7 @@ jobs:
               project_file.read_text(encoding="utf-8")
           )["project"]["version"]
           tag_version = tag.removeprefix("v")
-          if tag_version != package_version:
+          if project_file.name != "pyproject.toml" or tag_version != package_version:
               raise SystemExit(
                   "tag/package version mismatch: "
                   f"tag={tag_version}, {project_file}={package_version}"
@@ -337,7 +337,14 @@ jobs:
         with:
           name: xrefkit-python-distribution
           path: dist
+      - name: Select compatibility checks from the built Core
+        id: mode
+        run: |
+          if [[ -f dist/xrefkit-0.8.0-py3-none-any.whl ]]; then
+            echo "version=0.8.0" >> "$GITHUB_OUTPUT"
+          fi
       - name: Check both published Skills and repository candidates
+        if: steps.mode.outputs.version != '0.8.0'
         shell: bash
         run: |
           set -euo pipefail
@@ -347,6 +354,7 @@ jobs:
           python tools/check_skill_compatibility.py --core-wheel "$wheel" \
             --scope all --output "${RUNNER_TEMP}/xrefkit-skill-compatibility"
       - name: Exercise published Brownfield and Csharp together through installed MCP
+        if: steps.mode.outputs.version != '0.8.0'
         shell: bash
         working-directory: ${{ runner.temp }}
         run: |
@@ -357,6 +365,100 @@ jobs:
           "$venv/bin/python" -m pip install "${wheel}[mcp]" \
             xrefkit-skills-brownfield==0.1.6 xrefkit-skills-csharp==0.1.4
           "$venv/bin/python" "${GITHUB_WORKSPACE}/tools/check_combined_package_mcp.py"
+      - name: Validate the coordinated 0.8.0 wheels and source distributions
+        if: steps.mode.outputs.version == '0.8.0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install build packaging twine
+          gate="${RUNNER_TEMP}/xrefkit-skill-compatibility"
+          python tools/check_skill_compatibility.py --core-wheel dist/xrefkit-0.8.0-py3-none-any.whl --scope candidate --output "$gate"
+          mkdir -p train/xrefkit
+          cp dist/* train/xrefkit/
+          for skill in project-management brownfield csharp batch-regression; do
+            name="xrefkit-skills-$skill"
+            mkdir "train/$name"
+            cp "$gate/candidate/$name/dist/"*.whl "train/$name/"
+            python -m build --sdist --outdir "$PWD/train/$name" "packages/$name"
+          done
+          python -m twine check train/*/*
+          python tools/inspect_python_artifacts.py \
+            --dist train/xrefkit-skills-batch-regression \
+            --project-name "xrefkit-skills-batch-regression" \
+            --package-module "xrefkit_skills_batch_regression" \
+            --required-member xrefkit_skills_batch_regression/package_manifest.yaml \
+            --required-member xrefkit_skills_batch_regression/skills/batch_impact_regression.skill.yaml \
+            --required-member xrefkit_skills_batch_regression/skill_assets/entry.md \
+            --required-member xrefkit_skills_batch_regression/skill_assets/scripts/batch_regression.py \
+            --required-member xrefkit_skills_batch_regression/skill_assets/scripts/code_tables.py \
+            --manifest-output xrefkit-skills-batch-regression.txt
+          python tools/inspect_python_artifacts.py \
+            --dist train/xrefkit-skills-brownfield \
+            --project-name "xrefkit-skills-brownfield" \
+            --package-module "xrefkit_skills_brownfield" \
+            --required-member xrefkit_skills_brownfield/skills/domain_agreement_learning/SKILL.v1.md \
+            --required-member xrefkit_skills_brownfield/governance/skills/domain_agreement_learning.json \
+            --required-member xrefkit_skills_brownfield/observations/2026-12-05_domain_agreement_learning_stable.md \
+            --required-member xrefkit_skills_brownfield/domain_agreements.py \
+            --required-member xrefkit_skills_brownfield/artifact_sources.py \
+            --required-member xrefkit_skills_brownfield/agreement_cli.py \
+            --required-member xrefkit_skills_brownfield/package_manifest.yaml \
+            --required-member xrefkit_skills_brownfield/skills/brownfield_workflow.skill.yaml \
+            --required-member xrefkit_skills_brownfield/skills/brownfield_workflow/entry.md \
+            --required-member xrefkit_skills_brownfield/skills/investigation_flow/SKILL.v1.md \
+            --required-member xrefkit_skills_brownfield/skills/requirements_flow/SKILL.v1.md \
+            --required-member xrefkit_skills_brownfield/skills/change_design.skill.yaml \
+            --required-member xrefkit_skills_brownfield/schemas/change_design.schema.json \
+            --required-member xrefkit_skills_brownfield/evaluation/xddp/manifest.yaml \
+            --required-member xrefkit_skills_brownfield/skills/design_flow/SKILL.v1.md \
+            --required-member xrefkit_skills_brownfield/skills/db_current_state_analysis/SKILL.v1.md \
+            --manifest-output xrefkit-skills-brownfield.txt
+          python tools/inspect_python_artifacts.py \
+            --dist train/xrefkit-skills-csharp \
+            --project-name "xrefkit-skills-csharp" \
+            --package-module "xrefkit_skills_csharp" \
+            --required-member xrefkit_skills_csharp/package_manifest.yaml \
+            --required-member xrefkit_skills_csharp/skills/csharp_review.skill.yaml \
+            --required-member xrefkit_skills_csharp/skills/csharp_review/entry.md \
+            --manifest-output xrefkit-skills-csharp.txt
+          python tools/inspect_python_artifacts.py \
+            --dist train/xrefkit-skills-project-management \
+            --project-name "xrefkit-skills-project-management" \
+            --package-module "xrefkit_skills_project_management" \
+            --required-member xrefkit_skills_project_management/package_manifest.yaml \
+            --required-member xrefkit_skills_project_management/skills/packs/project-management/progress_rules_setup/SKILL.v1.md \
+            --required-member xrefkit_skills_project_management/governance/skills/progress_rules_setup.json \
+            --required-member xrefkit_skills_project_management/skills/packs/project-management/pm_coordination_setup/SKILL.v1.md \
+            --required-member xrefkit_skills_project_management/governance/skills/pm_coordination_setup.json \
+            --required-member xrefkit_skills_project_management/skills/packs/project-management/pm_decision_coordination/SKILL.v1.md \
+            --required-member xrefkit_skills_project_management/governance/skills/pm_decision_coordination.json \
+            --required-member xrefkit_skills_project_management/skills/packs/project-management/current_artifact_assessment/SKILL.v1.md \
+            --required-member xrefkit_skills_project_management/skills/packs/project-management/stakeholder_agreement_point_design/SKILL.v1.md \
+            --required-member xrefkit_skills_project_management/skills/packs/project-management/stakeholder_change_handoff/SKILL.v1.md \
+            --required-member xrefkit_skills_project_management/governance/skills/current_artifact_assessment.json \
+            --required-member xrefkit_skills_project_management/governance/skills/stakeholder_agreement_point_design.json \
+            --required-member xrefkit_skills_project_management/governance/skills/stakeholder_change_handoff.json \
+            --required-member xrefkit_skills_project_management/observations/2026-12-13_pm_stakeholder_trial.md \
+            --required-member xrefkit_skills_project_management/observations/2026-12-13_pm_operating_results.md \
+            --required-member xrefkit_skills_project_management/agreement_handoff.py \
+            --manifest-output xrefkit-skills-project-management.txt
+          python tools/coordinated_release.py seal train "${GITHUB_SHA}"
+          bash tools/scan_python_artifacts.sh train/
+          venv="${RUNNER_TEMP}/xrefkit-combined-mcp"
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install "train/xrefkit/xrefkit-0.8.0-py3-none-any.whl[mcp]" train/xrefkit-skills-*/*.whl "xrefkit-skills-project-management[documents]==0.8.0" "xrefkit-skills-brownfield[project-management]==0.8.0"
+          "$venv/bin/python" -m pip check
+          "$venv/bin/python" -I tools/check_combined_package_mcp.py
+          python -m venv "$venv-source"
+          "$venv-source/bin/python" -m pip install train/*/*.tar.gz
+          "$venv-source/bin/python" -m pip check
+      - name: Save the ten verified distributions together
+        if: steps.mode.outputs.version == '0.8.0'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coordinated-0.8.0
+          path: train/
+          if-no-files-found: error
       - name: Preserve compatibility results and failure reasons
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -398,6 +500,7 @@ jobs:
           name: xrefkit-python-distribution
           path: dist
       - name: Recheck currently installable published Skills before publication
+        if: github.ref != 'refs/tags/v0.8.0'
         shell: bash
         run: |
           set -euo pipefail
@@ -406,6 +509,79 @@ jobs:
           test -f "$wheel"
           python tools/check_skill_compatibility.py --core-wheel "$wheel" \
             --scope published --output "${RUNNER_TEMP}/xrefkit-published-skills-final"
+      - name: Publish the inspected build artifact to PyPI
+        if: github.ref != 'refs/tags/v0.8.0'
+        # pypa/gh-action-pypi-publish v1.14.0; pinned to the release commit.
+        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
+        with:
+          packages-dir: dist/
+          skip-existing: false
+          verify-metadata: true
+          print-hash: true
+      - name: Restore coordinated distributions
+        if: github.ref == 'refs/tags/v0.8.0'
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          name: coordinated-0.8.0
+          path: train
+      - name: Check commit, inventory and all ten hashes before the first upload
+        if: github.ref == 'refs/tags/v0.8.0'
+        run: python tools/coordinated_release.py verify train "${GITHUB_SHA}"
+      - name: Publish xrefkit 0.8.0
+        if: github.ref == 'refs/tags/v0.8.0'
+        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
+        with:
+          packages-dir: train/xrefkit/
+          skip-existing: false
+          verify-metadata: true
+          print-hash: true
+      - name: Confirm both xrefkit files on PyPI
+        if: github.ref == 'refs/tags/v0.8.0'
+        run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit
+      - name: Publish xrefkit-skills-project-management 0.8.0
+        if: github.ref == 'refs/tags/v0.8.0'
+        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
+        with:
+          packages-dir: train/xrefkit-skills-project-management/
+          skip-existing: false
+          verify-metadata: true
+          print-hash: true
+      - name: Confirm both xrefkit-skills-project-management files on PyPI
+        if: github.ref == 'refs/tags/v0.8.0'
+        run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-project-management
+      - name: Publish xrefkit-skills-brownfield 0.8.0
+        if: github.ref == 'refs/tags/v0.8.0'
+        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
+        with:
+          packages-dir: train/xrefkit-skills-brownfield/
+          skip-existing: false
+          verify-metadata: true
+          print-hash: true
+      - name: Confirm both xrefkit-skills-brownfield files on PyPI
+        if: github.ref == 'refs/tags/v0.8.0'
+        run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-brownfield
+      - name: Publish xrefkit-skills-csharp 0.8.0
+        if: github.ref == 'refs/tags/v0.8.0'
+        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
+        with:
+          packages-dir: train/xrefkit-skills-csharp/
+          skip-existing: false
+          verify-metadata: true
+          print-hash: true
+      - name: Confirm both xrefkit-skills-csharp files on PyPI
+        if: github.ref == 'refs/tags/v0.8.0'
+        run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-csharp
+      - name: Publish xrefkit-skills-batch-regression 0.8.0
+        if: github.ref == 'refs/tags/v0.8.0'
+        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
+        with:
+          packages-dir: train/xrefkit-skills-batch-regression/
+          skip-existing: false
+          verify-metadata: true
+          print-hash: true
+      - name: Confirm both xrefkit-skills-batch-regression files on PyPI
+        if: github.ref == 'refs/tags/v0.8.0'
+        run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-batch-regression
       - name: Create GitHub Release when missing
         env:
           GH_TOKEN: ${{ github.token }}
@@ -419,7 +595,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
+          if [[ "$GITHUB_REF_NAME" == v0.8.0 ]]; then
+            gh release upload "${GITHUB_REF_NAME}" train/*/* train/manifest.json --clobber
+          else
+            gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
+          fi
       - name: Build Skill and Knowledge bundle archives
         shell: bash
         run: |
@@ -448,11 +628,3 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${GITHUB_REF_NAME}" xrefkit-skills-*.zip --clobber
-      - name: Publish the inspected build artifact to PyPI
-        # pypa/gh-action-pypi-publish v1.14.0; pinned to the release commit.
-        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
-        with:
-          packages-dir: dist/
-          skip-existing: false
-          verify-metadata: true
-          print-hash: true
