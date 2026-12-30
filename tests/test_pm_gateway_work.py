@@ -272,3 +272,301 @@ def test_cross_session_link_revoked_after_routing(lab, manager):
     lab.policy({})
     held(lab, manager)
     assert not (lab.home / "outputs/memo.md").exists()
+
+
+QUESTION = "  この変更の影響はどこにありますか？\r\n  "
+MIB = 1024 * 1024
+
+
+def investigate(lab, sources, symbol=""):
+    for name, data in sources.items():
+        (lab.repo / name).write_bytes(data)
+    lab.commit()
+    return dict(kind="investigate", symbol=symbol,
+                files={name: digest(data) for name, data in sources.items()})
+
+
+def investigate_once(lab, manager, plan):
+    grant, _ = route_for_approval(lab, QUESTION, plan)
+    lab.publish(grant)
+    results = manager.once(lab.home)
+    finished(lab, manager, results)
+    return results[0]["evidence"]
+
+
+def test_investigate_once_per_authorized_turn(lab, manager):
+    plan = investigate(lab, {"README.md": DOC})
+    grants, runs = [], []
+    case = ""
+    for prompt in (QUESTION, "もう少し詳しく調べてください"):
+        grant, reply = route_for_approval(lab, prompt, plan, case)
+        if case:
+            assert reply["case"] == case
+        case = reply["case"]
+        lab.publish(*grants)
+        before = executions(lab)
+        held(lab, manager)
+        assert executions(lab) == before
+        grants.append(grant)
+        lab.publish(*grants)
+        barrier = Barrier(2)
+
+        def poll():
+            barrier.wait(timeout=10)
+            return manager.once(lab.home)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            polls = [pool.submit(poll) for _ in range(2)]
+            results = [row for future in polls for row in future.result(timeout=60)]
+        runs.append(finished(lab, manager, results))
+        new, = [c for c in executions(lab) if c not in before]
+        assert new["status"] == "done" and new["evidence_refs"]
+    assert runs[0] != runs[1]
+    assert len(list((lab.home / "pm/work").glob("desktop-pm-*/process-history.json"))) == 1
+
+    # Reusing the grant ID cannot redirect it even to another valid tracked file.
+    other = "tests/mcp_sample.py"
+    changed = dict(plan, files={other: digest((lab.repo / other).read_bytes())})
+    lab.publish(grants[0], dict(grant, plan=changed))
+    previous = executions(lab)
+    held(lab, manager)
+    assert executions(lab) == previous
+    summary = manager.status(lab.home, runs[1])
+    assert summary is not None
+    no_verdict(summary)
+
+
+@pytest.mark.parametrize("fault", ["turn", "trim", "lf", "command", "expression", "digit"])
+def test_investigate_requires_exact_authority(lab, manager, fault):
+    plan = investigate(lab, {"README.md": DOC}, "foo")
+    grant, _ = route_for_approval(lab, QUESTION, plan)
+    if fault == "turn":
+        other, _ = route_for_approval(lab, QUESTION, plan)
+        grant["turn"] = other["turn"]
+    elif fault in ("trim", "lf"):
+        normalized = QUESTION.strip() if fault == "trim" else QUESTION.replace("\r\n", "\n")
+        grant["prompt_sha256"] = digest(normalized.encode())
+    elif fault == "command":
+        plan["command"] = "echo unexpected"
+    else:
+        plan["symbol"] = "foo.*" if fault == "expression" else "1foo"
+    lab.publish(grant)
+    held(lab, manager)
+    assert not any(c["status"] == "done" for c in executions(lab))
+
+
+def test_investigate_twelve_files_at_limit(lab, manager):
+    sources = {f"doc{i}.md": b"x" * MIB for i in range(12)}
+    evidence = investigate_once(lab, manager, investigate(lab, sources))
+    assert sorted(row["path"] for row in evidence["files"]) == sorted(sources)
+
+
+@pytest.mark.parametrize("fault", [
+    "empty", "thirteen", "alias", "traversal", "extension", "untracked", "missing",
+    "hardlink", "symlink", "parent", "large-blob", "large-local", "local-pin",
+])
+def test_investigate_rejects_invalid_selection(lab, manager, fault):
+    name = "tests/doc.txt" if fault == "extension" else "tests/doc.md"
+    path = lab.repo / name
+    sources = {name: b"x" * (MIB + 1) if fault == "large-blob" else DOC}
+    if fault == "thirteen":
+        sources.update({f"doc{i}.md": DOC for i in range(12)})
+    plan = investigate(lab, sources)
+    files = plan["files"]
+    if fault == "empty":
+        files.clear()
+    elif fault == "alias":
+        files["tests/./doc.md"] = digest(DOC)
+    elif fault == "traversal":
+        files["tests/../tests/doc.md"] = files.pop(name)
+    elif fault == "untracked":
+        (lab.repo / "other.md").write_bytes(DOC)
+        files["other.md"] = digest(DOC)
+    elif fault == "missing":
+        path.unlink()
+    elif fault == "hardlink":
+        (lab.repo.parent / "copy.md").hardlink_to(path)
+    elif fault in ("symlink", "parent"):
+        link = path.parent if fault == "parent" else path
+        target = link.rename(lab.repo.parent / "original")
+        try:
+            link.symlink_to(target, target_is_directory=fault == "parent")
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+    elif fault == "large-blob":
+        path.write_bytes(DOC)
+    elif fault == "large-local":
+        path.write_bytes(b"x" * (MIB + 1))
+    elif fault == "local-pin":
+        path.write_bytes(b"dirty")
+        files[name] = digest(path.read_bytes())
+    grant, _ = route_for_approval(lab, QUESTION, plan)
+    lab.publish(grant)
+    held(lab, manager)
+    assert not any(c["status"] == "done" for c in executions(lab))
+
+
+def test_investigate_reports_current_bytes_without_importing(lab, manager):
+    marker = lab.repo.parent / "imported"
+    sources = {
+        "README.md": DOC,
+        "page.html": b"<h1>Intro</h1>\n<p>body</p>\n<h2>Details</h2>\n",
+        "config.toml": b"[app]\nport = 3\n[app.logging]\n",
+        "tests/code.py": (
+            "from pathlib import Path\n"
+            f"Path({str(marker)!r}).touch()\n"
+            "def foo():\n"
+            "    def hidden(): pass\n"
+            "class Widget:\n"
+            "    def render(self): pass\n"
+        ).encode(),
+    }
+    plan = investigate(lab, sources)
+    current = {**sources, "README.md": "# 最新\r\nfoo\n## More".encode()}
+    (lab.repo / "README.md").write_bytes(current["README.md"])
+    outlines = {
+        "README.md": [[1, "最新"], [3, "More"]],
+        "page.html": [[1, "Intro"], [3, "Details"]],
+        "config.toml": [[1, "app"], [3, "app.logging"]],
+        "tests/code.py": [[3, "foo"], [5, "Widget"], [6, "Widget.render"]],
+    }
+    tree = lab.git("write-tree")
+    status = lab.git("status", "--porcelain", "--ignored")
+    evidence = investigate_once(lab, manager, plan)
+    assert not marker.exists()
+    assert lab.git("rev-parse", "HEAD") == evidence["revision"] == lab.revision
+    assert lab.git("write-tree") == tree
+    assert lab.git("status", "--porcelain", "--ignored") == status
+    assert sorted(row["path"] for row in evidence["files"]) == sorted(sources)
+    for row in evidence["files"]:
+        name = row["path"]
+        data = current[name]
+        assert (lab.repo / name).read_bytes() == data
+        oid = lab.git("rev-parse", f"{lab.revision}:{name}")
+        assert row.get("blob", row.get("oid", row.get("blob_oid"))) == oid
+        assert row["sha256"] == digest(data)
+        assert row["changed"] is (data != sources[name])
+        assert row["lines"] == len(data.splitlines())
+        expected = outlines[name]
+        if name == "tests/code.py":
+            assert row["outline"] in (expected, [*expected[:2], [6, "render"]])
+        else:
+            assert row["outline"] == expected
+        assert row["line_numbers"] == []
+        assert row["matched_lines"] == row["omitted_matches"] == row["omitted"] == 0
+
+
+def test_investigate_caps_outline_and_counts_matching_lines(lab, manager):
+    headings = [f"Item {i}" for i in range(61)]
+    text = "".join(f"# {name}\n" for name in headings)
+    text += "Foo foobar foo_bar\n" + "foo foo!\n" * 121
+    plan = investigate(lab, {"README.md": text.encode()}, "foo")
+    row, = investigate_once(lab, manager, plan)["files"]
+    assert row["outline"] == [[i, name] for i, name in enumerate(headings[:60], 1)]
+    assert row["line_numbers"] == list(range(63, 183))
+    assert row["matched_lines"] == 121
+    assert row["omitted"] == row["omitted_matches"] == 1
+
+
+def test_investigate_rechecks_before_publication(lab, manager, monkeypatch):
+    from tools import pm_gateway_work
+
+    plan = investigate(lab, {"README.md": DOC, "second.md": b"before"})
+    grant, _ = route_for_approval(lab, QUESTION, plan)
+    lab.publish(grant)
+    execute = pm_gateway_work.execute
+    target = lab.repo / "second.md"
+
+    def drift(*args, **kwargs):
+        result = execute(*args, **kwargs)
+        target.write_bytes(b"after!")
+        return result
+
+    monkeypatch.setattr(pm_gateway_work, "execute", drift)
+    summary, = manager.once(lab.home)
+    assert target.read_bytes() == b"after!"
+    no_verdict(summary)
+    assert manager.status(lab.home, summary["run"]) == summary
+
+
+def test_inspect_preview_preserves_newlines_and_counts_characters(lab, manager):
+    text = "本文\r\n" + "界" * 1995 + "終extra"
+    (lab.repo / "README.md").write_bytes(text.encode())
+    lab.commit()
+    plan = dict(kind="inspect", path="README.md", sha256=digest(text.encode()))
+    grant, _ = route_for_approval(lab, "Inspect README.md", plan)
+    lab.publish(grant)
+    results = manager.once(lab.home)
+    finished(lab, manager, results)
+    assert results[0]["evidence"]["preview"] == text[:2000]
+
+
+@pytest.mark.parametrize("fault", ["revoked", "tampered", "drift"])
+def test_result_by_grant_after_serve(lab, manager, fault):
+    import subprocess
+    import sys
+    import time
+
+    from test_pm_gateway_manager import MANAGER, child_env
+
+    plan = investigate(lab, {"README.md": DOC})
+    first, _ = route_for_approval(lab, QUESTION, plan)
+    second, _ = route_for_approval(lab, "Read the introduction",
+                                   dict(kind="inspect", path="README.md", sha256=digest(DOC)))
+    lab.publish(first, second)
+    argv = [sys.executable, "-I", "-B", "-X", "utf8", str(MANAGER), str(lab.home)]
+    env = child_env()
+
+    def cli(*args):
+        result = subprocess.run([*argv, *args], env=env, capture_output=True, timeout=30)
+        for private in (lab.session, lab.rules.read_text(), first["rules_sha256"],
+                        first["prompt_sha256"], lab.repo.as_posix(), str(lab.repo)):
+            assert json.dumps(private)[1:-1].encode() not in result.stdout + result.stderr
+        return result
+
+    def lookup(grant):
+        result = cli("result", grant["id"])
+        result.check_returncode()
+        summary = json.loads(result.stdout)
+        assert summary == manager.status(lab.home, summary["run"])
+        return summary
+
+    host = subprocess.Popen([*argv, "serve"], env=env)
+    work = lab.home / "pm/work"
+    try:
+        deadline = time.monotonic() + 60
+        # Stop drains the current poll, which already has both published grants.
+        while not any(work.glob("desktop-pm-*/process-history.json")):
+            assert host.poll() is None and time.monotonic() < deadline
+            time.sleep(0.1)
+        cli("stop").check_returncode()
+        assert host.wait(timeout=30) == 0
+    finally:
+        if host.poll() is None:
+            host.kill()
+            host.wait()
+
+    claims = executions(lab)
+    assert len(claims) == 2
+    one, two = lookup(first), lookup(second)
+    assert one["run"] != two["run"]
+    assert one["status"] == two["status"] == "completed"
+    assert one["evidence"]["files"][0]["path"] == "README.md"
+    assert two["evidence"]["preview"] == DOC.decode()
+    unknown = cli("result", str(uuid4()))
+    assert unknown.returncode != 0 or json.loads(unknown.stdout) is None
+    assert executions(lab) == claims
+
+    if fault == "revoked":
+        lab.publish(dict(first, enabled=False), second)
+    elif fault == "drift":
+        (lab.repo / "README.md").write_bytes(b"# Modified\n")
+    else:
+        ref, = next(c["evidence_refs"] for c in claims if one["run"] in c["evidence_refs"][0])
+        history, = [p for p in work.glob("*/process-history.json") if ref.encode() in p.read_bytes()]
+        history.write_bytes(history.read_bytes().replace(ref.encode(), b"invalid"))
+    before = {p: p.read_bytes() for p in work.glob("*/process-history.json")}
+    held_result = lookup(first)
+    assert held_result["run"] == one["run"]
+    no_verdict(held_result)
+    assert {p: p.read_bytes() for p in work.glob("*/process-history.json")} == before
