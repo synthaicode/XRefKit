@@ -84,7 +84,7 @@ def test_release_gates_and_unique_target_names_are_retained(filename):
         extra_jobs = {"dispatch-skills", "github-release"}
         assert jobs["publish-to-pypi"]["name"] == "Core / Publish package to PyPI"
     else:
-        extra_jobs = {"publish-coordinated"}
+        extra_jobs = {"publish-coordinated", "recover-skill"}
         assert "core_run_id" in data["on"]["workflow_dispatch"]["inputs"]
         for job_id in ("quality", "build-distribution"):
             assert jobs[job_id]["if"] == "github.event_name != 'workflow_dispatch'"
@@ -107,6 +107,43 @@ def test_release_gates_and_unique_target_names_are_retained(filename):
     names = [job["name"] for job in jobs.values()]
     assert len(set(names)) == len(names)
     assert all(name.startswith(prefix + " / ") for name in names)
+
+
+@pytest.mark.parametrize("filename", [f for f in PACKAGES if f.startswith("python-skill-")])
+def test_recovery_publishes_only_the_pinned_skill_pair(filename):
+    name = PACKAGES[filename][1].removesuffix("-v*.*.*")
+    jobs = workflow(filename)["jobs"]
+    job = jobs["recover-skill"]
+    assert job["if"] == (
+        "github.event_name == 'workflow_dispatch' && github.repository == 'synthaicode/XRefKit' && "
+        "github.ref == 'refs/heads/main' && inputs.core_run_id == '52739411050'"
+    )
+    assert not job.get("needs")
+    assert job["concurrency"] == f"recover-{name}-080"
+    assert job["environment"] == {"name": "pypi", "url": f"https://pypi.org/p/{name}"}
+    assert job["permissions"] == {"contents": "read", "actions": "read", "id-token": "write"}
+    for item in [job, *job["steps"]]:
+        assert item.get("continue-on-error", "false") == "false"
+    checkout, setup, download, prepare, publish, confirm = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {"persist-credentials": "false"}
+    assert setup["uses"].startswith("actions/setup-python@")
+    for step in job["steps"]:
+        assert "if" not in step
+    assert download["uses"] == "actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3"
+    assert download["with"] == {
+        "name": "coordinated-0.8.0", "github-token": "${{ github.token }}",
+        "run-id": "52739411050", "path": "train",
+    }
+    assert prepare == {"run": f"python tools/recover_skills.py prepare {name}"}
+    assert publish["uses"] == "pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b"
+    assert publish["with"] == {
+        "packages-dir": "upload/", "skip-existing": "false",
+        "verify-metadata": "true", "print-hash": "true",
+    }
+    assert publish in jobs["publish-coordinated"]["steps"]
+    source = "379ec8688a53a42083caaa4292bf4103f3a037f4"
+    assert confirm == {"run": f"python tools/coordinated_release.py confirm train {source} {name}"}
 
 
 def accepts_changes(filename, event, files):

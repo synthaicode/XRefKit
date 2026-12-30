@@ -9,6 +9,7 @@ import io
 import json
 import re
 import runpy
+import shutil
 import socket
 import sys
 import tarfile
@@ -18,6 +19,7 @@ import urllib.request
 import zipfile
 from fnmatch import fnmatchcase
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import pytest
 import yaml
@@ -487,6 +489,367 @@ def test_validate_requires_matching_push_and_completed_core_publish(dispatcher, 
         assert calls == [source, source + "/jobs?per_page=100"]
 
 
+def snapshot(root):
+    return {p.relative_to(root): p.read_bytes() if p.is_file() else None
+            for p in root.rglob("*")}
+
+
+def publish(directory, expected):
+    assert {p.name: digest(p) for p in directory.iterdir()} == expected
+    recorded = pypi(directory)
+    for filename in expected:
+        (directory / (filename + ".publish.attestation")).write_bytes(b"signed")
+    return recorded
+
+
+def test_direct_core_upload_succeeds_but_sidecars_break_confirm(train, release, monkeypatch):
+    release.seal(train, SHA)
+    before = snapshot(train)
+    expected = release.verify(train, SHA)["projects"]["xrefkit"]
+    recorded = publish(train / "xrefkit", expected)
+    assert len(recorded["urls"]) == 2
+    assert snapshot(train).items() > before.items()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **kw: pytest.fail("HTTP before verify"))
+    with pytest.raises(ValueError, match="attestation"):
+        release.confirm(train, SHA, "xrefkit")
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_stage_keeps_signing_and_upload_isolated(train, release, monkeypatch, name):
+    monkeypatch.chdir(train.parent)
+    release.seal(train, SHA)
+    before = snapshot(train)
+    expected = release.verify(train, SHA)["projects"][name]
+    assert cli(monkeypatch, "stage", "train", SHA, name) == 0
+    upload = Path("upload")
+    recorded = publish(upload, expected)
+    for filename in expected:
+        (upload / filename).write_bytes(b"changed after upload")
+    assert snapshot(train) == before
+    release.verify(train, SHA)
+    fetch = Mock(return_value=io.BytesIO(json.dumps(recorded).encode()))
+    monkeypatch.setattr(urllib.request, "urlopen", fetch)
+    release.confirm(train, SHA, name)
+    fetch.assert_called_once()
+    for directory in (train, train / NAMES[-1]):
+        sidecar = directory / "extra.publish.attestation"
+        sidecar.touch()
+        with pytest.raises(ValueError):
+            release.confirm(train, SHA, name)
+        sidecar.unlink()
+    fetch.assert_called_once()
+
+
+@pytest.mark.parametrize("fault", [
+    "unknown", "sha", "unsealed", "tampered", "existing", "root", "inside", "alias",
+])
+def test_stage_rejects_invalid_source_or_destination(train, release, fault):
+    if fault != "unsealed":
+        release.seal(train, SHA)
+    destination = train.parent / "other"
+    if fault == "tampered":
+        with zipfile.ZipFile(next((train / NAMES[-1]).glob("*.whl")), "a") as wheel:
+            wheel.comment = b"changed"
+    elif fault == "existing":
+        destination.mkdir()
+    elif fault == "root":
+        destination = train
+    elif fault == "inside":
+        destination = train / NAMES[1] / "upload"
+    elif fault == "alias":
+        try:
+            destination.symlink_to(train, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"directory symlinks unavailable: {exc}")
+        destination /= "upload"
+    before = snapshot(train)
+    with pytest.raises((ValueError, OSError)):
+        release.stage(train, "f" * 40 if fault == "sha" else SHA,
+                      "unknown" if fault == "unknown" else NAMES[0], destination)
+    assert snapshot(train) == before
+    if fault == "existing":
+        assert not list(destination.iterdir())
+
+
+@pytest.mark.parametrize("fault", ["extra", "renamed", "missing", "altered"])
+def test_stage_checks_copied_inventory_and_bytes(train, release, monkeypatch, fault):
+    release.seal(train, SHA)
+    before = snapshot(train)
+    destination = train.parent / "signing"
+    injected = False
+
+    def corrupt(path):
+        nonlocal injected
+        if injected or path.parent != destination:
+            return
+        injected = True
+        if fault == "extra":
+            (destination / "extra").touch()
+        elif fault == "renamed":
+            path.rename(destination / "wrong.whl")
+        elif fault == "missing":
+            path.unlink()
+        else:
+            path.write_bytes(path.read_bytes() + b"changed")
+
+    # Wait for the outer copy to finish, including copy2's metadata update.
+    copying = False
+
+    def intercept(operation):
+        def wrapped(*args, **kwargs):
+            nonlocal copying
+            if copying:
+                return operation(*args, **kwargs)
+            copying = True
+            try:
+                result = operation(*args, **kwargs)
+                corrupt(args[0] if operation is write_bytes else Path(result))
+                return result
+            finally:
+                copying = False
+        return wrapped
+
+    write_bytes = Path.write_bytes
+    monkeypatch.setattr(Path, "write_bytes", intercept(write_bytes))
+    for method in ("copy", "copy2", "copyfile"):
+        monkeypatch.setattr(shutil, method, intercept(getattr(shutil, method)))
+    with pytest.raises((ValueError, OSError)):
+        release.stage(train, SHA, NAMES[1], destination)
+    assert injected and snapshot(train) == before
+
+
+SOURCE = "379ec8688a53a42083caaa4292bf4103f3a037f4"
+RUN = "52739411050"
+OWNER = "synthaicode/XRefKit"
+
+
+@pytest.fixture
+def recovery(monkeypatch, tmp_path):
+    from tools import recover_skills as recovery
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GH_TOKEN", "offline-token")
+    monkeypatch.setattr(time, "sleep", Mock())
+    return recovery
+
+
+def test_recovery_pins(recovery):
+    assert recovery.SOURCE == SOURCE
+    assert recovery.RUN == RUN
+    assert recovery.MANIFEST == "9cc531e6d9c5688c6147272ffa9bf25e12171668fc329e5708fc439e99dcb363"
+
+
+@pytest.fixture
+def pinned(train, recovery, monkeypatch):
+    recovery.c.seal(train, SOURCE)
+    monkeypatch.setattr(recovery, "MANIFEST", digest(train / "manifest.json"))
+    return Path("train")
+
+
+@pytest.mark.parametrize("fault", ["reseal", "commit", "xrefkit", "unknown", "corrupt"])
+def test_prepare_refuses_before_http(pinned, recovery, monkeypatch, fault):
+    c = recovery.c
+    manifest = pinned / "manifest.json"
+    if fault in ("reseal", "commit"):
+        manifest.unlink()
+        if fault == "reseal":
+            with zipfile.ZipFile(next((pinned / NAMES[-1]).glob("*.whl")), "a") as wheel:
+                wheel.comment = b"valid replacement"
+            c.seal(pinned, SOURCE)
+            c.verify(pinned, SOURCE)
+            assert digest(manifest) != recovery.MANIFEST
+        else:
+            c.seal(pinned, SHA)
+            monkeypatch.setattr(recovery, "MANIFEST", digest(manifest))
+    monkeypatch.setattr(c.urllib.request, "urlopen", lambda *a, **kw: pytest.fail("unexpected HTTP"))
+    monkeypatch.setattr(c, "stage", lambda *a, **kw: pytest.fail("unexpected staging"))
+    name = fault if fault in ("xrefkit", "unknown") else NAMES[1]
+    paths = list(pinned.glob("*/*")) if fault == "corrupt" else [None]
+    for path in paths:
+        if path:
+            original = path.read_bytes()
+            path.write_bytes(original + b"changed")
+        with pytest.raises((ValueError, OSError)):
+            recovery.prepare(pinned, name)
+        if path:
+            path.write_bytes(original)
+
+
+def trace_prepare(monkeypatch, recovery, root, responses):
+    trace = Mock()
+    c = recovery.c
+    for method in ("verify", "confirm", "stage"):
+        spy = Mock(wraps=getattr(c, method))
+        trace.attach_mock(spy, method)
+        monkeypatch.setattr(c, method, spy)
+
+    def fetch(url, data=None, **kwargs):
+        assert data is None and getattr(url, "get_method", lambda: "GET")() == "GET"
+        assert responses, "unexpected PyPI request"
+        name, result = responses.pop(0)
+        address = f"https://pypi.org/pypi/{name}/0.8.0/json"
+        assert getattr(url, "full_url", url) == address
+        trace.get(name)
+        if isinstance(result, int):
+            raise urllib.error.HTTPError(address, result, "offline", {}, None)
+        if isinstance(result, OSError):
+            raise result
+        if result == "malformed":
+            return io.BytesIO(b"{")
+        payload = {"urls": []} if result == "empty" else pypi(root / name, result)
+        return io.BytesIO(json.dumps(payload).encode())
+
+    monkeypatch.setattr(c.urllib.request, "urlopen", fetch)
+    return trace
+
+
+@pytest.mark.parametrize("name", NAMES[1:])
+def test_prepare_cli_checks_all_predecessors_before_staging(pinned, recovery, monkeypatch, name):
+    predecessors = NAMES[:NAMES.index(name)]
+    responses = [(p, None) for p in predecessors] + [(name, 404)]
+    trace = trace_prepare(monkeypatch, recovery, pinned, responses)
+    before = snapshot(pinned)
+    monkeypatch.setattr(sys, "argv", ["recover_skills.py", "prepare", name])
+    recovery.main()
+    assert trace.mock_calls[0] == call.verify(pinned, SOURCE)
+    # confirm and stage may independently verify the train again.
+    assert [event for event in trace.mock_calls if event[0] != "verify"] == [
+        *(event for p in predecessors for event in (call.confirm(pinned, SOURCE, p), call.get(p))),
+        call.get(name), call.stage(pinned, SOURCE, name, Path("upload")),
+    ]
+    assert not responses and snapshot(pinned) == before
+    assert snapshot(Path("upload")) == snapshot(pinned / name)
+
+
+@pytest.mark.parametrize("predecessor,fault", [
+    (True, 404), (True, "missing"), (True, WHEEL), (True, SDIST),
+    (False, None), (False, "missing"), (False, WHEEL), (False, "empty"), (False, "malformed"),
+    (False, 403), (False, 429), (False, 500), (False, 503), (False, TimeoutError()),
+    (False, urllib.error.URLError("offline")),
+])
+def test_prepare_stops_on_unconfirmed_or_occupied_release(
+    pinned, recovery, monkeypatch, predecessor, fault,
+):
+    name = NAMES[2]
+    checks = NAMES[:1] if predecessor else NAMES[:2]
+    attempts = recovery.c.ATTEMPTS if predecessor and fault in (404, "missing") else 1
+    responses = [(p, None) for p in checks] + [(NAMES[1] if predecessor else name, fault)] * attempts
+    trace = trace_prepare(monkeypatch, recovery, pinned, responses)
+    with pytest.raises((ValueError, OSError)):
+        recovery.prepare(pinned, name)
+    assert not responses
+    assert trace.confirm.call_args_list == [call(pinned, SOURCE, p) for p in NAMES[:2]]
+    trace.stage.assert_not_called()
+    assert not Path("upload").exists()
+
+
+MAIN_REF = "git/ref/heads/main"
+TAG_REF = "git/ref/tags/v0.8.0"
+
+
+def github_api(requests):
+    refs = {MAIN_REF: SHA, TAG_REF: SOURCE}
+    checked = set()
+
+    def api(path, data=None):
+        if path in refs:
+            assert data is None
+            checked.add(path)
+            return {"object": {"sha": refs[path]}}
+        assert checked == refs.keys()
+        assert requests, f"unexpected GitHub operation: {path}"
+        expected, body, response = requests.pop(0)
+        assert (path, data) == (expected, body)
+        if isinstance(response, OSError):
+            raise response
+        return response
+
+    return api
+
+
+def dispatch_request(name, child):
+    return (f"actions/workflows/{skill_file(name)}/dispatches",
+            {"ref": "main", "inputs": {"core_run_id": RUN}}, {"workflow_run_id": child})
+
+
+def poll_request(name, child, **changes):
+    run = run_record(skill_file(name), "workflow_dispatch")
+    run.update(id=child, repository={"full_name": OWNER}, head_branch="main")
+    return f"actions/runs/{child}", None, run | changes
+
+
+@pytest.mark.parametrize("start", [None, *NAMES[1:]])
+def test_operator_cli_waits_for_each_main_run(recovery, dispatcher, monkeypatch, start):
+    names = NAMES[NAMES.index(start or NAMES[1]):]
+    requests = []
+    for child, name in enumerate(names, 870):
+        requests.extend([
+            dispatch_request(name, child),
+            poll_request(name, child, status="queued", conclusion=None),
+            poll_request(name, child),
+        ])
+    github = Mock(return_value=github_api(requests))
+    monkeypatch.setattr(dispatcher, "_github", github)
+    args = ["recover_skills.py", "dispatch", SHA]
+    monkeypatch.setattr(sys, "argv", args + (["--start", start] if start else []))
+    recovery.main()
+    github.assert_called_once_with(OWNER, "offline-token")
+    assert not requests
+    assert time.sleep.call_count == len(names)
+
+
+def test_operator_requires_token(recovery, dispatcher, monkeypatch):
+    monkeypatch.delenv("GH_TOKEN")
+    monkeypatch.setattr(sys, "argv", ["recover_skills.py", "dispatch", SHA])
+    monkeypatch.setattr(dispatcher, "_github", lambda *a: pytest.fail("missing token"))
+    with pytest.raises((ValueError, OSError, SystemExit)) as error:
+        recovery.main()
+    if isinstance(error.value, SystemExit):
+        assert error.value.code not in (0, None)
+
+
+@pytest.mark.parametrize("sha,start,main,tag", [
+    ("bad", NAMES[1], "bad", SOURCE),
+    (SHA, NAMES[1], "f" * 40, SOURCE),
+    (SHA, NAMES[1], SHA, SHA),
+    (SHA, NAMES[1], SHA, None),
+    (SHA, NAMES[0], SHA, SOURCE),
+    (SHA, "unknown", SHA, SOURCE),
+])
+def test_operator_rejects_before_dispatch(recovery, sha, start, main, tag):
+    def api(path, data=None):
+        assert data is None and path in (MAIN_REF, TAG_REF)
+        if path == TAG_REF and tag is None:
+            raise OSError("missing tag")
+        return {"object": {"sha": main if path == MAIN_REF else tag}}
+
+    with pytest.raises((ValueError, OSError)):
+        recovery.dispatch(sha, start, api, time.sleep)
+
+
+@pytest.mark.parametrize("fault", [
+    None, True, 0, -1, "870", OSError("offline"),
+    {"repository": {"full_name": "fork/XRefKit"}}, {"head_sha": SOURCE},
+    {"head_branch": "v0.8.0"}, {"event": "push"}, {"id": 871},
+    {"path": ".github/workflows/python-package.yml"},
+    {"conclusion": "failure"}, {"conclusion": "cancelled"},
+    {"status": "in_progress", "conclusion": None},
+])
+def test_operator_stops_at_first_bad_child(recovery, dispatcher, fault):
+    name = NAMES[1]
+    requests = [dispatch_request(name, 870)]
+    if isinstance(fault, dict):
+        count = dispatcher.MAX_POLLS if "status" in fault else 1
+        requests.extend([poll_request(name, 870, **fault)] * count)
+    elif isinstance(fault, OSError):
+        requests.append(("actions/runs/870", None, fault))
+    else:
+        requests = [dispatch_request(name, fault)]
+    with pytest.raises((ValueError, OSError)):
+        recovery.dispatch(SHA, name, github_api(requests), time.sleep)
+    assert not requests
+
+
 WORKFLOWS = REPO / ".github/workflows"
 
 
@@ -590,13 +953,22 @@ def test_publish_only_verified_pairs_in_order():
     assert fresh < legacy
     train_condition(steps[legacy], legacy=True)
     coordinated, = [i for i in uploads if i != legacy]
-    assert verify < coordinated
+    assert coordinated == verify + 2
+    stage = steps[verify + 1]
+    train_condition(stage)
+    assert stage["run"] == 'python tools/coordinated_release.py stage train "${GITHUB_SHA}" xrefkit'
     train_condition(steps[coordinated])
-    assert steps[coordinated]["with"]["packages-dir"] == "train/xrefkit/"
+    assert steps[coordinated]["uses"] == "pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b"
+    assert steps[coordinated]["with"] == {
+        "packages-dir": "upload/", "skip-existing": "false",
+        "verify-metadata": "true", "print-hash": "true",
+    }
     confirm, = [i for i, step in enumerate(steps) if "coordinated_release.py confirm" in step.get("run", "")]
-    assert coordinated < confirm
+    assert confirm == coordinated + 1
+    for step in steps[verify:confirm + 1]:
+        blocking(step)
     train_condition(steps[confirm])
-    assert steps[confirm]["run"].strip().endswith('coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit')
+    assert steps[confirm]["run"].strip() == 'python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit'
 
 
 def test_core_dispatch_and_final_release():
@@ -636,6 +1008,7 @@ def test_skill_checks_parent_and_every_predecessor_before_own_upload(name):
         if action.startswith("actions/download-artifact@"):
             inputs = step["with"]
             assert inputs["name"] == "coordinated-0.8.0"
+            assert inputs["path"] == "train"
             assert inputs["run-id"] == "${{ inputs.core_run_id }}"
             assert inputs["github-token"] == "${{ github.token }}"
             events.append("download")
@@ -647,6 +1020,7 @@ def test_skill_checks_parent_and_every_predecessor_before_own_upload(name):
                 assert env["CORE_RUN_ID"] == "${{ inputs.core_run_id }}"
                 events.append(line.strip())
             if "coordinated_release.py" in line:
+                assert step["run"].strip() == line.strip()
                 events.append(line.strip())
     confirm = 'python tools/coordinated_release.py confirm train "${GITHUB_SHA}" '
     assert events == [
@@ -654,7 +1028,8 @@ def test_skill_checks_parent_and_every_predecessor_before_own_upload(name):
         "download",
         'python tools/coordinated_release.py verify train "${GITHUB_SHA}"',
         *(confirm + predecessor for predecessor in NAMES[:NAMES.index(name)]),
-        f"upload train/{name}/",
+        'python tools/coordinated_release.py stage train "${GITHUB_SHA}" ' + name,
+        "upload upload/",
         confirm + name,
     ]
 
