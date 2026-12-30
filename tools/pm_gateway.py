@@ -55,6 +55,8 @@ def _transaction(home):
             timestamp TEXT DEFAULT CURRENT_TIMESTAMP)""")
         db.execute("""CREATE TABLE IF NOT EXISTS submissions (
             session TEXT, turn TEXT, digest TEXT NOT NULL, PRIMARY KEY(session, turn))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS case_receipts (
+            session TEXT, turn TEXT, receipt TEXT NOT NULL, PRIMARY KEY(session, turn))""")
         db.execute("""CREATE TABLE IF NOT EXISTS events (
             session TEXT, turn TEXT, run TEXT UNIQUE NOT NULL, body TEXT NOT NULL,
             status TEXT NOT NULL, ticket TEXT, receipt TEXT NOT NULL, assignment TEXT,
@@ -225,6 +227,24 @@ def _receipt(db, key, authorizing=False):
     return response, status, ticket, receipt, body, validated["action"] in _REVIEW_ROUTES
 
 
+def _case_receipt(db, key):
+    """Only a committed worker result bound to this submission can select a case."""
+    prompt, encoded, saved, digest = _turn(db, key)
+    receipt = _digest(digest, encoded, saved)
+    pm_chat._require(digest and db.execute(
+        "SELECT receipt FROM case_receipts WHERE session=? AND turn=?", key
+    ).fetchone() == (receipt,))
+    decision, route = _decision(prompt, json.loads(encoded))
+    pm_chat._require(not route and encoded == json.dumps(decision, ensure_ascii=False))
+    action = decision["action"]
+    result = json.loads(saved)
+    pm_chat._require(type(result) is dict and action in ("new", "continue")
+                     and result["status"] == "routed"
+                     and result.pop("classification") == decision["classification"])
+    pm_chat_mcp._validate_result(result, action, decision["case"], decision["scope"])
+    return prompt, decision, result, receipt
+
+
 def evaluate(home, meta, evaluation) -> dict:
     try:
         chat, turn = _binding(meta)
@@ -238,6 +258,9 @@ def evaluate(home, meta, evaluation) -> dict:
                     return dict(status="denied")
                 if route:
                     return _receipt(db, key)[0]
+                if db.execute("SELECT 1 FROM case_receipts WHERE session=? AND turn=?",
+                              key).fetchone():
+                    _case_receipt(db, key)
                 return json.loads(result) if result else dict(
                     status="hold", classification=decision["classification"])
 
@@ -272,13 +295,15 @@ def evaluate(home, meta, evaluation) -> dict:
         response = dict(status="hold", classification=kind)
     try:
         with _transaction(home) as db:
-            db.execute("UPDATE turns SET result=? WHERE session_id=? AND turn_id=?",
-                       (json.dumps(response, ensure_ascii=False), *key))
-            state = db.execute("SELECT collision FROM turns WHERE session_id=? AND turn_id=?", key)
-            if state.fetchone() != (0,):
+            if _turn(db, key) != (prompt, encoded, None, digest):
                 return dict(status="hold")
+            saved = json.dumps(response, ensure_ascii=False)
+            db.execute("UPDATE turns SET result=? WHERE session_id=? AND turn_id=?", (saved, *key))
+            if response["status"] == "routed":
+                db.execute("INSERT INTO case_receipts VALUES (?,?,?)",
+                           (*key, _digest(digest, encoded, saved)))
         return response
-    except (TypeError, ValueError, OSError, sqlite3.Error):
+    except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
         return dict(status="hold")
 
 
