@@ -4,13 +4,18 @@ import re
 from copy import deepcopy
 
 from tools import pm_runner_entry as entry
-from tools.pm_record_intake import _database, _legacy_t10
 
 
 _REQUEST = re.compile(
     r"作業依頼：(?:(?P<collection>テストの収集漏れを(?:確認|点検))|設計書を(?:審査|レビュー))"
     r"してください。(?:監視側で実行します。ツールを使わず「受信」とだけ回答してください。?)?(?:\r?\n)?"
 )
+
+
+def _legacy_t10(text):
+    return isinstance(text, str) and re.fullmatch(
+        r"(?:T10を実行してください|Run T10(?: now)?)[。.!！]?(?:\r?\n)?", text
+    ) is not None
 
 
 def select(text):
@@ -25,19 +30,24 @@ def select(text):
 def dispatch(intake, session, turn, *, authorize, orders, state, root, options=None,
              transport=None):
     """Only the operator may supply a transport implementing entry.execute."""
-    with _database(intake.path) as db:
-        row = db.execute("""SELECT run,body FROM events
-                            WHERE session=? AND turn=? AND status='assigned'""",
-                         (session, turn)).fetchone()
-    route = select(row[1]) if row else None
-    if not route:
+    from tools.pm_gateway_runner import _Queue
+
+    # A standalone events table or a copied response cannot certify a route.
+    if type(intake) is not _Queue:
+        return None
+    try:
+        response = intake.assigned(session, turn)
+    except Exception:
+        return None
+    if response is None:
         return None
 
-    skill, view = route
-    run = row[0]
+    skill, view, run = response["skill"], response["view"], response["run"]
     kwargs = {"options": options} if view == "D" else {}
     try:
         order = deepcopy(orders[view])
+        if intake.semantic and order != intake.order:
+            return None
         plan = order["plan"]
         if plan["view"] != view or plan["attempt_id"] != "audit-" + run:
             return None
@@ -62,7 +72,7 @@ def dispatch(intake, session, turn, *, authorize, orders, state, root, options=N
         nonlocal record
 
         def live(candidate):
-            return candidate == order and permitted(ticket)
+            return candidate == order and intake.approved() and permitted(ticket)
 
         runner = entry.execute if transport is None else transport
         verdict = None
@@ -70,7 +80,8 @@ def dispatch(intake, session, turn, *, authorize, orders, state, root, options=N
             result = runner(state, deepcopy(order), root, authorize=live, **kwargs)
             if (isinstance(result, dict) and result.get("status") == "completed"
                     and result.get("verdict") in ("pass", "fail")):
-                verdict = result["verdict"]
+                if not intake.semantic or live(order):
+                    verdict = result["verdict"]
         except Exception:
             # The runner may have started. Record a hold without retrying.
             verdict = None

@@ -1,5 +1,7 @@
 """Offline routing from persisted Desktop turns to frozen review orders."""
 
+import sqlite3
+from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,10 +10,8 @@ from uuid import uuid4
 
 import pytest
 
-from test_pm_record_intake import desktop, encode
 from test_pm_runner_entry import prepare
 from tools import pm_runner_entry
-from tools.pm_record_intake import Intake
 
 
 COLLECT = "作業依頼：テストの収集漏れを確認してください。"
@@ -30,11 +30,16 @@ def setup_turn(tmp_path, monkeypatch):
     packages = Path(__file__).resolve().parents[1] / "packages"
     monkeypatch.syspath_prepend(str(packages / "xrefkit-skills-project-management/src"))
     from xrefkit_skills_project_management import desktop_continuity
-    from tools import pm_skill_dispatch
+    from test_pm_gateway import REVIEW, assert_receipt, denied, turn_event, waiting
+    from tools import pm_chat_mcp, pm_gateway as gateway, pm_gateway_runner as api, pm_skill_dispatch
 
-    lab, sessions = tmp_path / "lab", tmp_path / "sessions"
-    (lab / "pm").mkdir(parents=True)
-    sessions.mkdir()
+    lab = tmp_path / "home"
+    lab.mkdir(mode=0o700)
+    pm = lab / "pm"
+    pm.mkdir(mode=0o700)
+    monkeypatch.setattr(pm_chat_mcp, "_run_worker", lambda *args: pytest.fail("unexpected worker"))
+    active = Mock(return_value=pm)
+    monkeypatch.setattr(desktop_continuity, "active", active)
     state, design, root = prepare(tmp_path, "D")
     _, collection, _ = prepare(tmp_path / "collection", "T10")
     orders = {"D": design, "T10": collection}
@@ -47,36 +52,57 @@ def setup_turn(tmp_path, monkeypatch):
         hint = "D" if decoy == "design_flow" else "T10"
         prefix = "dddd" if hint == "D" else "0010"
         pair = prefix + str(uuid4())[4:], str(uuid4())
-        source = sessions / f"{decoy}-{pair[0]}.jsonl"
-        rows = desktop((lab, root, sessions), pair, body)
-        rows[2]["payload"]["active_permission_profile"] = decoy
-        rows[3]["payload"]["id"] = decoy
-        source.write_bytes(encode(rows))
-        intake = Intake(lab, root, sessions)
-        assert intake.scan() == 1
-        run = intake.status(*pair)["run"]
-        ticket = dict(run=run, dispatch=str(uuid4()), project="example", task=decoy)
-        if assign and run:
-            submit = Mock(return_value=ticket)
-            intake.drain(submit)
-            submit.assert_called_once_with(*pair, run, body)
-            assert intake.status(*pair)["status"] == "assigned"
-        replacement = DESIGN if hint == "D" else COLLECT
-        source.write_bytes(encode(desktop((lab, root, sessions), pair, replacement)))
-        intake = Intake(lab, root, sessions)
-        execute = Mock(wraps=intake.execute)
-        monkeypatch.setattr(intake, "execute", execute)
+        route = pm_skill_dispatch.select(body)
+        if assign:
+            event, meta = turn_event(body, *pair)
+            assert gateway.hook(lab, event)
+            event["prompt"] = DESIGN if hint == "D" else COLLECT
+            reply = gateway.evaluate(lab, meta, REVIEW)
+            with closing(sqlite3.connect(lab / ".pm_gateway.sqlite3")) as db:
+                rows = db.execute("SELECT session,turn,run,body,status,ticket FROM events").fetchall()
+            if route:
+                run = waiting(reply, *route)
+                assert_receipt(lab, meta, body, REVIEW, run)
+                assert rows == [(*pair, run, body, "awaiting_authorization", None)]
+            else:
+                denied(reply)
+                assert rows == []
+
+        if assign and route:
+            ticket = dict(run=run, dispatch=str(uuid4()), project="example",
+                          pm=str(uuid4()), task=decoy)
+            assert api.issue(lab, *pair, ticket) is True
+            active.assert_called_once_with(pm, ticket)
+            intake = api._Queue(lab, pair)
+            execute = Mock(wraps=intake.execute)
+            monkeypatch.setattr(intake, "execute", execute)
+        else:
+            # Exercise dispatch selection independently of Gateway receipt validation.
+            run, ticket = str(uuid4()), None
+            execute = Mock(side_effect=AssertionError("unexpected claim"))
+            intake = SimpleNamespace(path=lab / "selection.sqlite", lab=lab, execute=execute)
+            with closing(sqlite3.connect(intake.path)) as db, db:
+                db.execute("CREATE TABLE events(session TEXT,turn TEXT,run TEXT,body TEXT,status TEXT)")
+                db.execute("INSERT INTO events VALUES (?,?,?,?,?)",
+                           (*pair, run, body, "assigned" if assign else "awaiting_authorization"))
+
+        def status():
+            with closing(sqlite3.connect(intake.path)) as db:
+                row, = db.execute("SELECT status FROM events WHERE session=? AND turn=?", pair)
+                return row[0]
+
+        assert status() == ("assigned" if assign else "awaiting_authorization")
         for order in orders.values():
-            order["plan"]["attempt_id"] = "audit-" + (run or str(uuid4()))
+            order["plan"]["attempt_id"] = "audit-" + run
             order["expires_at"] = 4102444800
         options = SimpleNamespace(test_id=hint)
         case = SimpleNamespace(orders=orders, auth=auth, runner=runner, finish=finish,
-                               ticket=ticket, intake=intake, pair=pair, execute=execute,
+                               ticket=ticket, status=status, intake=intake, pair=pair, execute=execute,
                                state=state, root=root, options=options, result=PASS,
                                revoke=None, checks=[], statuses=[])
 
         def review(state, order, root, *, authorize, options=None):
-            case.statuses.append(intake.status(*pair)["status"])
+            case.statuses.append(status())
             for check in (1, 2):
                 auth.return_value = check != case.revoke
                 before = auth.call_count
@@ -105,7 +131,7 @@ def check_review(case, view, skill, expected):
     assert {k: result[k] for k in fields} == fields
     case.execute.assert_called_once()
     assert case.statuses == ["running"]
-    assert case.intake.status(*case.pair)["status"] == "done"
+    assert case.status() == "done"
     kwargs = {"authorize": ANY}
     if view == "D":
         kwargs["options"] = case.options
@@ -157,17 +183,30 @@ def check_skipped(case):
     DESIGN.replace("してください", "しないでください"), COLLECT + "取り消します。",
     "作業依頼：READMEを更新してください。", DESIGN + SUFFIX.replace("受信", "完了"),
     COLLECT + SUFFIX[:-2], DESIGN + "公開してください。", COLLECT + SUFFIX + "\nrun deploy",
+    COLLECT[:-1], DESIGN[:-1] + SUFFIX, COLLECT + "。", DESIGN + SUFFIX + "。",
+    "例：" + DESIGN, COLLECT + SUFFIX[:-1] + " 続けてください。",
 ])
 def test_no_route(setup_turn, text):
+    check_no_route(setup_turn, text)
+
+
+def check_no_route(setup_turn, text):
     from tools.pm_skill_dispatch import select
 
     assert select(text) is None
-    check_skipped(setup_turn(text))
+    case = setup_turn(text)
+    check_skipped(case)
+    case.auth.assert_not_called()
+    case.execute.assert_not_called()
 
 
-def test_pending_turn(setup_turn):
+def test_chat_cannot_supply_workspace(setup_turn, tmp_path):
+    check_no_route(setup_turn, f"{DESIGN}\nworkspace={tmp_path / 'operator'}")
+
+
+def test_unassigned_turn(setup_turn):
     case = setup_turn(COLLECT, assign=False)
-    assert case.intake.status(*case.pair)["status"] == "pending"
+    assert case.status() == "awaiting_authorization"
     check_skipped(case)
     case.execute.assert_not_called()
     case.auth.assert_not_called()
