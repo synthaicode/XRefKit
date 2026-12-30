@@ -9,7 +9,7 @@ import re
 import sqlite3
 import stat
 
-from . import pm_fixed_review as fixed, pm_review_cleanup
+from . import pm_fixed_review as fixed, pm_isolation, pm_review_cleanup
 
 
 def _require(ok, message="invalid review evidence"):
@@ -71,6 +71,24 @@ def _store(state):
 
 
 def _save(db, row, hashes, blocked, reason):
+    record = row.get("isolation")
+    if record:
+        if reason and reason not in record["reasons"]:
+            record["reasons"].append(reason)
+        if row["status"] == "completed":
+            record["collection"] = "verified"
+        elif record["collection"] in ("read", "verified"):
+            record["collection"] = "rejected"
+        if record["selected"] == "podman" and row["steps"]:
+            steps = row["steps"]
+            if all(isinstance(s, dict) for s in steps):
+                last = steps[-1]
+                code = last.get("exit_code")
+                record["exit"] = (code if last.get("exit_status") == "exited"
+                                  and type(code) is int else "unknown")
+                record["cleanup"] = "confirmed" if all(
+                    s.get("cleanup_confirmed") is True or s.get("cleanup_required") is False
+                    for s in steps) else "unknown"
     db.execute("""UPDATE jobs SET record=?, hashes=?, blocked=?, reason=?
                   WHERE attempt_id=?""", (json.dumps(row), json.dumps(hashes),
                                           blocked, reason, row["attempt_id"]))
@@ -194,7 +212,7 @@ def _verify(out, plan, row, hashes, live, returned):
 def _recover(state, db, job):
     _require(job is not None, "unknown attempt")
     row = json.loads(job["record"])
-    if job["reason"] and job["blocked"]:
+    if job["reason"] and (job["blocked"] or row["provenance"] == "unavailable"):
         return row
     hashes = {}
     out = state / job["attempt_id"]
@@ -223,12 +241,15 @@ def incidents(state: Path) -> list[dict]:
             "SELECT attempt_id, reason FROM jobs WHERE reason IS NOT NULL ORDER BY rowid")]
 
 
-def dispatch(state: Path, plan, root: Path, *, options=None, invoke=None) -> dict:
+def dispatch(state: Path, plan, root: Path, *, options=None, invoke=None,
+             policy=None, environment=None) -> dict:
     fixed._exact(plan, "attempt_id project revision version view files".split())
     key = plan["attempt_id"]
     _token(key)
     fixed._revision(plan["revision"])
     audit = plan["view"] == "T10"
+    if policy is not None:
+        _require(not audit and invoke is None and pm_isolation.valid(policy))
     if audit:
         _require(plan["files"] == {} and options is None and invoke is None
                  and plan["version"] == "9.11" and isinstance(plan["project"], str)
@@ -243,24 +264,57 @@ def dispatch(state: Path, plan, root: Path, *, options=None, invoke=None) -> dic
         job = db.execute("SELECT * FROM jobs WHERE attempt_id=?", (key,)).fetchone()
         if job:
             _require(job["plan"] == encoded, "attempt plan changed")
+            previous = json.loads(job["record"]).get("isolation")
+            _require((previous is None) == (policy is None)
+                     and (not previous or all(previous[k] == v for k, v in policy.items())),
+                     "attempt isolation changed")
             return _recover(state, db, job)
         _require(not db.execute("SELECT 1 FROM jobs WHERE blocked").fetchone(), "slot held")
         _require(not os.path.lexists(fixed._plain(out)), "existing attempt output")
         live = {}
+        record = None
+        workspace = None
         if not audit:
             fixed._inputs(plan, root)
-            if invoke is None:
+            if policy is not None:
+                def podman_ready():
+                    try:
+                        fixed._live(options, plan, state_path / key)
+                        if "executor_hidden" in policy["requires"]:
+                            cli = options.cli_dir
+                            if any(cli.is_relative_to(p) or p.is_relative_to(cli)
+                                   or options.auth.resolve().is_relative_to(p)
+                                   for p in (source, state_path)):
+                                return False
+                        return fixed.podman._rootless() is True
+                    except Exception:
+                        return False
+
+                record = pm_isolation.decide(plan, policy, environment, podman_ready)
+                if record["selected"] == "workspace":
+                    workspace = environment, record
+            if invoke is None and (not record or record["selected"] == "podman"):
                 live = dict(model=getattr(options, "model", None), image=fixed.podman.IMAGE,
                             cli_sha256=fixed.podman.CLI_SHA)
         provenance = "deterministic" if audit else "live-podman" if live else "offline-injected"
         row = {k: plan[k] for k in ("attempt_id", "project", "revision", "view")}
+        if record:
+            row["isolation"] = record
+            provenance = "live-" + record["selected"] if record["selected"] else "unavailable"
+            if record["selected"]:
+                record.update(exit="unknown", cleanup="unknown")
         row.update(status="hold", verdict=None, provenance=provenance, steps=[], result_sha256=None)
         db.execute("INSERT INTO jobs(attempt_id,plan,record) VALUES(?,?,?)",
                    (key, encoded, json.dumps(row)))
+        if record and not record["selected"]:
+            return _save(db, row, {}, False, "isolation requirements unmet")
         returned = None
         try:
             if audit:
                 returned = fixed.run_t10(root, plan["revision"], out)
+            elif workspace:
+                record.update(exit="not started", cleanup="not required")
+                returned = fixed.execute(plan, root, out, workspace=workspace)
             elif live:
                 token = fixed.podman._formal_state.set(state_path)
                 try:
@@ -274,8 +328,13 @@ def dispatch(state: Path, plan, root: Path, *, options=None, invoke=None) -> dic
         hashes = {}
         try:
             verdict = _verify(out, json.loads(encoded), row, hashes, live, returned)
+            if workspace:
+                _require(record["exit"] == 0 and record["cleanup"] == "removed"
+                         and record["collection"] == "read")
         except Exception:
-            return _save(db, row, hashes, bool(live), "execution or evidence verification failed")
+            blocked = bool(live or workspace and (record["exit"] == "unknown"
+                           or record["cleanup"] == "pending"))
+            return _save(db, row, hashes, blocked, "execution or evidence verification failed")
         if verdict is None:
             return _save(db, row, hashes, False, "review retries exhausted")
         row.update(status="completed", verdict=verdict)

@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import pm_collection_audit, pm_coverage, pm_review_podman as podman
+from . import pm_collection_audit, pm_coverage, pm_isolation, pm_review_podman as podman
 from .pm_review_podman import review_invoker
 from .pm_review_runner import _check_names, _invalid, _unique
 
@@ -102,11 +102,18 @@ def _exact(obj, keys):
 
 def _plain(path):
     absolute = path.absolute()
-    if ".." in path.parts or absolute.resolve() != absolute:
+    if ".." in path.parts:
         raise ValueError("aliased path")
-    for part in (absolute, *absolute.parents):
-        if part.is_symlink() or getattr(part, "is_junction", lambda: False)():
+    for part in (*reversed(absolute.parents), absolute):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            break
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise ValueError("linked path")
+    if absolute.resolve() != absolute:
+        raise ValueError("aliased path")
     return absolute
 
 
@@ -174,13 +181,15 @@ def _json(raw):
         raise ValueError("excessive JSON nesting") from exc
 
 
-def execute(plan, root: Path, output: Path, *, options=None, invoke=None) -> dict:
+def execute(plan, root: Path, output: Path, *, options=None, invoke=None, workspace=None) -> dict:
     """Run exactly one full preload against the coordinator's staged bytes."""
     plan = deepcopy(plan)
     try:
         output = _plain(output)
         blobs, lines = _inputs(plan, root)
-        live = _live(options, plan, output) if invoke is None else {}
+        if workspace is not None and invoke is not None:
+            raise ValueError("workspace cannot use an injected invoker")
+        live = _live(options, plan, output) if invoke is None and workspace is None else {}
     except (OSError, AttributeError, TypeError, RuntimeError) as exc:
         raise ValueError("invalid review paths or options") from exc
 
@@ -219,15 +228,22 @@ def execute(plan, root: Path, output: Path, *, options=None, invoke=None) -> dic
         with target.open("xb") as stream:
             stream.write(data)
     provenance = "live-podman" if invoke is None else "offline-injected"
+    if workspace is not None:
+        provenance = "live-workspace"
     manifest = dict(plan=plan, conditions=conditions, provenance=provenance,
                     files={item["path"]: item["sha256"] for item in plan["files"].values()},
                     runner_sha256=sha256(Path(__file__).read_bytes()).hexdigest(),
                     prompt_sha256=sha256(prompt.encode()).hexdigest(), **live)
     podman._save(output / "manifest.json", manifest)
-    if invoke is None:
-        invoke = review_invoker(options, sources, dict(manifest, _check_rootless=True),
-                                validate=validate)
-    result = dict(plan=plan, provenance=provenance, candidate=parse(invoke(prompt)))
+    if workspace is not None:
+        environment, record = workspace
+        raw = pm_isolation.run_workspace(output, blobs, prompt, environment, record, _LIMIT)
+    else:
+        if invoke is None:
+            invoke = review_invoker(options, sources, dict(manifest, _check_rootless=True),
+                                    validate=validate)
+        raw = invoke(prompt)
+    result = dict(plan=plan, provenance=provenance, candidate=parse(raw))
     podman._save(output / "result.json", result)
     return result
 

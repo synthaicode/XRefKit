@@ -10,7 +10,7 @@ can vary. A review evaluation has exactly two string fields.
 | Evaluation | Responsible Skill | Fixed review |
 | --- | --- | --- |
 | `{"classification":"PM_REQUIRED","action":"review_collection"}` | test_flow | T10 collection audit |
-| `{"classification":"PM_REQUIRED","action":"review_design"}` | design_flow | D design review with live Podman |
+| `{"classification":"PM_REQUIRED","action":"review_design"}` | design_flow | D design review with Podman or an approved workspace |
 
 For quotations, negations and status questions use `ANSWER_ONLY / none`.
 For ambiguous or compound requests use `CLARIFY / none` and ask for clarification.
@@ -84,7 +84,7 @@ populate that list with objects containing exactly these fields.
 
 Preauthorize only the next matching review. Use `{}` for T10. D requires
 `files` mapping requirements, plan, policy, structure, design and xddp to
-`{"path":"role.md","sha256":"..."}` pins and `options` containing `model`,
+`{"path":"role.md","sha256":"..."}` pins. For Podman supply `options` containing `model`,
 `root`, `probe` set to false, and absolute `auth` and `cli_dir` paths for the
 verified live Podman deployment. Keep credentials out of grants.
 
@@ -149,7 +149,120 @@ authority and evidence. Keep grants available while results are needed.
 Disable a grant to revoke it. Stop ends polling after current work.
 Reconcile holds and interrupted claims manually. Never reuse a grant ID.
 
-## Formal live review credentials and crash recovery
+## Select isolation for D and T01–T09
+
+The operator freezes `isolation` alongside `plan` in a formal order. For
+managed D place it inside the grant's `plan` alongside `files` and `options`.
+The manager copies it to the order. Keep the existing material, revision,
+artifact stage, checklist, expiry and authorization checks. For a trusted
+workspace-only D smoke run, use this grant plan with real tracked paths and
+replace each placeholder with its file's approved Git blob SHA-256.
+
+```json
+{
+  "files": {
+    "requirements": {"path":"requirements.md","sha256":"..."},
+    "plan": {"path":"plan.md","sha256":"..."},
+    "policy": {"path":"policy.md","sha256":"..."},
+    "structure": {"path":"structure.md","sha256":"..."},
+    "design": {"path":"design.md","sha256":"..."},
+    "xddp": {"path":"xddp.md","sha256":"..."}
+  },
+  "options": null,
+  "isolation": {"role":"reviewer","requires":["workspace"],"method":"workspace"}
+}
+```
+
+Place this separate UTF-8 JSON in private `HOME_DIR/isolation.json`. Adjust
+both absolute paths for the host. Keep this file, the interpreter and the
+worker under operator control, outside the checkout and unavailable for AI
+edits. Never take host settings, observations or command arguments from a
+prompt, grant plan or worker output. L1 needs no Podman, CLI or credentials.
+
+```json
+{
+  "allowed": ["workspace"],
+  "priority": ["workspace"],
+  "method": "auto",
+  "workspace_command": ["/usr/bin/python3", "-I", "/opt/review/smoke.py"],
+  "workspace_timeout": 1200
+}
+```
+
+For a disposable D smoke exercise, install this local `smoke.py`. It emits
+an explicit unknown for every condition. Expect a managed hold and a formal
+`unknown` candidate. Replace it with a trusted reviewer for actual findings.
+
+```python
+import json
+from pathlib import Path
+
+request = json.loads(Path("request.json").read_bytes())
+assert request["view"] == "D"
+path, lines = next(iter(request["files"].items()))
+line = next(i for i, text in enumerate(lines, 1) if text.strip())
+checks = [dict(id=key, status="unknown", path=path, line=line, reason="動作確認のため未審査")
+          for key in request["conditions"]]
+Path("output/result.json").write_text(json.dumps(dict(op="finish", checks=checks)),
+                                      encoding="utf-8")
+```
+
+For direct use with an approved order and a trusted host dictionary:
+
+```python
+from tools.pm_runner_entry import execute
+
+result = execute(state, order, root, authorize=check, environment=host)
+print(result["isolation"])
+```
+
+Use a safe role token such as `audit_2`. Supply a nonempty list of distinct
+requirements. Only `["workspace"]` allows L1. The warning appears on stderr
+before launch and in evidence: **最低限の作業領域分離。領域外へのアクセス制限なし**.
+L1 separates files for trusted work. The process retains host permissions,
+environment, network and potential access to credentials, source and other
+workspaces. A pass is a review candidate and provides no independent approval.
+
+The command runs without a shell in a fresh private directory containing
+`input/` with only approved copies, `request.json` with the fixed prompt,
+`work/` for scratch data and empty `output/`. Write one UTF-8 finish object
+to `output/result.json` within 65536 bytes. Cite nonblank lines from the
+prompt (only the tests file for T views). Leave the directories in place,
+finish all child work and exit zero. The positive timeout defaults to 1200
+seconds. Use separate private state directories for concurrent roles.
+
+For automatic choice set the plan method to `auto` and set both host lists
+to `["workspace","podman"]`, ordered as desired in `priority`. Provide
+Podman options for that candidate. The optional host method defaults to
+`auto`. A specific method on either side pins the selection. Conflicts,
+disallowed pins and missing or unverified requirements hold the run.
+Auto stops at the first allowed verified match. No fallback occurs after
+selection. Change requirements through plan revision and approval with a new
+attempt ID. The pure `tools.pm_isolation.select(policy, environment, observations)`
+accepts hypothetical per-method condition maps. Only literal true confirms
+a requirement. The live runner obtains its own facts.
+
+### Deployment inventory and recovery
+
+- Without `isolation`, live formal reviews still require Podman regardless
+  of host settings. Offline `invoke=` remains injected and T10 deterministic.
+  Neither accepts live isolation policy. Legacy PM routes are unchanged.
+- `pm_fixed_review._live` checks deployment identity, CLI and auth.
+  `pm_review_podman` checks rootless operation and inspects the exact mounts
+  before starting. It provides a fresh workspace, read-only staged sources
+  (`source_readonly`) and excludes executor directories (`executor_hidden`).
+  Keep trusted CLI and credential mounts separate from executor material.
+  Live networking remains enabled. Neither backend provides `no_network`
+  or `guest_os`. Only workspace and Podman are implemented.
+- `pm_formal_runner` retains Podman step, retry, exit and cleanup proof.
+  `pm_review_cleanup` still reconciles outstanding leases before dispatch.
+  The runner journal stores role, requirements, candidates, reasons, selection,
+  warning, attempt, revision, version, exit, collection and cleanup. L1 uses
+  `live-workspace`. The manager reports isolation on completion and hold.
+  Replay checks stored evidence hashes. An unknown exit blocks the slot.
+  Reconcile retained workspaces and interrupted attempts manually before reuse.
+
+## Podman credentials and crash recovery
 
 Use the verified Linux deployment (UID 1003, local rootless Podman), a
 trusted private runner directory on persistent local storage with flock

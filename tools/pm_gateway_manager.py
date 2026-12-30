@@ -19,7 +19,7 @@ if __name__ == "__main__":
 
 from tools import pm_chat as chat, pm_fixed_review as fixed, pm_formal_runner as formal
 from tools import pm_gateway as gateway, pm_gateway_auto as auto, pm_gateway_work as work
-from tools import pm_runner_entry as entry, pm_review_cleanup
+from tools import pm_runner_entry as entry, pm_isolation, pm_review_cleanup
 from tools.pm_chat import _require as require
 from xrefkit_skills_project_management import desktop_continuity as desktop, process
 
@@ -118,6 +118,15 @@ def _targets(home):
     return {key: values[0] for key, values in matches.items() if len(values) == 1}
 
 
+def _environment(home):
+    path = home / "isolation.json"
+    try:
+        chat._file(path)
+        return fixed._json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None  # The runner records unavailable settings as a hold.
+
+
 def _order(grant, response, state):
     view, project = response["view"], response["run"]
     plan = grant["plan"]
@@ -126,23 +135,25 @@ def _order(grant, response, state):
     attempt = "audit-" + project
     conditions = {"T10": "collection"}
     if view == "D":
-        fixed._exact(plan, ("files", "options"))
+        isolated = "isolation" in plan
+        fixed._exact(plan, ("files", "options", "isolation") if isolated else ("files", "options"))
         files, settings = plan["files"], plan["options"]
         fixed._exact(files, fixed._DESIGN_ROLES)
-        fixed._exact(settings, ("model", "root", "probe", "auth", "cli_dir"))
-        require(settings["probe"] is False and fixed._TOKEN.fullmatch(settings["model"]))
-        fixed._check_names([settings["root"]])
-        auth, cli = Path(settings["auth"]), Path(settings["cli_dir"])
-        chat._directory(auth.parent)
-        chat._file(auth)
-        chat._directory(cli / "bin")
-        chat._file(cli / "bin/codex")
         repo = Path(grant["repo"])
-        require(not auth.is_relative_to(repo) and not cli.is_relative_to(repo)
-                and not repo.is_relative_to(cli) and not state.is_relative_to(cli))
-        options = SimpleNamespace(model=settings["model"], root=settings["root"], probe=False,
-                                  cli_dir=cli, auth=auth, output=state / attempt, test_id=view,
-                                  revision=grant["revision"], project=project)
+        if settings is not None or not isolated:
+            fixed._exact(settings, ("model", "root", "probe", "auth", "cli_dir"))
+            require(settings["probe"] is False and fixed._TOKEN.fullmatch(settings["model"]))
+            fixed._check_names([settings["root"]])
+            auth, cli = Path(settings["auth"]), Path(settings["cli_dir"])
+            chat._directory(auth.parent)
+            chat._file(auth)
+            chat._directory(cli / "bin")
+            chat._file(cli / "bin/codex")
+            require(not auth.is_relative_to(repo) and not cli.is_relative_to(repo)
+                    and not repo.is_relative_to(cli) and not state.is_relative_to(cli))
+            options = SimpleNamespace(model=settings["model"], root=settings["root"], probe=False,
+                                      cli_dir=cli, auth=auth, output=state / attempt, test_id=view,
+                                      revision=grant["revision"], project=project)
         conditions = fixed._DESIGN
         for item in files.values():
             fixed._exact(item, ("path", "sha256"))
@@ -157,6 +168,8 @@ def _order(grant, response, state):
                            version="9.11", view=view, files=files),
                  artifacts=artifacts, expires_at=grant["expires"], runner="pm_fixed_review",
                  checklist_sha256=work.digest(_canonical(conditions).encode()))
+    if "isolation" in plan:
+        order["isolation"] = deepcopy(plan["isolation"])
     entry._validate(order, Path(grant["repo"]), options, None)
     return order, options
 
@@ -195,6 +208,7 @@ class Assignment:
         self.case = None
         self.ticket = None
         self.snapshot = None
+        self.isolation = None
         with gateway._transaction(home) as db:
             if "turn" in grant:
                 body, decision, response, receipt = gateway._case_receipt(db, key)
@@ -236,7 +250,10 @@ class Assignment:
                 require(self.snapshot is None or self.snapshot == current)
                 self.snapshot = current
         else:
-            _order(g, self.response, self.state)
+            order, _ = _order(g, self.response, self.state)
+            if "isolation" in order and self.isolation is None:
+                self.isolation = pm_isolation.evidence(order["plan"], order["isolation"],
+                                                        "no confirmed runner outcome")
         chat._unchanged(home, raw)
         with gateway._transaction(home) as db:
             if self.case:
@@ -313,6 +330,16 @@ class Assignment:
     def transport(self, state, order, root, *, authorize, options=None):
         expected, settings = _order(self.grant, self.response, self.state)
         require(state == self.state and root == self.repo and order == expected)
+        if "isolation" in order:
+            environment = _environment(self.home)
+
+            def approved(candidate):
+                return authorize(candidate) is True and _environment(self.home) == environment
+
+            result = entry.execute(state, order, root, authorize=approved, options=settings,
+                                   environment=environment)
+            self.isolation = result["isolation"]
+            return result
         if settings is not None:
             return entry.execute(state, order, root, authorize=authorize, options=settings)
         with _audit_environment(self.home, root):
@@ -322,8 +349,11 @@ class Assignment:
         if not self.case:
             waiting = auto._waiting(self.home, self.key)
             require(waiting[2] == self.receipt)
-            return auto._consume(self.home, self.key, waiting, self.policy, self.prepare,
-                                 self.permission, self.transport)
+            summary = auto._consume(self.home, self.key, waiting, self.policy, self.prepare,
+                                    self.permission, self.transport)
+            if self.isolation:
+                summary["isolation"] = self.isolation
+            return summary
         self.submit()
         verdict, evidence = work.execute(self.home, self.grant, self.body, self.active)
         require(verdict in ("pass", "fail") and evidence and self.active())
@@ -378,6 +408,12 @@ class Assignment:
                 require(db.execute("SELECT frozen,mode,denied FROM orders WHERE id=?", (attempt,)
                                    ).fetchone() == (json.dumps(order, sort_keys=True), mode, 0))
             recovered = formal.recover(self.state, attempt)
+            if "isolation" in order:
+                require(recovered["isolation"] == summary["isolation"]
+                        and entry._bound(order, summary["isolation"], recovered["provenance"])
+                        and pm_isolation.permits(order["isolation"], _environment(self.home),
+                                                 recovered["isolation"]["selected"]))
+                mode = recovered["provenance"]
             require(recovered["status"] == "completed" and recovered["verdict"] == summary["verdict"]
                     and recovered["provenance"] == mode and recovered["result_sha256"]
                     and all(recovered[k] == order["plan"][k]
@@ -387,8 +423,14 @@ class Assignment:
             self.check_snapshot(summary["evidence"])
 
 
-def _hold(run):
-    return dict(run=run, status="hold", verdict=None)
+def _hold(run, isolation=None):
+    row = dict(run=run, status="hold", verdict=None)
+    if isolation:
+        row["isolation"] = deepcopy(isolation)
+        reasons = row["isolation"]["reasons"]
+        if "managed publication withheld" not in reasons:
+            reasons.append("managed publication withheld")
+    return row
 
 
 def once(home):
@@ -420,14 +462,14 @@ def once(home):
             summary = job.execute()
             job.verify(summary)
         except Exception:
-            summary = _hold(job.run)
+            summary = _hold(job.run, job.isolation)
         try:
             with _journal(home) as db:
                 require(db.execute("""UPDATE claims SET summary=?
                     WHERE run=? AND binding=? AND summary IS NULL""",
                     (_canonical(summary), job.run, job.binding)).rowcount == 1)
         except Exception:
-            summary = _hold(job.run)
+            summary = _hold(job.run, job.isolation)
         results.append(summary)
     return results
 
@@ -435,6 +477,7 @@ def once(home):
 def status(home, run):
     """Recover only previously published results, never a runner-only outcome."""
     home = Path(home)
+    isolation = None
     try:
         chat._uuid(run)
         with _journal(home) as db:
@@ -443,24 +486,25 @@ def status(home, run):
         if not row:
             return None
         identifier, sid, turn, binding, ticket, raw = row
-        if not raw or json.loads(raw)["status"] != "completed":
-            return _hold(run)
-        summary = json.loads(raw)
+        summary = json.loads(raw) if raw else {}
+        isolation = summary.get("isolation")
+        if summary.get("status") != "completed":
+            return _hold(run, isolation)
         grant = _grants(home).get(identifier)
         if (not grant or not grant["enabled"] or grant["expires"] <= time.time()
                 or _targets(home).get((sid, turn)) != grant):
             # Observed revocation is terminal even if the file is later restored.
             with _journal(home) as db:
                 db.execute("UPDATE claims SET summary=? WHERE run=? AND summary=?",
-                           (_canonical(_hold(run)), run, raw))
-            return _hold(run)
+                           (_canonical(_hold(run, isolation)), run, raw))
+            return _hold(run, isolation)
         job = Assignment(home, (sid, turn), grant, run)
         require(job.run == run and job.binding == binding)
         job.ticket = json.loads(ticket)
         job.verify(summary)
         return summary
     except Exception:
-        return _hold(run)
+        return _hold(run, isolation)
 
 
 def result(home, identifier):
