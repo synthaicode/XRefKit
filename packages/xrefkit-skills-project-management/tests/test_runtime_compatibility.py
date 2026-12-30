@@ -5,11 +5,12 @@ import re
 import shutil
 import subprocess
 import sys
-from importlib.metadata import distribution, version
+from importlib.metadata import distribution, metadata, version
 from pathlib import Path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
 from packaging.version import Version
 
 from xrefkit.discovery import DiscoveredSkillPackage, discover_skill_packages
@@ -51,9 +52,10 @@ INSTALLED_VERSION = Version(version('xrefkit-skills-project-management')).public
 RELEASE_SKILLS['0.1.13'] = RELEASE_SKILLS['0.1.12']
 RELEASE_SKILLS['0.1.14'] = RELEASE_SKILLS['0.1.13']
 RELEASE_SKILLS['0.1.15'] = RELEASE_SKILLS['0.1.14']
-IS_STAKEHOLDER_RELEASE = INSTALLED_VERSION in {'0.1.12', '0.1.13', '0.1.14', '0.1.15'}
+RELEASE_SKILLS['0.1.16'] = RELEASE_SKILLS['0.1.15']
+IS_STAKEHOLDER_RELEASE = INSTALLED_VERSION in {'0.1.12', '0.1.13', '0.1.14', '0.1.15', '0.1.16'}
 EXPECTED_SKILLS = RELEASE_SKILLS[INSTALLED_VERSION]
-TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.1.9', '0.1.10', '0.1.11', '0.1.12', '0.1.13', '0.1.14', '0.1.15'}
+TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.1.9', '0.1.10', '0.1.11', '0.1.12', '0.1.13', '0.1.14', '0.1.15', '0.1.16'}
 EXPECTED_MATURITY = 'trial' if INSTALLED_VERSION in TRIAL_RELEASES else 'draft'
 
 
@@ -63,11 +65,31 @@ def package():
     return matches[0]
 
 
+def test_patch_core_dependency():
+    name = "xrefkit-skills-project-management"
+    if INSTALLED_VERSION != "0.1.16":
+        return  # Published releases retain their original Core constraints.
+    requirements = [Requirement(value) for value in metadata(name).get_all("Requires-Dist", [])]
+    core_requirements = [req for req in requirements if req.name.lower() == "xrefkit"]
+    assert len(core_requirements) == 1
+    core = core_requirements[0]
+    assert core.marker is None
+    assert not core.extras
+    assert core.url is None
+    assert {str(spec) for spec in core.specifier} == {">=0.7.21", "<0.9.0"}
+    assert "0.7.21" in core.specifier
+    assert "0.8.0" in core.specifier
+    assert "0.9.0" not in core.specifier
+    assert version("xrefkit") in core.specifier
+
+
 def test_installed_discovery_and_governance(tmp_path):
     candidate=package()
     catalog=XRefCatalog.build(tmp_path,discover_packages=True)
     entries={e.skill_id:e for e in catalog.skills if e.package_id==candidate.package_id}
     assert str(candidate.manifest.version)==INSTALLED_VERSION
+    if INSTALLED_VERSION == "0.1.16":
+        assert candidate.manifest.requires.xrefkit_core == ">=2.0.0 <3.0.0"
     assert set(entries)==set(EXPECTED_SKILLS)
     if IS_STAKEHOLDER_RELEASE:
         assert sorted(p.id for p in candidate.manifest.provides.skills) == sorted(EXPECTED_SKILLS)
