@@ -53,6 +53,11 @@ class Lab:
         self.git("config", "core.autocrlf", "false")
         (self.repo / MCP).write_bytes(b"def test_one():\n    assert True\n")
         (self.repo / "pytest.ini").write_bytes(b"[pytest]\npython_files = mcp_*.py\n")
+        app = self.repo / "projects/slides-app/app"
+        for route in ("[deck]/page.tsx", "api/decks/[deck]/assets/[...assetPath]/route.ts"):
+            path = app / route
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"export {};\n")
         self.commit()
 
     def git(self, *args):
@@ -217,6 +222,52 @@ def check_review(lab, grant, turn, prompt, receipt, summary, verdict):
     assert recovered["result_sha256"] == digest(raw)
     assert (recovered["provenance"], recovered["verdict"]) == ("deterministic", verdict)
     return out
+
+
+@pytest.mark.parametrize("plan,prompt", [
+    (dict(kind="create", path="[deck]/memo.md", text="approved"),
+     "Create [deck]/memo.md with approved"),
+    (dict(kind="test", tests=[NODE + "[deck]"]), f"Run {NODE}[deck]"),
+])
+def test_brackets_remain_restricted_in_operator_selections(lab, plan, prompt):
+    from tools import pm_gateway_work
+
+    grant = lab.grant(action="new", plan=plan)
+    with pytest.raises(ValueError):
+        pm_gateway_work.validate(lab.home, grant, prompt, preflight=True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 8.3 paths")
+def test_collection_with_short_temp_root(lab, manager, monkeypatch):
+    import ctypes
+    import tempfile
+    from ctypes import wintypes
+
+    root = lab.home.parent / "collection temporary directory"
+    root.mkdir()
+    short_path = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    short_path.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    short_path.restype = wintypes.DWORD
+    buffer = ctypes.create_unicode_buffer(32768)
+    size = short_path(str(root), buffer, len(buffer))
+    if not size:
+        raise ctypes.WinError(ctypes.get_last_error())
+    assert size < len(buffer)
+    alias = Path(buffer.value)
+    if alias == root:
+        pytest.skip("No distinct 8.3 alias for the temporary directory")
+    assert alias.samefile(root)
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(alias))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    assert Path(tempfile.gettempdir()) == alias
+
+    grant = lab.grant()
+    lab.publish(grant)
+    prompt = "テストの収集を確認して"
+    receipt = lab.submit("short-temp", prompt)
+    summary, = manager.once(lab.home)
+    check_review(lab, grant, "short-temp", prompt, receipt, summary, "pass")
 
 
 def test_executable_serves_one_fresh_sdk_review(lab, manager):
