@@ -4,9 +4,9 @@ type: domain_skill_wrapper
 
 xrefkit:
   extends:
-    - ref: xrefkit.skills.xddp.design::xddp.design.change_design
+    - ref: xrefkit.skills.brownfield::xddp.design.change_design
       xid: xid-skill-xddp-design-change-design
-      version: ">=0.1.0 <1.0.0"
+      version: ">=0.8.0 <0.9.0"
       mode: contract_inheritance
 
   includes:

@@ -1,6 +1,6 @@
 # xrefkit-skills-batch-regression
 
-XRefKit Skill Package v0.4.5 for impact analysis and combination regression of
+XRefKit Skill Package v0.8.0 for impact analysis and combination regression of
 existing C# batches backed by SQL Server stored procedures.
 
 The package provides a discoverable XRefKit v2 Skill Package and bundles the
@@ -9,10 +9,10 @@ source condition extraction, configuration references, and synthetic fixtures.
 Real batch and database execution still requires an isolated adapter supplied
 by the consuming project.
 
-Install:
+Install after publication.
 
 ```powershell
-python -m pip install xrefkit-skills-batch-regression==0.4.5
+python -m pip install xrefkit-skills-batch-regression==0.8.0
 ```
 
 The package is discovered through the `xrefkit.skill_packages` entry-point

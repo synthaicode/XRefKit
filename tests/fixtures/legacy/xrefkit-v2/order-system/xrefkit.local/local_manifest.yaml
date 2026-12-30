@@ -5,8 +5,8 @@ type: project_local
 requires:
   xrefkit_core: ">=2.0.0 <3.0.0"
   skill_packages:
-    - package_id: xrefkit.skills.xddp.design
-      version: ">=0.1.0 <1.0.0"
+    - package_id: xrefkit.skills.brownfield
+      version: ">=0.8.0 <0.9.0"
 
 mounts:
   skills:

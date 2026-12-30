@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0 (local candidate)
+
+- Keep deterministic agreement XID generation shared in `xrefkit.knowledge_ports.knowledge_xid`. Brownfield uses the same namespace and key encoding as earlier PM versions.
+
 ## 0.7.21
 
 - Open Plans by default and show compact task states in portrait mode. Inspect blocked work and pending decisions from the progress summary.

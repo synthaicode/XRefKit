@@ -11,10 +11,16 @@ Compatibility: requires XRefKit >=0.7.8,<0.9.0 and Python >=3.11.
 The manifest requirement >=2.0.0 <3.0.0 refers to the Skill Package
 core protocol, separately from the Python distribution version.
 
-## 0.1.6
+## 0.8.0
 
-This compatibility patch extends the XRefKit range to include 0.8.x and keeps
-the minimum version at 0.7.8.
+This release aligns the package version with the other Skill packages.
+Skill maturity and Core compatibility remain unchanged.
+
+After publication, install this version with pip.
+
+```console
+python -m pip install xrefkit-skills-csharp==0.8.0
+```
 
 ## 0.1.5
 

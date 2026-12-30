@@ -12,9 +12,9 @@ import pytest
 from xrefkit_skills_project_management import process, progress_screen, schedule
 
 if find_spec("xrefkit_skills_project_management.desktop_continuity") is None:
-    # Legacy PM 0.1.16 uses the same progress_screen.py as published 0.1.15.
-    if version("xrefkit-skills-project-management") not in {"0.1.15", "0.1.16"}:
-        raise ImportError("Missing desktop_continuity outside legacy PM 0.1.15 or 0.1.16")
+    # The released wheel and the desktop candidate share the same version.
+    if version("xrefkit-skills-project-management") != "0.1.15":
+        raise ImportError("Missing desktop_continuity outside PM 0.1.15")
     source = Path(progress_screen.__file__).read_bytes().replace(b"\r\n", b"\n")
     if hashlib.sha256(source).hexdigest() != "080a8b87f1e04f38f97dab4c50384b9ba4b28d95d6e927b3cb990000fe7185bb":
         raise ImportError("Missing desktop_continuity with an unrecognized PM progress_screen.py")

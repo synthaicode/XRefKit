@@ -15,7 +15,6 @@ try {
         $root
         Join-Path $root 'packages/xrefkit-skills-project-management/src'
         Join-Path $root 'packages/xrefkit-skills-brownfield/src'
-        Join-Path $root 'packages/xrefkit-skills-xddp-design/src'
     ) -join [IO.Path]::PathSeparator
 
     $suites = @(

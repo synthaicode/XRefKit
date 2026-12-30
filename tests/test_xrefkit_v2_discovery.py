@@ -139,30 +139,35 @@ def test_cli_package_discover_and_list(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert listed[0]["enabled"] is True
 
 
-def test_repository_xddp_design_package_root_supports_entry_point_discovery(
+def test_repository_brownfield_package_root_supports_entry_point_discovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo_root = Path(__file__).resolve().parents[1]
-    package_src = repo_root / "packages" / "xrefkit-skills-xddp-design" / "src"
+    package_src = repo_root / "packages" / "xrefkit-skills-brownfield" / "src"
     monkeypatch.syspath_prepend(str(package_src))
 
-    import xrefkit_skills_xddp_design
+    import xrefkit_skills_brownfield
 
-    package_root = xrefkit_skills_xddp_design.package_root()
+    package_root = xrefkit_skills_brownfield.package_root()
     _patch_entry_points(monkeypatch, [package_root])
 
-    filesystem_manifest = load_package_manifest(package_root / "package_manifest.yaml")
-    discovered = discover_skill_packages()
+    manifest_path = package_src / "xrefkit_skills_brownfield" / "package_manifest.yaml"
+    filesystem_manifest = load_package_manifest(manifest_path)
+    filesystem = build_registry(package_manifests=[manifest_path])
+    discovered, = discover_skill_packages()
     registry = build_registry(
         package_manifests=[],
         discover_entry_points=True,
-        enabled_package_ids={"xrefkit.skills.xddp.design"},
+        enabled_package_ids={"xrefkit.skills.brownfield"},
     )
 
-    assert filesystem_manifest.package_id == "xrefkit.skills.xddp.design"
-    assert discovered[0].package_id == "xrefkit.skills.xddp.design"
-    assert registry.packages.require("xrefkit.skills.xddp.design")
-    assert registry.skills.require("xddp.design.change_design")
+    assert filesystem_manifest.package_id == "xrefkit.skills.brownfield"
+    assert discovered.manifest == filesystem_manifest
+    assert registry.packages.require("xrefkit.skills.brownfield").manifest == filesystem_manifest
+    skill = registry.skills.require("xddp.design.change_design")
+    assert skill.package_id == filesystem_manifest.package_id
+    assert skill.xid == "xid-skill-xddp-design-change-design"
+    assert skill.definition == filesystem.skills.require("xddp.design.change_design").definition
 
 
 def test_repository_csharp_package_root_supports_entry_point_discovery(

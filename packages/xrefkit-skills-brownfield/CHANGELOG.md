@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0 (local candidate)
+
+- Move the source-only XDDP Design Skill into `xrefkit.skills.brownfield`.
+  Preserve `xddp.design.change_design`, its XIDs and relative asset paths.
+  Keep the 26 XDDP cases under `evaluation/xddp/manifest.yaml` alongside
+  the existing Brownfield evaluation.
+
+- Existing PM agreement commands use Brownfield through `xrefkit-skills-project-management[documents]`. PM handles `--codex`.
+
+- Brownfield now owns stable `domain_agreement_learning` as its sixth native Skill and requires Core `>=0.8.0,<0.9.0`. Use `xrefkit-brownfield-agreements` without PM for `inspect-artifacts`, `extract-agreements` with a local `--host`, `list-agreements` and `show-agreement`.
+- Preserve Skill XID `9C85E6DA37F1`, stable governance and existing agreement IDs, content hashes and evidence. PM 0.1.15 and Brownfield 0.4.1 remain historical standalone installed-package test targets.
+
+- Update the optional `project-management` extra to require `xrefkit-skills-project-management>=0.8.0,<0.9.0`. Brownfield still works without the extra.
+
 ## 0.4.1
 
 - Supply stage-specific evaluation methods and carry change-impact evidence into checklist revisions.

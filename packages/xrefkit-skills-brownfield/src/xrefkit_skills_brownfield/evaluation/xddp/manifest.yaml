@@ -1,5 +1,5 @@
-evaluation_id: public.xrefkit-skills-xddp-design.v1
-package_id: xrefkit.skills.xddp.design
+evaluation_id: public.xrefkit-skills-brownfield.xddp.v1
+package_id: xrefkit.skills.brownfield
 cases:
   - id: xddp.design.change_design.basic-trace
     skill_id: xddp.design.change_design

@@ -20,7 +20,6 @@ on:
       - "governance/skills/current_artifact_assessment.json"
       - "governance/skills/stakeholder_agreement_point_design.json"
       - "governance/skills/stakeholder_change_handoff.json"
-      - "governance/skills/domain_agreement_learning.json"
       - "governance/skills/pm_coordination_setup.json"
       - "docs/packs/project-management/**"
       - "xrefkit/**"
@@ -134,17 +133,12 @@ jobs:
             --required-member xrefkit_skills_project_management/skills/packs/project-management/current_artifact_assessment/SKILL.v1.md \
             --required-member xrefkit_skills_project_management/skills/packs/project-management/stakeholder_agreement_point_design/SKILL.v1.md \
             --required-member xrefkit_skills_project_management/skills/packs/project-management/stakeholder_change_handoff/SKILL.v1.md \
-            --required-member xrefkit_skills_project_management/skills/packs/project-management/domain_agreement_learning/SKILL.v1.md \
             --required-member xrefkit_skills_project_management/governance/skills/current_artifact_assessment.json \
             --required-member xrefkit_skills_project_management/governance/skills/stakeholder_agreement_point_design.json \
             --required-member xrefkit_skills_project_management/governance/skills/stakeholder_change_handoff.json \
-            --required-member xrefkit_skills_project_management/governance/skills/domain_agreement_learning.json \
             --required-member xrefkit_skills_project_management/observations/2026-12-13_pm_stakeholder_trial.md \
             --required-member xrefkit_skills_project_management/observations/2026-12-13_pm_operating_results.md \
-            --required-member xrefkit_skills_project_management/observations/2026-12-05_domain_agreement_learning_stable.md \
             --required-member xrefkit_skills_project_management/agreement_handoff.py \
-            --required-member xrefkit_skills_project_management/domain_agreements.py \
-            --required-member xrefkit_skills_project_management/artifact_sources.py \
             --manifest-output artifact-manifest.txt
       - name: Scan built artifacts with ClamAV
         shell: bash

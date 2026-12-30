@@ -13,10 +13,9 @@ publication remains independent of changed paths.
 | Workflow | Events | Checked inputs and behavior |
 | --- | --- | --- |
 | `python-package.yml` | PR; filtered `main` push; `v*.*.*` tag | Repository Core, full root pytest suite, governance validation, package build/security/install gates, and official Skill compatibility against the exact built Core wheel. |
-| `python-skill-brownfield-package.yml` | Filtered PR; `xrefkit-skills-brownfield-v*.*.*` tag | Brownfield package tree, its workflow, artifact inspection and import-smoke tools. Package tests run against an installed public Core dependency. |
+| `python-skill-brownfield-package.yml` | Filtered PR; `xrefkit-skills-brownfield-v*.*.*` tag | Brownfield package tree including XDDP Design, its workflow, artifact inspection and import-smoke tools. The release check installs public Core and the optional Project Management extra. |
 | `python-skill-csharp-package.yml` | Filtered PR; `xrefkit-skills-csharp-v*.*.*` tag | CSharp package tree, its workflow, artifact inspection tool. Package tests run against an installed public Core dependency. |
 | `python-skill-batch-regression-package.yml` | Filtered PR; `xrefkit-skills-batch-regression-v*.*.*` tag | Batch regression package tree, its workflow, artifact inspection and import-smoke tools. Package tests run against an installed public Core dependency. |
-| `xrefkit-skills-xddp-design.yml` | Filtered PR and `main` push | XDDP candidate tree, its workflow, artifact inspection tool. Installed wheel/sdist regressions use public `xrefkit==0.6.1`. No publication job. |
 | `xref-check.yml` (`slides-app-quality`) | Filtered PR and `main` push | `projects/slides-app/**`, `tools/run_quality_gate.py`, `requirements.txt`, and its workflow. Runs the Slides npm check, not the Core governance gate. |
 | `pages.yml` | Filtered `main` push; release lifecycle events; manual dispatch; completion of `python-package` | `site/**`, site build/release tools, its workflow, and the asset/video source trees listed in `site/source_manifest.json`. A workflow completion deploys only after a successful same-repository version-tag push, not a main-branch build. Release and manual events remain independent of path filters. |
 | `skill-bundle-release.yml` | `xrefkit-skills-*-v*.*.*` tag; manual dispatch | Selected Skill package assets, manifest, and workflow; builds bundle release assets. No PR or branch CI. |
@@ -42,7 +41,8 @@ therefore include more than the Core Python module:
   ownership-aware content resolver in `xrefkit/ownership.py`.
 - `packages/**` supplies candidate packages and regression tests. The compatibility
   inventory in `tools/official_skill_packages.json` is reconciled against all
-  package projects, including source-only XDDP candidates.
+  Skill package projects. Brownfield owns `xddp.design.change_design` and
+  its separate `evaluation/xddp/manifest.yaml` within the same package.
 - All workflow YAML is included because root pytest checks workflow invariants.
   `work/sessions/**` supplies tracked runtime logs to the audit, and
   `work/retrospectives/**` participates in public-content validation.
@@ -72,8 +72,9 @@ workflows. Changing a package's own dependency declaration does.
 Core-to-Skill compatibility is validated by the Core workflow with the exact
 newly built Core wheel and both published Skills and repository candidates.
 A checked-out Core change starts Core CI, which owns this compatibility evidence.
-XDDP's independent candidate workflow deliberately remains pinned to public
-Core 0.6.1. Neither test environment substitutes for the other.
+XDDP Design follows Brownfield CI and release tags. Run the 26 XDDP cases
+only for versions that include the Skill. Exclude them from the historical
+Brownfield `0.4.1` job.
 
 ## Maintaining Coverage
 

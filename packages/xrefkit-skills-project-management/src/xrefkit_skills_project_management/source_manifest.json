@@ -27,11 +27,6 @@
       "packaged_sha256": "344a1a47ec069673b99f801fb8c89952fb048b227cefa0cbe2a37f5241d5235c"
     },
     {
-      "source": "skills/packs/project-management/domain_agreement_learning/SKILL.v1.md",
-      "source_sha256": "f939fc53773ccec593dc2e7a5717e2a8d80c99c06774a50f0d3c7123217dae49",
-      "packaged_sha256": "f939fc53773ccec593dc2e7a5717e2a8d80c99c06774a50f0d3c7123217dae49"
-    },
-    {
       "source": "skills/packs/project-management/current_artifact_assessment/SKILL.v1.md",
       "source_sha256": "ee612629ec93066f7efa0c3493c5fcabff574318325d09b12ef0d70aef3d8c1a",
       "packaged_sha256": "ee612629ec93066f7efa0c3493c5fcabff574318325d09b12ef0d70aef3d8c1a"
@@ -58,8 +53,8 @@
     },
     {
       "source": "docs/packs/project-management/entry.md",
-      "source_sha256": "6a2129a9e1ed649338e2bb101a75fd03b77228a4cab59490d6712d445a2d5e3a",
-      "packaged_sha256": "6a2129a9e1ed649338e2bb101a75fd03b77228a4cab59490d6712d445a2d5e3a"
+      "source_sha256": "f3e60ff51f62fef338930782a142f2bbd5ca742251f981dcafd307d54d16aa66",
+      "packaged_sha256": "c362b52b13bed4e7f68d7ac80c37b00f05738cd90e67a724eace49588e01aae8"
     },
     {
       "source": "docs/packs/project-management/scheduling.md",
@@ -73,18 +68,13 @@
     },
     {
       "source": "skills/packs/project-management/pack.md",
-      "source_sha256": "0ff0d233008b55960f7217ca4d026d2bcb4411cf87c507b9f071854df9d9d7b9",
-      "packaged_sha256": "0ff0d233008b55960f7217ca4d026d2bcb4411cf87c507b9f071854df9d9d7b9"
+      "source_sha256": "19a0cf4a436943592f3270805b3b23999cacc7047fcbaa2e1beea0477eacda85",
+      "packaged_sha256": "19a0cf4a436943592f3270805b3b23999cacc7047fcbaa2e1beea0477eacda85"
     },
     {
       "source": "observations/2026-11-14_project_management_trial_authoring.md",
       "source_sha256": "ef9348ad57c59328933909ee5b4fba2b6ab37dc333f965daa140ec3a7b6e4f85",
       "packaged_sha256": "ef9348ad57c59328933909ee5b4fba2b6ab37dc333f965daa140ec3a7b6e4f85"
-    },
-    {
-      "source": "observations/2026-12-05_domain_agreement_learning_stable.md",
-      "source_sha256": "a232eaf35eed88035c3c57634e226d687299039fb441210c9646c9c242e792eb",
-      "packaged_sha256": "a232eaf35eed88035c3c57634e226d687299039fb441210c9646c9c242e792eb"
     },
     {
       "source": "observations/2026-12-13_pm_operating_results.md",

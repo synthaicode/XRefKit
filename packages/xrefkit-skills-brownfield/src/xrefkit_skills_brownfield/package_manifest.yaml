@@ -1,6 +1,6 @@
 package_id: xrefkit.skills.brownfield
 package_type: skill_package
-version: 0.4.2
+version: 0.8.0
 
 requires:
   xrefkit_core: ">=2.0.0 <3.0.0"
@@ -101,12 +101,40 @@ provides:
       xid: F9D2B6E5C130
       path: skills/test_flow/SKILL.v1.md
       governance_path: governance/skills/test_flow.json
+    - id: domain_agreement_learning
+      xid: 9C85E6DA37F1
+      path: skills/domain_agreement_learning/SKILL.v1.md
+      governance_path: governance/skills/domain_agreement_learning.json
     - id: db_current_state_analysis
       xid: B6D4A1E9C730
       path: skills/db_current_state_analysis/SKILL.v1.md
       governance_path: governance/skills/db_current_state_analysis.json
+    - id: xddp.design.change_design
+      xid: xid-skill-xddp-design-change-design
+      path: skills/change_design.skill.yaml
+      contract_role: base_skill
+      required_outputs:
+        - traceability
+        - unknowns
+        - assumptions
+        - used_xids
+        - change_design
+      required_knowledge:
+        - xid-knowledge-xddp-traceability-principles
+        - xid-knowledge-xddp-unknown-handling-principles
+      required_review_axes:
+        - xid-axis-xddp-traceability-completeness
+        - xid-axis-xddp-unknown-visibility
+      must_not:
+        - infer_current_spec_without_source
+        - omit_traceability
+        - omit_unknowns
+        - weaken_core_contract
 
-  fragments: []
+  fragments:
+    - id: xddp.traceability_instruction
+      xid: xid-include-xddp-traceability-instruction
+      path: skills/common/traceability_instruction.md
   knowledge:
     - id: brownfield.llm_review_knowledge_usage
       xid: xid-7A2F4C8D1401
@@ -147,6 +175,12 @@ provides:
     - id: brownfield.database_design_viewpoints
       xid: xid-E7D4A11B8C06
       path: knowledge/database/100_database_design_viewpoints.md
+    - id: xddp.traceability_principles
+      xid: xid-knowledge-xddp-traceability-principles
+      path: knowledge/traceability_principles.md
+    - id: xddp.unknown_handling_principles
+      xid: xid-knowledge-xddp-unknown-handling-principles
+      path: knowledge/unknown_handling_principles.md
   review_axes:
     - id: brownfield.traceability
       xid: xid-axis-brownfield-traceability
@@ -157,7 +191,16 @@ provides:
     - id: brownfield.phase_completeness
       xid: xid-axis-brownfield-phase-completeness
       path: review_axes/phase_completeness.yaml
-  schemas: []
+    - id: xddp.traceability_completeness
+      xid: xid-axis-xddp-traceability-completeness
+      path: review_axes/traceability_completeness.yaml
+    - id: xddp.unknown_visibility
+      xid: xid-axis-xddp-unknown-visibility
+      path: review_axes/xddp_unknown_visibility.yaml
+  schemas:
+    - id: xddp.change_design
+      xid: xid-schema-xddp-change-design
+      path: schemas/change_design.schema.json
   templates: []
 
 contract:

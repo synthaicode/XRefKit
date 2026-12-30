@@ -1,4 +1,5 @@
 """Learn and read version-pinned, evidence-backed agreements scoped to one project and domain."""
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -9,7 +10,30 @@ from xrefkit.mcp import knowledge_edits
 from xrefkit.mcp.audit import _process_lock
 from xrefkit.skillrun import _atomic_write_text
 
-from .schedule import _bytes, _fields, _hash, _require, _text
+
+def _bytes(value):
+    # Existing Knowledge hashes and extraction tokens depend on this exact encoding.
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)+"\n").encode("utf-8")
+
+
+def _hash(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def _require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def _text(value, name):
+    _require(isinstance(value, str) and bool(value.strip()), f"{name}: nonempty text required")
+    return value
+
+
+def _fields(value, required, optional=()):
+    _require(isinstance(value, dict), "object required")
+    _require(set(required) <= value.keys(), f"missing fields: {sorted(set(required)-value.keys())}")
+    _require(not value.keys()-set(required)-set(optional), f"unsupported fields: {sorted(value.keys()-set(required)-set(optional))}")
 
 
 def response_schema():
@@ -89,6 +113,7 @@ def _stage(root, prepared, namespace):
     directory.mkdir(parents=True, exist_ok=True)
     with _process_lock(root / ".xrefkit" / "overlay-registry"):
         edits = knowledge_edits.load_registry(root)
+        changed = False
         for xid, (ref, body) in prepared.items():
             existing = edits.get(xid, {})
             _require(not existing or existing.get("domain") == namespace, "XID belongs to another Knowledge domain")
@@ -111,7 +136,9 @@ def _stage(root, prepared, namespace):
             else:
                 record["pending_revision"] = {"path": path.relative_to(root).as_posix(), "content_hash": ref["content_hash"]}
             edits[xid] = record
-        knowledge_edits._write_registry(root, edits)
+            changed = True
+        if changed:
+            knowledge_edits._write_registry(root, edits)
     return [ref for ref, _ in prepared.values()]
 
 

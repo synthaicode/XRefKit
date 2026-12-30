@@ -108,8 +108,7 @@ def accepts_changes(filename, event, files):
                for path in files)
 
 
-@pytest.mark.parametrize("filename", [*PACKAGES, "xref-check.yml", "pages.yml",
-                                      "xrefkit-skills-xddp-design.yml"])
+@pytest.mark.parametrize("filename", [*PACKAGES, "xref-check.yml", "pages.yml"])
 def test_readme_only_changes_skip_unrelated_workflows(filename):
     for event in ("pull_request", "push"):
         # Tag pushes deliberately do not evaluate GitHub path filters.
@@ -179,7 +178,7 @@ def test_all_workflows_parse_and_sync_still_includes_readme_updates():
 @pytest.mark.parametrize("path", [
     "xrefkit/resources/base/current.json", "tools/check_skill_compatibility.py",
     "tools/check_installed_skill_contract.py", "tools/official_skill_packages.json",
-    "packages/xrefkit-skills-xddp-design/pyproject.toml", "packages/new-skill/pyproject.toml",
+    "packages/xrefkit-skills-brownfield/pyproject.toml", "packages/new-skill/pyproject.toml",
     "governance/skills/planning_flow.json", "observations/trial_basis.md",
     "packs/example/skills/example/SKILL.v1.md", "flows/example.yaml",
     "work/sessions/tracked_run.md", "work/retrospectives/example.md",
@@ -204,11 +203,18 @@ def test_unconsumed_inputs_do_not_trigger_core_but_mixed_changes_do(path):
 
 def test_shared_tools_trigger_only_consumers():
     assert accepts_changes("python-package.yml", "pull_request", ["tools/inspect_python_artifacts.py"])
-    for filename in list(PACKAGES)[1:] + ["xrefkit-skills-xddp-design.yml"]:
+    for filename in list(PACKAGES)[1:]:
         assert accepts_changes(filename, "pull_request", ["tools/inspect_python_artifacts.py"])
         assert not accepts_changes(filename, "pull_request", ["tools/run_quality_gate.py"])
     assert not accepts_changes("python-skill-csharp-package.yml", "pull_request", ["tools/run_import_smoke.py"])
-    assert not accepts_changes("xrefkit-skills-xddp-design.yml", "pull_request", ["xrefkit/cli.py"])
+
+
+def test_brownfield_workflow_covers_xddp_design():
+    assert not (WORKFLOWS / "xrefkit-skills-xddp-design.yml").exists()
+    root = "packages/xrefkit-skills-brownfield/src/xrefkit_skills_brownfield"
+    for asset in ("skills/change_design.skill.yaml", "skills/change_design/entry.md",
+                  "evaluation/xddp/manifest.yaml"):
+        assert accepts_changes("python-skill-brownfield-package.yml", "pull_request", [f"{root}/{asset}"])
 
 
 def test_pages_deployment_is_main_only_and_release_dispatch_has_no_environment():

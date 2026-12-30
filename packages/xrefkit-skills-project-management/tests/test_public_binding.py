@@ -1,25 +1,29 @@
 """Regression checks for the new-proposal and run-receipt boundaries."""
 
 from copy import deepcopy
+from importlib.metadata import version as installed_version
 
 import pytest
+from packaging.version import Version
 
 from xrefkit_skills_project_management import public_binding as binding
 from xrefkit_skills_project_management import process_blocks
 
 
-def pin(skill):
-    return {"skill_id": skill, "distribution": binding.DISTRIBUTION, "version": "0.4.0",
+def pin(skill, version="0.4.0"):
+    return {"skill_id": skill, "distribution": binding.DISTRIBUTION, "version": version,
             "package_id": binding.PACKAGE_ID, "maturity": "stable", "wheel_filename": "sample.whl",
             "wheel_sha256": "a"*64, "definition_sha256": "b"*64, "governance_sha256": "c"*64}
 
 
 def test_prepare_seals_before_approval_and_preserves_unrelated_tasks(monkeypatch):
+    pm_version = Version(installed_version("xrefkit-skills-project-management")).public
+    expected_default = {"0.1.15": "0.4.1", "0.8.0": "0.8.0"}[pm_version]
     calls = []
 
     def resolve(distribution, version, skill):
         calls.append((distribution, version, skill))
-        return pin(skill)
+        return pin(skill, version)
 
     monkeypatch.setattr(binding, "resolve_public_skill", resolve)
     tasks = [{"skill": name, "skill_version": version} for name, version in [
@@ -29,9 +33,13 @@ def test_prepare_seals_before_approval_and_preserves_unrelated_tasks(monkeypatch
     before = deepcopy(plan)
     sealed = binding.prepare(plan)
     assert plan == before
-    assert len(calls) == 2
-    for task in sealed["work_groups"][0]["tasks"][:3]:
-        assert task["public_skill_lock"] == pin(task["skill"])
+    assert calls == [
+        ("xrefkit-skills-brownfield", expected_default, "design_flow"),
+        ("xrefkit-skills-brownfield", "0.4.0", "test_flow"),
+    ]
+    expected_locks = [pin("design_flow", expected_default), pin("test_flow"), pin("test_flow")]
+    for task, expected in zip(sealed["work_groups"][0]["tasks"][:3], expected_locks, strict=True):
+        assert task["public_skill_lock"] == expected
         assert task["skill_version"] == task["public_skill_lock"]["definition_sha256"]
     assert sealed["work_groups"][0]["tasks"][3] == tasks[3]
     tasks[0]["skill_version"] = "0"*64

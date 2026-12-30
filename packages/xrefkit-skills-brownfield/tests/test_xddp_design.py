@@ -14,6 +14,7 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator, ValidationError
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from pydantic import ValidationError as ModelValidationError
 
 from xrefkit.discovery import discover_skill_packages
@@ -22,10 +23,24 @@ from xrefkit.resolver import EffectiveSkillResolver
 from xrefkit.workspace import CORE_PROTOCOL_VERSION, build_registry
 
 
-PACKAGE = "xrefkit.skills.xddp.design"
+PACKAGE = "xrefkit.skills.brownfield"
 SKILL = "xddp.design.change_design"
 SCHEMA = "xid-schema-xddp-change-design"
 INCLUDE = "xid-include-xddp-traceability-instruction"
+ASSETS = {
+    "xid-skill-xddp-design-change-design": "skills/change_design.skill.yaml",
+    "xid-entry-xddp-design-change-design": "skills/change_design/entry.md",
+    "xid-fragment-xddp-design-traceability-required": "skills/change_design/fragments/traceability_required.md",
+    "xid-fragment-xddp-design-unknowns-required": "skills/change_design/fragments/unknowns_required.md",
+    "xid-branch-xddp-design-db-schema-change": "skills/change_design/branches/db_schema_change.md",
+    "xid-branch-xddp-design-external-interface-change": "skills/change_design/branches/external_interface_change.md",
+    INCLUDE: "skills/common/traceability_instruction.md",
+    "xid-knowledge-xddp-traceability-principles": "knowledge/traceability_principles.md",
+    "xid-knowledge-xddp-unknown-handling-principles": "knowledge/unknown_handling_principles.md",
+    "xid-axis-xddp-traceability-completeness": "review_axes/traceability_completeness.yaml",
+    "xid-axis-xddp-unknown-visibility": "review_axes/xddp_unknown_visibility.yaml",
+    SCHEMA: "schemas/change_design.schema.json",
+}
 
 
 def installed_package():
@@ -34,12 +49,17 @@ def installed_package():
     return matches[0]
 
 
+def provided_skill(package):
+    skill, = (item for item in package.manifest.provides.skills if item.id == SKILL)
+    return skill
+
+
 def local_data(package):
     return {
         "skill_id": "project.xddp.compatibility",
         "xid": "xid-project-xddp-compatibility", "type": "domain_skill_wrapper",
         "xrefkit": {"extends": [{"ref": PACKAGE + "::" + SKILL,
-            "xid": package.manifest.provides.skills[0].xid,
+            "xid": provided_skill(package).xid,
             "version": "==" + package.version, "mode": "contract_inheritance"}]},
     }
 
@@ -71,19 +91,40 @@ def rewrite(path, change):
 
 
 def test_installed_dependency_identity_and_distinct_protocol():
-    dist = distribution("xrefkit-skills-xddp-design")
+    dist = distribution("xrefkit-skills-brownfield")
     package = installed_package()
+    discovered = discover_skill_packages()
+    assert all(p.package_id != "xrefkit.skills.xddp.design" for p in discovered)
+    assert [p.package_id for p in discovered for s in p.manifest.provides.skills if s.id == SKILL] == [PACKAGE]
+    assert provided_skill(package).xid == "xid-skill-xddp-design-change-design"
+    registry = installed_registry()
+    xddp_axis = "xid-axis-xddp-unknown-visibility"
+    brownfield_axis = "xid-axis-brownfield-unknown-visibility"
+    expected_assets = {**ASSETS, brownfield_axis: "review_axes/unknown_visibility.yaml"}
+    axis_paths = set()
+    for xid, relative in expected_assets.items():
+        asset = registry.xids.require_asset(xid)
+        assert asset.package_id == PACKAGE
+        assert asset.path.resolve() == (package.package_root / relative).resolve()
+        assert asset.path.is_file()
+        if xid in (xddp_axis, brownfield_axis):
+            axis_paths.add(asset.path.resolve())
+            assert yaml.safe_load(asset.path.read_text(encoding="utf-8"))["xid"] == xid
+    assert len(axis_paths) == 2
     entries = [e for e in dist.entry_points if e.group == "xrefkit.skill_packages"]
     assert len(entries) == 1
-    assert entries[0].name == package.entry_point_name == "xddp_design"
+    assert entries[0].name == package.entry_point_name == "brownfield"
     assert entries[0].load()().resolve() == package.package_root.resolve()
-    assert package.version == dist.version == "0.1.0"
+    assert package.version == dist.version == "0.8.0"
     requirements = [Requirement(r) for r in dist.requires or []]
-    core = next(r for r in requirements if r.name == "xrefkit")
+    core, = (r for r in requirements if r.name == "xrefkit")
+    assert core.marker is None
+    assert core.specifier == SpecifierSet(">=0.8.0,<0.9.0")
     assert version("xrefkit") in core.specifier
     assert "0.6.0" not in core.specifier
-    assert "0.7.0" in core.specifier
-    assert "0.8.0" not in core.specifier
+    assert "0.7.0" not in core.specifier
+    assert "0.8.0" in core.specifier
+    assert "0.9.0" not in core.specifier
     assert "2.0.0" not in core.specifier
     assert CORE_PROTOCOL_VERSION == "2.0.0"
     assert package.manifest.requires.xrefkit_core == ">=2.0.0 <3.0.0"
@@ -92,7 +133,7 @@ def test_installed_dependency_identity_and_distinct_protocol():
 def test_contract_inheritance_references_and_hashed_sources(tmp_path):
     package = installed_package()
     registry = installed_registry()
-    provided = package.manifest.provides.skills[0]
+    provided = provided_skill(package)
     base = registry.skills.require(SKILL).definition
     data = local_data(package)
     data["xrefkit"]["required_outputs"] = ["design_to_test_handoff"]
@@ -109,8 +150,14 @@ def test_contract_inheritance_references_and_hashed_sources(tmp_path):
     assert [item.xid for item in bundle.loaded_texts.included] == [INCLUDE]
     assert [item.xid for item in bundle.loaded_texts.inherited] == [
         base.entry.xid, *(fragment.xid for fragment in base.required_fragments)]
-    assert len(bundle.available_domain_knowledge) == 2
-    assert all(item.selected for item in bundle.available_domain_knowledge)
+    assert sorted(item.xid for item in bundle.available_domain_knowledge if item.selected) == [
+        "xid-knowledge-xddp-traceability-principles",
+        "xid-knowledge-xddp-unknown-handling-principles",
+    ]
+    assert any(
+        not item.selected and not item.xid.startswith("xid-knowledge-xddp-")
+        for item in bundle.available_domain_knowledge
+    )
     for trace in bundle.source_trace:
         root = package.package_root if trace.package_id else tmp_path
         assert "sha256:" + hashlib.sha256((root / trace.path).read_bytes()).hexdigest() == trace.content_hash
@@ -158,9 +205,27 @@ def representative_output():
 def test_representative_change_design_and_evaluation_assets_are_packaged():
     package = installed_package()
     output_validator().validate(representative_output())
-    root = package.package_root / "evaluation"
+    evaluation = package.package_root / "evaluation"
+    original = yaml.safe_load((evaluation / "manifest.yaml").read_text(encoding="utf-8"))
+    assert original["package_id"] == PACKAGE
+    assert original["evaluation_id"] == "public.xrefkit-skills-brownfield.v1"
+    assert {case["id"] for case in original["cases"]} == {
+        "brownfield.workflow." + name for name in (
+            "unknown-propagation", "test-tool-planning", "testability-gate",
+            "requirement-validation", "specification-reconciliation", "post-reconciliation-planning",
+        )
+    }
+    for case in original["cases"]:
+        assert case["skill_id"] == "brownfield.workflow"
+        assert (evaluation / case["target"]).is_dir()
+        for key in ("expected", "calibration"):
+            assert (evaluation / case[key]).is_file()
+    root = evaluation / "xddp"
     manifest = yaml.safe_load((root / "manifest.yaml").read_text(encoding="utf-8"))
+    assert manifest["package_id"] == PACKAGE
     assert len(manifest["cases"]) == 2
+    assert {case["id"] for case in manifest["cases"]} == {SKILL + ".basic-trace", SKILL + ".compatibility-field"}
+    assert manifest["run_policy"]["target_isolation"] == "required"
     assert manifest["run_policy"]["expected_answers_are_not_in_target"]
     assert manifest["run_policy"]["calibration_is_not_loaded_by_skill"]
     for case in manifest["cases"]:
@@ -168,9 +233,11 @@ def test_representative_change_design_and_evaluation_assets_are_packaged():
         expected_path = (root / case["expected"]).resolve()
         calibration_path = (root / case["calibration"]).resolve()
         assert case["skill_id"] == SKILL
+        assert expected_path != calibration_path
+        assert all(path.is_relative_to(root.resolve()) for path in (target, expected_path, calibration_path))
         assert not expected_path.is_relative_to(target)
         assert not calibration_path.is_relative_to(target)
-        assert len(list(target.glob("*.md"))) == 2
+        assert {path.name for path in target.iterdir()} == {"current.md", "request.md"}
         assert all(path.read_text(encoding="utf-8").strip() for path in target.glob("*.md"))
         assert yaml.safe_load(expected_path.read_text(encoding="utf-8"))["case_id"] == case["id"]
         assert yaml.safe_load(calibration_path.read_text(encoding="utf-8"))["case_id"] == case["id"]
@@ -219,7 +286,7 @@ def test_cli_discovers_and_resolves_installed_package(tmp_path):
         "--local-manifest", str(manifest_path)], cwd=tmp_path, capture_output=True, text=True, check=True)
     bundle = json.loads(result.stdout)
     assert bundle["base_contracts"] == [PACKAGE + "::" + SKILL]
-    assert set(bundle["required_outputs"]) == set(package.manifest.provides.skills[0].required_outputs)
+    assert set(bundle["required_outputs"]) == set(provided_skill(package).required_outputs)
     assert not bundle["conflicts"]
 
 
@@ -281,7 +348,7 @@ def test_invalid_skill_schema_and_extension_policy_are_rejected(tmp_path, mutati
 def test_knowledge_cannot_be_loaded_as_include_fragment(tmp_path):
     package = installed_package()
     data = local_data(package)
-    data["xrefkit"]["includes"] = [{"xid": package.manifest.provides.skills[0].required_knowledge[0]}]
+    data["xrefkit"]["includes"] = [{"xid": provided_skill(package).required_knowledge[0]}]
     with pytest.raises(ValueError, match="includes only accepts fragment"):
         resolve(installed_registry(), package, tmp_path, data)
 

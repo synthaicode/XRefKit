@@ -5,12 +5,14 @@ import re
 import shutil
 import subprocess
 import sys
-from importlib.metadata import distribution, metadata, version
+from importlib.metadata import distribution, version
 from pathlib import Path
 
 import pytest
 import yaml
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from xrefkit.discovery import DiscoveredSkillPackage, discover_skill_packages
@@ -52,10 +54,10 @@ INSTALLED_VERSION = Version(version('xrefkit-skills-project-management')).public
 RELEASE_SKILLS['0.1.13'] = RELEASE_SKILLS['0.1.12']
 RELEASE_SKILLS['0.1.14'] = RELEASE_SKILLS['0.1.13']
 RELEASE_SKILLS['0.1.15'] = RELEASE_SKILLS['0.1.14']
-RELEASE_SKILLS['0.1.16'] = RELEASE_SKILLS['0.1.15']
-IS_STAKEHOLDER_RELEASE = INSTALLED_VERSION in {'0.1.12', '0.1.13', '0.1.14', '0.1.15', '0.1.16'}
+RELEASE_SKILLS['0.8.0'] = RELEASE_SKILLS['0.1.9'] + tuple(STAKEHOLDER_XIDS)
+IS_STAKEHOLDER_RELEASE = INSTALLED_VERSION in {'0.1.12', '0.1.13', '0.1.14', '0.1.15', '0.8.0'}
 EXPECTED_SKILLS = RELEASE_SKILLS[INSTALLED_VERSION]
-TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.1.9', '0.1.10', '0.1.11', '0.1.12', '0.1.13', '0.1.14', '0.1.15', '0.1.16'}
+TRIAL_RELEASES = {'0.1.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.1.7', '0.1.8', '0.1.9', '0.1.10', '0.1.11', '0.1.12', '0.1.13', '0.1.14', '0.1.15', '0.8.0'}
 EXPECTED_MATURITY = 'trial' if INSTALLED_VERSION in TRIAL_RELEASES else 'draft'
 
 
@@ -65,31 +67,11 @@ def package():
     return matches[0]
 
 
-def test_patch_core_dependency():
-    name = "xrefkit-skills-project-management"
-    if INSTALLED_VERSION != "0.1.16":
-        return  # Published releases retain their original Core constraints.
-    requirements = [Requirement(value) for value in metadata(name).get_all("Requires-Dist", [])]
-    core_requirements = [req for req in requirements if req.name.lower() == "xrefkit"]
-    assert len(core_requirements) == 1
-    core = core_requirements[0]
-    assert core.marker is None
-    assert not core.extras
-    assert core.url is None
-    assert {str(spec) for spec in core.specifier} == {">=0.7.21", "<0.9.0"}
-    assert "0.7.21" in core.specifier
-    assert "0.8.0" in core.specifier
-    assert "0.9.0" not in core.specifier
-    assert version("xrefkit") in core.specifier
-
-
 def test_installed_discovery_and_governance(tmp_path):
     candidate=package()
     catalog=XRefCatalog.build(tmp_path,discover_packages=True)
     entries={e.skill_id:e for e in catalog.skills if e.package_id==candidate.package_id}
     assert str(candidate.manifest.version)==INSTALLED_VERSION
-    if INSTALLED_VERSION == "0.1.16":
-        assert candidate.manifest.requires.xrefkit_core == ">=2.0.0 <3.0.0"
     assert set(entries)==set(EXPECTED_SKILLS)
     if IS_STAKEHOLDER_RELEASE:
         assert sorted(p.id for p in candidate.manifest.provides.skills) == sorted(EXPECTED_SKILLS)
@@ -104,6 +86,11 @@ def test_installed_discovery_and_governance(tmp_path):
         governance=json.loads((package_root()/provided.governance_path).read_text())
         assert governance['definition_content_hash']==hashlib.sha256(body).hexdigest()
         assert catalog.get_skill(provided.id)['skill_content'].encode()==body
+        if INSTALLED_VERSION == "0.1.15" and provided.id == "domain_agreement_learning":
+            assert provided.xid == entry.definition_xid == "9C85E6DA37F1"
+            assert governance["definition_content_hash"] == (
+                "f939fc53773ccec593dc2e7a5717e2a8d80c99c06774a50f0d3c7123217dae49"
+            )
         if IS_STAKEHOLDER_RELEASE:
             refs = governance['observation_refs']
             assert refs.count(STAKEHOLDER_REVIEW) == int(provided.id in STAKEHOLDER_METHODS), provided.id
@@ -186,13 +173,17 @@ def test_package_contains_no_project_configuration_or_adapter():
     if IS_STAKEHOLDER_RELEASE:
         assert has_review
         expected_count += 1
-        assert len(source["sources"]) == 19
+        assert len(source["sources"]) == (17 if INSTALLED_VERSION == "0.8.0" else 19)
         observations = sorted([
             "observations/2026-11-14_project_management_trial_authoring.md",
-            "observations/2026-12-05_domain_agreement_learning_stable.md",
             review,
             STAKEHOLDER_REVIEW,
         ])
+        if INSTALLED_VERSION != "0.8.0":
+            observations.append("observations/2026-12-05_domain_agreement_learning_stable.md")
+            observations.sort()
+        else:
+            assert all("domain_agreement_learning" not in row["source"] for row in source["sources"])
         assert sorted(row["source"] for row in source["sources"]
                       if row["source"].startswith("observations/")) == observations
         assert sorted(path.relative_to(package_root()).as_posix()
@@ -309,3 +300,23 @@ def test_shared_persistence_procedure_is_reachable_from_coordination_methods():
             'Preserve exact identifiers and enum values in formal records and fields',
         ):
             assert condition in procedure
+
+
+def test_learning_ownership_and_core_dependency():
+    dist = distribution("xrefkit-skills-project-management")
+    files = {path.as_posix() for path in dist.files}
+    modules = {"xrefkit_skills_project_management/" + name + ".py"
+               for name in ("domain_agreements", "artifact_sources")}
+    if INSTALLED_VERSION == "0.1.15":
+        assert modules <= files
+    if INSTALLED_VERSION == "0.8.0":
+        assert files.isdisjoint(modules)
+        assert "xrefkit_skills_project_management/knowledge_ports.py" not in files
+        assert not any("domain_agreement_learning" in path for path in files)
+        requirements = [Requirement(value) for value in dist.requires or ()]
+        core, = [req for req in requirements if canonicalize_name(req.name) == "xrefkit"]
+        assert core.marker is None
+        assert core.specifier == SpecifierSet(">=0.8.0,<0.9.0")
+        for req in requirements:
+            if canonicalize_name(req.name) == "xrefkit-skills-brownfield":
+                assert req.marker and not req.marker.evaluate({"extra": ""})

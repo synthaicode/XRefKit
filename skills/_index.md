@@ -125,6 +125,11 @@ Current family paths:
   - summary: carry a brownfield change through traced phase outputs while preserving evidence, unknowns, and human decisions
   - meta: `skills/brownfield-workflow/SKILL.v1.md`
   - skill_doc: `skills/brownfield-workflow/SKILL.v1.md`
+- `domain_agreement_learning`:
+  - summary: use Brownfield to learn stakeholder decisions from domain records and hand exact Knowledge versions and evidence to a receiving Skill
+  - meta: `skills/domain_agreement_learning/SKILL.v1.md`
+  - skill_doc: `skills/domain_agreement_learning/SKILL.v1.md`
+  - governance: `governance/skills/domain_agreement_learning.json` (stable)
 - `cab_review_flow`:
   - summary: execute CAB evaluation gates for quality, operational readiness, and value alignment before human release confirmation
   - meta: `skills/cab_review_flow/SKILL.v1.md`
@@ -435,11 +440,6 @@ Current family paths:
   - meta: `skills/packs/project-management/stakeholder_change_handoff/SKILL.v1.md`
   - skill_doc: `skills/packs/project-management/stakeholder_change_handoff/SKILL.v1.md`
   - governance: `governance/skills/stakeholder_change_handoff.json` (trial)
-
-- `domain_agreement_learning`:
-  - summary: learn the decisions stakeholders agreed on from domain records and hand exact Knowledge versions and evidence to a receiving Skill
-  - skill_doc: `skills/packs/project-management/domain_agreement_learning/SKILL.v1.md`
-  - governance: `governance/skills/domain_agreement_learning.json` (stable)
 
 ## Notes
 

@@ -22,7 +22,6 @@ a mismatched path fails the inventory check.
 | xrefkit-skills-brownfield | PyPI | required | required |
 | xrefkit-skills-csharp | PyPI | required | required |
 | xrefkit-skills-batch-regression | PyPI | required | required |
-| xrefkit-skills-xddp-design | source only | explicitly `not_published` | required; failures block Core release |
 | xrefkit-skills-project-management | PyPI (alpha) | required | required; native v1 and draft governance |
 
 The **published** scope retrieves the current non-yanked wheel directly from
@@ -57,8 +56,8 @@ wrapper. Native v1 packages use the actual MCP catalog parser and explicit
 governance binding instead; they do not claim legacy wrapper inheritance.
 Their identity, declared constraints, local links and exact governance hashes
 are checked, with package regressions exercising discovery and draft refusal.
-Mixed native/legacy packages are rejected by this probe until a supported
-combined format route exists. Enabled-package identity/XID and protocol checks
+Brownfield includes both native definitions and YAML Skills. Apply each
+format's checks to its Skills. Enabled-package identity/XID and protocol checks
 precede the format-specific checks, so combined installs retain collision gates.
 Core **protocol** compatibility comes from the runtime's own
 `build_registry` check, independently from Python distribution compatibility.
@@ -81,35 +80,42 @@ missing, empty, or skipped regression coverage blocks the gate.
 - `not_published`: explicit source-only published-scope row. It does not waive
   its required candidate check.
 
-The source-only XDDP design candidate targets the Core distribution range
-`xrefkit>=0.6.1,<0.8.0` independently of manifest protocol
-`>=2.0.0 <3.0.0`. Its installed-runtime regression suite covers discovery,
-contract inheritance, file-backed references, on-demand branch availability,
-the output schema, CLI resolution, and rejection cases. It remains unpublished;
-a successful candidate check does not authorize publication.
+## XDDP Design ownership in Brownfield 0.8.0
 
-## Bridge releases for Core 0.8.x
+Replace the source-only package ID `xrefkit.skills.xddp.design` with
+`xrefkit.skills.brownfield` in enabled packages and owner references.
+Keep Skill ID `xddp.design.change_design` and all XIDs unchanged. There is
+no published legacy alias, separate XDDP distribution, CI workflow or tag.
+Brownfield retains its own evaluation manifest. The 26 XDDP cases use
+`evaluation/xddp/manifest.yaml` and run only against Brownfield versions
+that include the Skill. Historical Brownfield `0.4.1` must run its own
+regressions without collecting those cases.
 
-Raise only the Core distribution upper bound to `<0.9.0` for these four
-patches. Keep each lower bound and the manifest protocol unchanged.
+## Public release order for 0.8.0
 
-1. Build Project Management `0.1.16` only from the reviewed maintenance commit
-   `2e261d65a154c575442feecf750e72075ff4a960`, based on tag
-   `xrefkit-skills-project-management-v0.1.15` (`4688b9e2`).
-   Build from a clean `git archive` of the maintenance commit with LF line
-   endings and `core.autocrlf=false`.
-   Do not tag or build this patch from `main`, which retains the Desktop changes.
-2. After merge, build Brownfield `0.4.2`, CSharp `0.1.6`, and Batch Regression
-   `0.4.5` from the reviewed commit on `main`.
-3. Publish the reviewed Skill patches before rerunning the published and
-   candidate checks against the exact Core wheel. Leave Core and XDDP unchanged.
+All four currently published Skill packages exclude Core `0.8.0`. The
+published compatibility gate therefore blocks the Core release.
+
+1. Add intermediate versions to the installed-package test matrices while
+   retaining historical and candidate coverage. For each incompatible public
+   Skill, prepare a compatibility release that supports both the available
+   public Core and the exact candidate Core wheel. Test both combinations
+   before publishing the intermediate Skill release. Keep dependency,
+   regression and combined-install checks intact.
+2. Rerun the published and candidate gates for all four Skills, individually
+   and together. Release Core `v0.8.0` only after the gates pass, including
+   the final published recheck.
+3. Release Project Management `0.8.0` against public Core first. Then release
+   Brownfield `0.8.0`. Brownfield's release check installs the optional
+   `project-management` extra, which requires public Project Management
+   `>=0.8.0,<0.9.0`.
 
 ## Local use and boundary
 
 ```powershell
 python -m pip install build packaging
 python -m build --outdir dist
-python tools/check_skill_compatibility.py --core-wheel dist/xrefkit-0.6.1-py3-none-any.whl --scope all --output .tmp/skill-compatibility
+python tools/check_skill_compatibility.py --core-wheel dist/xrefkit-0.8.0-py3-none-any.whl --scope all --output .tmp/skill-compatibility
 ```
 
 The JSON report records scopes, exact versions and hashes, and failure reasons;
@@ -127,9 +133,4 @@ runtime. It does not certify external third-party packages, all possible
 dependency/platform combinations, transitive external Knowledge corpus links,
 or AI/business judgments during a project's workflow execution.
 
-Project Management `0.1.0a1` requires Core `>=0.7.5,<0.8.0` for explicit packaged
-native governance. The package release workflow's tag path installs released
-Core and blocks until a compatible release exists. Candidate checks cannot satisfy
-that public dependency. Core `0.7.5` and Project Management `0.1.0a1` are published
-on PyPI. The three SkillDefinitions remain draft; distribution does not promote
-them or authorize execution. The inventory now requires published-package checks.
+Distribution does not promote draft SkillDefinitions or authorize execution.

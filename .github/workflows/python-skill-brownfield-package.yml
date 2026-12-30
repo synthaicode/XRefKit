@@ -3,6 +3,9 @@ name: python-skill-brownfield-package
 on:
   pull_request:
     paths:
+      - "skills/domain_agreement_learning/**"
+      - "governance/skills/domain_agreement_learning.json"
+      - "observations/2026-12-05_domain_agreement_learning_stable.md"
       - "packages/xrefkit-skills-brownfield/**"
       - "packages/xrefkit-skills-project-management/**"
       - "integration/brownfield_project_management/**"
@@ -42,7 +45,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pytest pyyaml
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then python -m pip install "$GITHUB_WORKSPACE"; fi
-          python -m pip install "${PACKAGE_ROOT}"
+          python -m pip install "${PACKAGE_ROOT}[test]"
       - name: Run package tests
         working-directory: ${{ runner.temp }}
         run: python -m pytest "${GITHUB_WORKSPACE}/${PACKAGE_ROOT}/tests" --import-mode=importlib -o pythonpath= -q
@@ -109,11 +112,20 @@ jobs:
             --dist dist \
             --project-name "${PACKAGE_NAME}" \
             --package-module "${PACKAGE_MODULE}" \
+            --required-member xrefkit_skills_brownfield/skills/domain_agreement_learning/SKILL.v1.md \
+            --required-member xrefkit_skills_brownfield/governance/skills/domain_agreement_learning.json \
+            --required-member xrefkit_skills_brownfield/observations/2026-12-05_domain_agreement_learning_stable.md \
+            --required-member xrefkit_skills_brownfield/domain_agreements.py \
+            --required-member xrefkit_skills_brownfield/artifact_sources.py \
+            --required-member xrefkit_skills_brownfield/agreement_cli.py \
             --required-member xrefkit_skills_brownfield/package_manifest.yaml \
             --required-member xrefkit_skills_brownfield/skills/brownfield_workflow.skill.yaml \
             --required-member xrefkit_skills_brownfield/skills/brownfield_workflow/entry.md \
             --required-member xrefkit_skills_brownfield/skills/investigation_flow/SKILL.v1.md \
             --required-member xrefkit_skills_brownfield/skills/requirements_flow/SKILL.v1.md \
+            --required-member xrefkit_skills_brownfield/skills/change_design.skill.yaml \
+            --required-member xrefkit_skills_brownfield/schemas/change_design.schema.json \
+            --required-member xrefkit_skills_brownfield/evaluation/xddp/manifest.yaml \
             --required-member xrefkit_skills_brownfield/skills/design_flow/SKILL.v1.md \
             --required-member xrefkit_skills_brownfield/skills/db_current_state_analysis/SKILL.v1.md \
             --manifest-output artifact-manifest.txt
@@ -153,7 +165,7 @@ jobs:
       - name: Verify installed workflow and references with released Core
         working-directory: ${{ runner.temp }}
         run: |
-          python -m pip install pytest
+          python -m pip install pytest openpyxl pdfplumber reportlab "jsonschema>=4,<5"
           python -m pytest "${GITHUB_WORKSPACE}/${PACKAGE_ROOT}/tests" --import-mode=importlib -o pythonpath= -q
 
   sdist-install-smoke:
@@ -176,7 +188,7 @@ jobs:
           set -euo pipefail
           sdist="$(find "${GITHUB_WORKSPACE}/dist" -name 'xrefkit_skills_brownfield-*.tar.gz' -print -quit)"
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then python -m pip install "$GITHUB_WORKSPACE"; fi
-          python -m pip install "$sdist" pytest
+          python -m pip install "${sdist}[test]" pytest
           python -m pytest "${GITHUB_WORKSPACE}/${PACKAGE_ROOT}/tests" --import-mode=importlib -o pythonpath= -q
 
   cross-package-integration:
