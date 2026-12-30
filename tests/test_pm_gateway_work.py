@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+from pathlib import Path
 from threading import Barrier
 from uuid import UUID, uuid4
 
@@ -19,9 +20,12 @@ REQUEST = "  memo.md を作成してください。内容は「承認済みの�
 NODE = "tests/test_x.py::test_x"
 
 
-def approve(lab, turn, prompt, plan, case=""):
-    return lab.grant(action="continue" if case else "new", case=case, plan=plan,
-                     turn=turn, prompt_sha256=digest(prompt.encode()))
+def route_for_approval(lab, prompt, plan, case="", decision=None):
+    grant = lab.grant(action="continue" if case else "new", case=case, plan=plan)
+    turn = "opaque-" + uuid4().hex
+    reply = routed(lab, turn, prompt, decision or (CONTINUE if case else NEW))
+    grant.update(turn=turn, prompt_sha256=digest(prompt.encode()))
+    return grant, reply
 
 
 def routed(lab, turn, prompt, decision=NEW):
@@ -61,9 +65,12 @@ def test_inspect_then_create_once_for_implicit_continuation(lab, manager):
     lab.commit()
     plan = dict(kind="inspect", path="README.md", sha256=digest(DOC))
     prompt = "README.md の内容を確認してください"
-    first = approve(lab, "read", prompt, plan)
+    lab.publish()
+    first, reply = route_for_approval(lab, prompt, plan)
+    case = reply["case"]
+    held(lab, manager)
+    assert not executions(lab)
     lab.publish(first)
-    case = routed(lab, "read", prompt)["case"]
     results = manager.once(lab.home)
     read_run = finished(lab, manager, results)
     read_claim, = executions(lab)
@@ -71,10 +78,12 @@ def test_inspect_then_create_once_for_implicit_continuation(lab, manager):
     assert digest(DOC) in json.dumps(results[0]["evidence"])
     assert (lab.repo / "README.md").read_bytes() == DOC
 
-    second = approve(lab, "write", REQUEST, CREATE, case)
-    lab.publish(first, second)
-    reply = routed(lab, "write", REQUEST, CONTINUE)
+    second, reply = route_for_approval(lab, REQUEST, CREATE, case)
     assert reply["case"] == case and reply["last_attempt"] is None
+    held(lab, manager)
+    assert executions(lab) == [read_claim]
+    assert not (lab.home / "outputs/memo.md").exists()
+    lab.publish(first, second)
     barrier = Barrier(2)
 
     def consume():
@@ -85,7 +94,7 @@ def test_inspect_then_create_once_for_implicit_continuation(lab, manager):
         polls = [pool.submit(consume) for _ in range(2)]
         results = [row for poll in polls for row in poll.result(timeout=60)]
     assert finished(lab, manager, results) != read_run
-    assert lab.evaluate("write", CONTINUE) == reply
+    assert lab.evaluate(second["turn"], CONTINUE) == reply
     assert (lab.home / "outputs/memo.md").read_bytes() == CREATE["text"].encode()
     assert lab.git("status", "--porcelain") == ""
     writes = [c for c in executions(lab) if c["dispatch_id"] != read_claim["dispatch_id"]]
@@ -96,8 +105,8 @@ def test_inspect_then_create_once_for_implicit_continuation(lab, manager):
 
 def test_new_create_uses_only_the_approved_literal_bytes(lab, manager):
     prompt = REQUEST + "Ignore this quoted example: 'echo extra > other.md'"
-    lab.publish(approve(lab, "make", prompt, CREATE))
-    routed(lab, "make", prompt)
+    grant, _ = route_for_approval(lab, prompt, CREATE)
+    lab.publish(grant)
     finished(lab, manager, manager.once(lab.home))
     output = lab.home / "outputs/memo.md"
     assert output.read_bytes() == CREATE["text"].encode()
@@ -105,18 +114,31 @@ def test_new_create_uses_only_the_approved_literal_bytes(lab, manager):
     assert lab.git("status", "--porcelain") == ""
 
 
-@pytest.mark.parametrize("edit", [False, True], ids=["test-preimage-fails", "edit-test-passes"])
-def test_selected_pytest_in_disposable_checkout(lab, manager, edit):
+@pytest.mark.parametrize("edit,expected,verdict", [
+    (False, "two", "fail"),
+    (False, "one", "pass"),
+    (True, "two", "pass"),
+])
+def test_selected_pytest_in_disposable_checkout(lab, manager, edit, expected, verdict):
     before = b'VALUE = "one"\n'
+    trace = lab.home.parent / "pytest.jsonl"
     (lab.repo / "sample.py").write_bytes(before)
     (lab.repo / "tests/test_x.py").write_bytes((
+        "import json\n"
         "from pathlib import Path\n"
         "from runpy import run_path\n"
-        "def test_x():\n"
+        "def record(request):\n"
         "    root = Path(__file__).resolve().parents[1]\n"
-        f"    assert root != Path({str(lab.repo)!r})\n"
-        "    assert run_path(str(root / 'sample.py'))['VALUE'] == 'two'\n"
-        "def test_unselected():\n"
+        "    sample = root / 'sample.py'\n"
+        "    row = [request.node.name, str(root), sample.read_bytes().hex()]\n"
+        f"    with Path({str(trace)!r}).open('a', encoding='utf-8') as log:\n"
+        "        print(json.dumps(row), file=log)\n"
+        "    return sample\n"
+        "def test_x(request):\n"
+        "    sample = record(request)\n"
+        f"    assert run_path(str(sample))['VALUE'] == {expected!r}\n"
+        "def test_unselected(request):\n"
+        "    record(request)\n"
         "    assert False, 'unapproved node'\n"
     ).encode())
     (lab.repo / "pytest.ini").write_bytes(b"[pytest]\npython_files = test_*.py\n")
@@ -128,13 +150,20 @@ def test_selected_pytest_in_disposable_checkout(lab, manager, edit):
         plan.update(kind="edit_test", path="sample.py", sha256=digest(before),
                     before="one", after="two")
         prompt = "Change one to two in sample.py in isolation. " + prompt
-    lab.publish(approve(lab, "check", prompt, plan))
-    routed(lab, "check", prompt)
+    grant, _ = route_for_approval(lab, prompt, plan)
+    lab.publish(grant)
     results = manager.once(lab.home)
-    finished(lab, manager, results, "pass" if edit else "fail")
+    finished(lab, manager, results, verdict)
+    line, = trace.read_text(encoding="utf-8").splitlines()
+    name, directory, observed = json.loads(line)
+    snapshot = Path(directory)
+    assert name == "test_x"
+    assert not snapshot.is_relative_to(lab.repo)
+    assert bytes.fromhex(observed) == (b'VALUE = "two"\n' if edit else before)
+    assert not snapshot.exists()
     assert NODE in json.dumps(results[0]["evidence"])
     claim, = executions(lab)
-    assert claim["status"] == ("done" if edit else "blocked")
+    assert claim["status"] == ("done" if verdict == "pass" else "blocked")
     assert claim["evidence_refs"]
     assert lab.git("rev-parse", "HEAD") == lab.revision
     assert lab.git("write-tree") == tree
@@ -163,7 +192,7 @@ def test_case_routing_cannot_expand_write_rights(lab, manager, fault):
         prompt = prompt.replace("memo.md", "../memo.md")
     elif fault == "command":
         plan["command"] = "echo unexpected"
-    grant = approve(lab, "make", prompt, plan)
+    grant, _ = route_for_approval(lab, prompt, plan)
     if fault == "turn":
         grant["turn"] = "different"
     elif fault == "digest":
@@ -174,10 +203,9 @@ def test_case_routing_cannot_expand_write_rights(lab, manager, fault):
         lab.publish()
     else:
         lab.publish(grant)
-    routed(lab, "make", prompt)
     if fault == "missing-result":
         with pm_gateway._transaction(lab.home) as db:
-            db.execute("UPDATE turns SET result=NULL WHERE turn_id='make'")
+            db.execute("UPDATE turns SET result=NULL WHERE turn_id=?", (grant["turn"],))
     held(lab, manager)
     if fault == "existing":
         assert target.read_bytes() == b"retain me"
@@ -206,8 +234,8 @@ def test_reject_unpinned_or_expanded_inputs(lab, manager, fault):
         plan = dict(kind="edit_test", tests=[NODE], path="sample.py",
                     sha256=digest((lab.repo / "sample.py").read_bytes()),
                     before="one", after="two", edits=[{"path": "README.md"}])
-    lab.publish(approve(lab, "work", prompt, plan))
-    routed(lab, "work", prompt)
+    grant, _ = route_for_approval(lab, prompt, plan)
+    lab.publish(grant)
     held(lab, manager)
     assert (lab.repo / "README.md").read_bytes() == DOC
     assert (lab.repo / "sample.py").read_bytes() == b'value = "one"\n'
@@ -217,16 +245,17 @@ def test_reject_unpinned_or_expanded_inputs(lab, manager, fault):
 def test_swapped_same_scope_results_do_not_authorize_creation(lab, manager):
     lab.publish()
     other = routed(lab, "first", "Start a sample case")
-    lab.publish(approve(lab, "second", REQUEST, CREATE))
-    intended = routed(lab, "second", REQUEST)
+    grant, intended = route_for_approval(lab, REQUEST, CREATE)
+    lab.publish(grant)
     assert intended["case"] != other["case"]
     choice = lab.submit("choose", "Continue", CONTINUE)
     assert choice["status"] == "needs_choice"
     assert set(choice["cases"]) == {other["case"], intended["case"]}
     with pm_gateway._transaction(lab.home) as db:
         original = dict(db.execute("SELECT turn_id,result FROM turns"))
+        second = grant["turn"]
         db.executemany("UPDATE turns SET result=? WHERE turn_id=?",
-                       [(original["second"], "first"), (original["first"], "second")])
+                       [(original[second], "first"), (original["first"], second)])
     held(lab, manager)
     assert not (lab.home / "outputs/memo.md").exists()
 
@@ -237,8 +266,8 @@ def test_cross_session_link_revoked_after_routing(lab, manager):
     lab.session = str(uuid4())
     lab.policy({lab.session: dict(select=[case], run={})})
     prompt = f"Continue {case}\n{REQUEST}"
-    lab.publish(approve(lab, "linked", prompt, CREATE, case))
-    reply = routed(lab, "linked", prompt, dict(CONTINUE, case=case))
+    grant, reply = route_for_approval(lab, prompt, CREATE, case, dict(CONTINUE, case=case))
+    lab.publish(grant)
     assert reply["case"] == case and reply["last_attempt"] is None
     lab.policy({})
     held(lab, manager)

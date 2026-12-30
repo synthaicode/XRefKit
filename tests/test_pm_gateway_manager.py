@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -271,16 +272,76 @@ def test_waterline_and_failed_discovery_then_damaged_evidence(lab, manager):
     lab.publish(grant)
     prompt = "新しいテストの収集を調べて"
     receipt = lab.submit("current", prompt)
+    unrelated = lab.submit("design", "設計を確認して", dict(REVIEW, action="review_design"))
+    later = lab.submit("later", "次の収集を確認して")
     results = manager.once(lab.home)
     summary, = [r for r in results if r["status"] == "completed"]
     out = check_review(lab, grant, "current", prompt, receipt, summary, "fail")
-    no_verdict(manager.status(lab.home, stale["run"]))
-    assert manager.status(lab.home, receipt["run"]) == summary
+
+    def check_single_use():
+        with pm_gateway._transaction(lab.home) as db:
+            assigned = db.execute("SELECT run FROM events WHERE ticket IS NOT NULL").fetchall()
+        assert assigned == [(receipt["run"],)]
+        assert list(lab.home.rglob("audit-" + receipt["run"])) == [out]
+        for skipped in (stale, unrelated, later):
+            assert not list(lab.home.rglob("audit-" + skipped["run"]))
+            no_verdict(manager.status(lab.home, skipped["run"]))
+        assert manager.status(lab.home, receipt["run"]) == summary
+
+    check_single_use()
+    restarted = subprocess.check_output(
+        [sys.executable, str(MANAGER), str(lab.home), "once"],
+        cwd=lab.home.parent, env=child_env(), timeout=30)
+    for row in json.loads(restarted):
+        no_verdict(row)
+    check_single_use()
     (out / "result.json").write_bytes(b"{}")
     no_verdict(manager.status(lab.home, receipt["run"]))
     for row in manager.once(lab.home):
         no_verdict(row)
     assert (out / "result.json").read_bytes() == b"{}"
+
+
+def design_plan(lab, options):
+    files = {}
+    for role in ("requirements", "plan", "policy", "structure", "design", "xddp"):
+        data = f"# Synthetic {role}\n".encode()
+        path = role + ".md"
+        (lab.repo / path).write_bytes(data)
+        files[role] = dict(path=path, sha256=digest(data))
+    lab.commit()
+    return dict(files=files, options=options)
+
+
+def test_design_dispatch_preserves_pins_and_operator_options(lab, manager, monkeypatch):
+    from tools import pm_runner_entry as entry
+
+    auth = lab.home / "auth.json"
+    save(auth, {})
+    cli = lab.home / "cli/bin/codex"
+    cli.parent.mkdir(parents=True)
+    cli.write_bytes(b"offline fixture")
+    options = dict(model="fixture-design", root="tests", probe=False,
+                   auth=str(auth), cli_dir=str(cli.parent.parent))
+    plan = design_plan(lab, options)
+    lab.publish(lab.grant(action="review_design", plan=plan))
+    receipt = lab.submit("design", "設計を確認して", dict(REVIEW, action="review_design"))
+    execute = Mock(return_value=dict(status="hold", verdict=None))
+    monkeypatch.setattr(entry, "execute", execute)
+    for row in manager.once(lab.home):
+        no_verdict(row)
+    execute.assert_called_once()
+    _, order, _ = execute.call_args.args
+    dispatched = order["plan"]
+    assert dispatched["attempt_id"] == "audit-" + receipt["run"]
+    assert dispatched["project"] == receipt["run"]
+    assert dispatched["revision"] == lab.revision
+    assert dispatched["view"] == "D" and dispatched["files"] == plan["files"]
+    actual = execute.call_args.kwargs["options"]
+    assert actual.test_id == "D"
+    for name, expected in options.items():
+        value = getattr(actual, name)
+        assert (str(value) if isinstance(value, Path) else value) == expected
 
 
 @pytest.mark.parametrize("fault", ["expired", "session", "ambiguous", "rules", "commit",
@@ -302,15 +363,8 @@ def test_no_assignment_without_authority(lab, manager, fault, monkeypatch):
     elif fault == "commit":
         grant["revision"] = "0" * 40
     elif fault == "design":
-        files = {}
-        for role in ("requirements", "plan", "policy", "structure", "design", "xddp"):
-            data = f"# Synthetic {role}\n".encode()
-            path = role + ".md"
-            (lab.repo / path).write_bytes(data)
-            files[role] = dict(path=path, sha256=digest(data))
-        lab.commit()
-        grant.update(action="review_design", revision=lab.revision,
-                     plan={"files": files, "options": {}})
+        plan = design_plan(lab, {})
+        grant.update(action="review_design", revision=lab.revision, plan=plan)
     if fault == "ambiguous":
         lab.publish(grant, dict(grant, id=str(uuid4())))
     else:
