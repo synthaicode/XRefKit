@@ -1,6 +1,12 @@
 name: python-skill-csharp-package
 
 on:
+  workflow_dispatch:
+    inputs:
+      core_run_id:
+        description: Core v0.8.0 workflow run that verified these distributions
+        type: string
+        required: true
   pull_request:
     paths:
       - "packages/xrefkit-skills-csharp/**"
@@ -26,6 +32,7 @@ env:
 
 jobs:
   quality:
+    if: github.event_name != 'workflow_dispatch'
     name: CSharp / Test package
     runs-on: ubuntu-latest
     steps:
@@ -52,6 +59,7 @@ jobs:
           PY
 
   build-distribution:
+    if: github.event_name != 'workflow_dispatch'
     name: CSharp / Build Skill Package
     needs: quality
     runs-on: ubuntu-latest
@@ -186,3 +194,44 @@ jobs:
           skip-existing: false
           verify-metadata: true
           print-hash: true
+
+  publish-coordinated:
+    name: CSharp / Publish verified 0.8.0 pair
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/v0.8.0'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/xrefkit-skills-csharp
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Authenticate the originating Core run before downloading
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_RUN_ID: ${{ inputs.core_run_id }}
+        run: python tools/skill_release_dispatch.py validate
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          name: coordinated-0.8.0
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.core_run_id }}
+          path: train
+      - run: python tools/coordinated_release.py verify train "${GITHUB_SHA}"
+      - run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit
+      - run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-project-management
+      - run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-brownfield
+      - uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
+        with:
+          packages-dir: train/xrefkit-skills-csharp/
+          skip-existing: false
+          verify-metadata: true
+          print-hash: true
+      - run: python tools/coordinated_release.py confirm train "${GITHUB_SHA}" xrefkit-skills-csharp

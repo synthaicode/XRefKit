@@ -80,7 +80,22 @@ def test_release_gates_and_unique_target_names_are_retained(filename):
     data = workflow(filename)
     jobs = data["jobs"]
     gates = {"quality", "build-distribution", "artifact-inspection", "install-smoke-test"} | extra_gates
-    assert set(jobs) == gates | {"publish-to-pypi"}
+    if filename == "python-package.yml":
+        extra_jobs = {"dispatch-skills", "github-release"}
+        assert jobs["publish-to-pypi"]["name"] == "Core / Publish package to PyPI"
+    else:
+        extra_jobs = {"publish-coordinated"}
+        assert "core_run_id" in data["on"]["workflow_dispatch"]["inputs"]
+        for job_id in ("quality", "build-distribution"):
+            assert jobs[job_id]["if"] == "github.event_name != 'workflow_dispatch'"
+        coordinated = jobs["publish-coordinated"]
+        assert coordinated["if"] == (
+            "github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/v0.8.0'")
+        assert not coordinated.get("needs")
+        assert coordinated["permissions"]["id-token"] == "write"
+        environment = coordinated["environment"]
+        assert (environment["name"] if isinstance(environment, dict) else environment) == "pypi"
+    assert set(jobs) == gates | {"publish-to-pypi"} | extra_jobs
     assert set(jobs["publish-to-pypi"]["needs"]) == gates
     for job_id in gates - {"quality", "build-distribution"}:
         assert jobs[job_id]["needs"] == "build-distribution"

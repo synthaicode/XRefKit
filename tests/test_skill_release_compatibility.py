@@ -308,8 +308,12 @@ def test_core_publish_has_both_scopes_and_fresh_published_check():
     assert any("--scope all" in step.get("run", "") for step in gate_steps)
     publish_steps = workflow["jobs"]["publish-to-pypi"]["steps"]
     fresh_index = next(i for i, step in enumerate(publish_steps) if "--scope published" in step.get("run", ""))
-    release_index = next(i for i, step in enumerate(publish_steps) if "gh release create" in step.get("run", ""))
-    assert fresh_index < release_index
+    legacy_index, = [i for i, step in enumerate(publish_steps)
+                     if step.get("uses", "").startswith("pypa/gh-action-pypi-publish@")
+                     and step.get("with", {}).get("packages-dir", "dist/") == "dist/"]
+    assert fresh_index < legacy_index
+    assert publish_steps[fresh_index]["if"] == publish_steps[legacy_index]["if"] == (
+        "github.ref != 'refs/tags/v0.8.0'")
 
 
 @pytest.mark.parametrize("xml", [
