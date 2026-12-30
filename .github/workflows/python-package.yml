@@ -535,11 +535,14 @@ jobs:
       - name: Check commit, inventory and all ten hashes before the first upload
         if: github.ref == 'refs/tags/v0.8.0'
         run: python tools/coordinated_release.py verify train "${GITHUB_SHA}"
+      - name: Copy the verified Core pair to a clean signing directory
+        if: github.ref == 'refs/tags/v0.8.0'
+        run: python tools/coordinated_release.py stage train "${GITHUB_SHA}" xrefkit
       - name: Publish xrefkit 0.8.0
         if: github.ref == 'refs/tags/v0.8.0'
         uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b
         with:
-          packages-dir: train/xrefkit/
+          packages-dir: upload/
           skip-existing: false
           verify-metadata: true
           print-hash: true
