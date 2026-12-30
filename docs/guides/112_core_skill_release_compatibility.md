@@ -94,7 +94,10 @@ Raise only the Core distribution upper bound to `<0.9.0` for these four
 patches. Keep each lower bound and the manifest protocol unchanged.
 
 1. Build Project Management `0.1.16` only from the reviewed maintenance commit
-   based on tag `xrefkit-skills-project-management-v0.1.15` (`4688b9e2`).
+   `2e261d65a154c575442feecf750e72075ff4a960`, based on tag
+   `xrefkit-skills-project-management-v0.1.15` (`4688b9e2`).
+   Build from a clean `git archive` of the maintenance commit with LF line
+   endings and `core.autocrlf=false`.
    Do not tag or build this patch from `main`, which retains the Desktop changes.
 2. After merge, build Brownfield `0.4.2`, CSharp `0.1.6`, and Batch Regression
    `0.4.5` from the reviewed commit on `main`.

@@ -12,7 +12,7 @@ by the consuming project.
 Install:
 
 ```powershell
-python -m pip install xrefkit-skills-batch-regression==0.4.4
+python -m pip install xrefkit-skills-batch-regression==0.4.5
 ```
 
 The package is discovered through the `xrefkit.skill_packages` entry-point

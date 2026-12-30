@@ -35,7 +35,7 @@ execute an investigation or decide whether evidence is true or sufficient.
 The technical investigator records those judgments and their owners explicitly.
 
 ```console
-python -m pip install "xrefkit-skills-brownfield[project-management]==0.4.1"
+python -m pip install "xrefkit-skills-brownfield[project-management]==0.4.2"
 xrefkit-brownfield-understanding current.json --previous previous.json
 xrefkit-brownfield-understanding current.json --previous previous.json --json --save project-records
 ```
