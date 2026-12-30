@@ -21,7 +21,7 @@ import time
 from time import sleep as _backoff_sleep
 from uuid import uuid4
 
-from . import pm_coverage
+from . import pm_coverage, pm_review_cleanup
 from .pm_review_runner import _check_names, _invalid, _unique, run, select
 
 
@@ -30,6 +30,7 @@ CLI_SHA = "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316"
 SOFT_SECONDS = 600
 HARD_SECONDS = 1200
 _deadline = ContextVar("review_deadline", default=None)
+_formal_state = ContextVar("formal_review_state", default=None)
 CA = "/etc/ssl/certs/ca-certificates.crt"
 HOME = "/home/j5"
 AUTH = HOME + "/.codex/auth.json"
@@ -130,7 +131,7 @@ class _StartFailed(ValueError):
         self.code = code
 
 
-def _podman(*args):
+def _podman(*args, **options):
     deadline = _deadline.get()
     attached = args[:2] == ("start", "-a") and deadline is not None
     timeout = 300
@@ -143,7 +144,7 @@ def _podman(*args):
         result = subprocess.run(
             ["podman", "--remote=false", *args], stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE if attached or info else subprocess.DEVNULL,
-            timeout=timeout)
+            timeout=timeout, **options)
     except FileNotFoundError:
         if deadline is not None and args[0] == "create":
             raise _CreateNotSpawned("Podman executable unavailable") from None
@@ -259,6 +260,26 @@ def _inspect_exit(cid, record, *, poll=False):
 
 def _step(args, sources, prompt, record, hashes):
     record["stage"] = "setup"
+    state = _formal_state.get()
+    if state is None or args.probe:
+        return _run_step(args, sources, prompt, record, hashes, None)
+    source = _auth(args.auth)
+    job = None
+    try:
+        with pm_review_cleanup.lease(state, source) as job:
+            reply = _run_step(args, sources, prompt, record, hashes, job)
+            record["stage"] = "cleanup"
+            return reply
+    except pm_review_cleanup.CleanupError:
+        record.update(stage="cleanup", cleanup_failed=True, cleanup_stage="reservation")
+        raise
+    finally:
+        if job is not None:
+            record.update(cleanup_confirmed=job.confirmed, cleanup_stage=job.cleanup_stage,
+                          cleanup_code=job.cleanup_code)
+
+
+def _run_step(args, sources, prompt, record, hashes, job):
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         base = Path(tmp)
         home, request, output = base / "home", base / "request", base / "output"
@@ -279,7 +300,7 @@ def _step(args, sources, prompt, record, hashes):
             auth.touch(mode=0o600)
             network = ["--network", "none"]
         else:
-            auth = _auth(args.auth)
+            auth = _auth(job.auth if job else args.auth)
             ip = ipaddress.IPv4Address(socket.gethostbyname("chatgpt.com"))
             network = ["--network", "slirp4netns", "--dns", "none",
                        "--add-host", "auth.openai.com:127.0.0.1",
@@ -303,18 +324,22 @@ def _step(args, sources, prompt, record, hashes):
         if controlled:
             # Reserve a terminal exit for shell preflight failures before exec.
             script = "trap 'exit 125' EXIT\n" + script + "trap - EXIT\n"
+        ownership = ["--name", job.name, "--label", job.label] if job else []
+        options = {"pass_fds": (job.fd,)} if job else {}
         cid = _podman(
-            "create", "--userns=keep-id", "--cap-drop", "all", "--read-only",
+            "create", *ownership, "--userns=keep-id", "--cap-drop", "all", "--read-only",
             "--security-opt", "no-new-privileges", "--http-proxy=false", "--pull=never",
             "--log-driver=none", "--env", f"HOME={HOME}", "--env", f"CODEX_HOME={HOME}/.codex",
             "--env", f"MODEL={args.model}", "--env", f"CLI_SHA={CLI_SHA}",
             "--env", f"SOURCE_ENTRIES={len(hashes) + len(directories)}",
             *network, *binds, "--entrypoint", "/bin/sh", IMAGE, "-ec",
-            script + ("" if args.probe else EXEC)
+            script + ("" if args.probe else EXEC), **options
         ).strip()
         if not re.fullmatch("[0-9a-f]{64}", cid):
             raise ValueError("missing full container ID")
         record["container_id"] = cid
+        if job:
+            job.created(cid)
         succeeded = False
         try:
             record["stage"] = "mounts"
@@ -322,6 +347,8 @@ def _step(args, sources, prompt, record, hashes):
                                     object_pairs_hook=_unique, parse_constant=_invalid)
             if inspected["Id"] != cid or inspected["Image"].removeprefix("sha256:") != IMAGE:
                 raise ValueError("container identity mismatch")
+            if job:
+                job.verify(inspected)
             validate_mounts(inspected["Mounts"], expected)
             record["mounts"] = [
                 dict(Destination=dest, Source="<redacted>" if dest == AUTH else src, RW=rw)
@@ -353,30 +380,35 @@ def _step(args, sources, prompt, record, hashes):
             succeeded = True
             return reply
         finally:
-            previous = record["stage"]
-            record["stage"] = "cleanup"
-            try:
-                _podman("rm", "-f", cid)
-                if controlled:
-                    record["cleanup_stage"] = "exists"
-                    exists = subprocess.run(
-                        ["podman", "--remote=false", "container", "exists", cid],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL, timeout=300)
-                    record["cleanup_code"] = exists.returncode
-                    if exists.returncode != 1:
-                        raise ValueError("container removal unconfirmed")
-                    record["cleanup_confirmed"] = True
-            except Exception as exc:
-                record["cleanup_failed"] = True
-                record.setdefault("cleanup_stage", "rm")
-                if isinstance(exc, _CommandFailed):
-                    record["cleanup_code"] = exc.code
-                if succeeded:
-                    raise
-            finally:
-                if not succeeded:
-                    record["stage"] = previous
+            if job is None:
+                _unmanaged_cleanup(record, cid, controlled, succeeded)
+
+
+def _unmanaged_cleanup(record, cid, controlled, succeeded):
+    previous = record["stage"]
+    record["stage"] = "cleanup"
+    try:
+        _podman("rm", "-f", cid)
+        if controlled:
+            record["cleanup_stage"] = "exists"
+            exists = subprocess.run(
+                ["podman", "--remote=false", "container", "exists", cid],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=300)
+            record["cleanup_code"] = exists.returncode
+            if exists.returncode != 1:
+                raise ValueError("container removal unconfirmed")
+            record["cleanup_confirmed"] = True
+    except Exception as exc:
+        record["cleanup_failed"] = True
+        record.setdefault("cleanup_stage", "rm")
+        if isinstance(exc, _CommandFailed):
+            record["cleanup_code"] = exc.code
+        if succeeded:
+            raise
+    finally:
+        if not succeeded:
+            record["stage"] = previous
 
 
 def _save(path, value):
