@@ -454,6 +454,7 @@ jobs:
           python -m venv "$venv"
           "$venv/bin/python" -m pip install "train/xrefkit/xrefkit-0.8.0-py3-none-any.whl[mcp]" train/xrefkit-skills-*/*.whl "xrefkit-skills-project-management[documents]==0.8.0" "xrefkit-skills-brownfield[project-management]==0.8.0"
           "$venv/bin/python" -m pip check
+          "$venv/bin/python" tools/materialize_project_management_package.py --check
           "$venv/bin/python" -I tools/check_combined_package_mcp.py
           "$venv/bin/python" -m pip install pytest jsonschema reportlab
           "$venv/bin/python" -I -m pytest integration/brownfield_project_management/tests --import-mode=importlib -o pythonpath= -q
