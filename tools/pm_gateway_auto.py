@@ -48,15 +48,14 @@ def _journal(home, path):
 
 def _waiting(home, key):
     with gateway._transaction(home) as db:
-        response, status, _, digest = gateway._receipt(db, key)
+        response, status, _, digest, body, semantic = gateway._receipt(db, key)
         if status != "awaiting_authorization" or response["view"] not in ("T10", "D"):
             raise ValueError("unavailable receipt")
-        body, = db.execute("SELECT body FROM events WHERE session=? AND turn=?", key).fetchone()
-        return body, response, digest
+        return body, response, digest, semantic
 
 
 def _consume(home, key, receipt, policy, prepare, permission, transport):
-    body, response, _ = receipt
+    body, response, _, semantic = receipt
     run = response["run"]
     stage = "policy"
 
@@ -92,10 +91,14 @@ def _consume(home, key, receipt, policy, prepare, permission, transport):
             if ((sid, turn) != key or current != ticket or candidate != order
                     or (skill, route) != (response["skill"], view)):
                 return False
-            return allowed() and permission(sid, turn, current, skill, route, candidate) is True
+            # Semantic receipts also require policy in the queue adapter.
+            if not semantic and not allowed():
+                return False
+            return permission(sid, turn, current, skill, route, candidate) is True
 
         result = gateway_runner.run(
-            home, *key, order=order, permission=permit, state=state, workspace=workspace,
+            home, *key, order=order, permission=permit, policy=policy,
+            state=state, workspace=workspace,
             options=SimpleNamespace(test_id="D") if view == "D" else None, transport=transport)
         expected = dict(run=run, dispatch=ticket["dispatch"], skill=response["skill"],
                         view=view, status="completed")
@@ -122,7 +125,7 @@ def sweep(home: Path, journal: Path, *, policy, prepare, permission, transport=N
             for key in keys:
                 try:
                     receipt = _waiting(home, key)
-                    body, response, _ = receipt
+                    body, response, _, _ = receipt
                     identity = (response["run"], *key)
                     if db.execute("SELECT 1 FROM jobs WHERE run=? OR (session=? AND turn=?)",
                                   identity).fetchone():

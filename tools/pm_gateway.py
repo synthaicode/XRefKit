@@ -1,4 +1,4 @@
-"""Desktop parent intake. Use the private home and trusted host of pm_chat_mcp."""
+"""Desktop parent intake. Use a private home and authenticated host metadata."""
 
 from contextlib import closing, contextmanager
 from hashlib import sha256
@@ -20,9 +20,15 @@ POLICY = """親のあなたが今回のユーザーの依頼を判断し、回�
 別の AI に判断を委ねないでください。evaluation には classification と action、必要な場合だけ scope または case を文字列で指定します。
 通常の質問や説明だけなら ANSWER_ONLY / none とし、新規案件を作らないでください。
 意図や対象が不明なら CLARIFY / none とし、ユーザーに確認してください。
-案件の作業依頼は PM_REQUIRED、質問と作業の両方なら MIXED です。
+単一の案件の作業依頼は PM_REQUIRED です。MIXED は従来の判断との互換用です。
 新規は new と scope（依頼の範囲）、継続は continue を使います。
-設計書の審査（D）、テストの収集漏れの確認（T10）、T10 の実行の定型依頼に全文が一致する場合は、classification を PM_REQUIRED、action を review とし、この 2 項目だけを指定します。引用、質問、否定は対象外です。
+親のあなたが定型文との一致に頼らず、依頼の意図で判断してください。
+テストの収集漏れの確認には review_collection（test_flow/T10）を選びます。
+設計の審査には review_design（design_flow/D）を選びます。
+審査依頼では classification を PM_REQUIRED とし、classification と action のみを指定してください。
+引用、否定、状況確認では ANSWER_ONLY / none を選び、実行しないでください。
+曖昧な依頼や複合依頼では CLARIFY / none を選び、実行しないでください。
+原文を改変せず、依頼の範囲を広げないでください。審査の受付は実行許可ではありません。
 continue の case は今回指定された案件 UUID に限り、同じチャットの案件を暗黙に選ぶ場合は省略します。
 案件の処理はツールに任せ、denied、hold、needs_choice では再実行せず、結果を伝えてください。"""
 
@@ -136,29 +142,42 @@ def _binding(meta):
 _CASE = re.compile(r"(?<![0-9a-f-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f-])", re.I)
 
 
+_REVIEW_ROUTES = {
+    "review_collection": ("test_flow", "T10"),
+    "review_design": ("design_flow", "D"),
+}
+
+
 def _decision(prompt, evaluation):
     require = pm_chat._require
     require(type(evaluation) is dict and evaluation.keys() <= {"classification", "action", "case", "scope"})
     require(all(type(v) is str and "\x00" not in v for v in evaluation.values()))
     kind, action = evaluation["classification"], evaluation["action"]
-    route = pm_skill_dispatch.select(prompt)
-    if route:
+    if action in _REVIEW_ROUTES or action in ("review", "t10"):
         require(evaluation.keys() == {"classification", "action"})
-        require(kind == "PM_REQUIRED" or (kind == "MIXED" and prompt == "T10を実行してください。"))
-        require(action == "review" or (action == "t10" and route[1] == "T10"))
-        return dict(classification=kind, action=action)
+        legacy = pm_skill_dispatch.select(prompt)
+        if action in _REVIEW_ROUTES:
+            route = _REVIEW_ROUTES[action]
+            require(kind == "PM_REQUIRED" and legacy in (None, route))
+        else:
+            # Only this historical spelling supported MIXED review receipts.
+            require(kind == "PM_REQUIRED" or (kind == "MIXED" and prompt == "T10を実行してください。"))
+            require(legacy and (action == "review" or legacy[1] == "T10"))
+            route = legacy
+        return dict(classification=kind, action=action), route
+
     case, scope = evaluation.get("case", ""), evaluation.get("scope", "")
     if kind in ("ANSWER_ONLY", "CLARIFY"):
         require(action == "none" and not case and not scope)
     else:
-        require(kind in ("PM_REQUIRED", "MIXED"))
+        require(kind in ("PM_REQUIRED", "MIXED") and pm_skill_dispatch.select(prompt) is None)
         if action == "new":
             require(not case and scope.strip())
         else:
             require(action == "continue" and not scope)
             ids = set(_CASE.findall(prompt))
             require(ids == ({pm_chat._uuid(case)} if case else set()))
-    return dict(classification=kind, action=action, case=case, scope=scope)
+    return dict(classification=kind, action=action, case=case, scope=scope), None
 
 
 def _turn(db, key):
@@ -167,8 +186,9 @@ def _turn(db, key):
                         WHERE session_id=? AND turn_id=? AND collision=0""", key).fetchone()
     pm_chat._require(row is not None)
     prompt, snapshot, skill, decision, result, digest = row
+    pm_chat._require(type(prompt) is str and prompt.strip())
     # Older non-review turns predate submission digests.
-    if digest is not None or pm_skill_dispatch.select(prompt):
+    if digest is not None or decision is None:
         pm_chat._require(digest == _digest(*key, prompt, snapshot, sha256(skill).hexdigest()))
     assessment = json.loads(snapshot)["assessment"]
     hashes = [s["sha256"] for s in assessment["sources"] if s["kind"] == "instruction"]
@@ -177,12 +197,12 @@ def _turn(db, key):
     return prompt, decision, result, digest
 
 
-def _waiting(prompt, run):
-    skill, view = pm_skill_dispatch.select(prompt)
+def _waiting(route, run):
+    skill, view = route
     return dict(status="awaiting_authorization", run=pm_chat._uuid(run), skill=skill, view=view)
 
 
-def _receipt(db, key):
+def _receipt(db, key, authorizing=False):
     """Verify both sides of the immutable turn/event binding in one transaction."""
     pm_chat._uuid(key[0])
     pm_chat._require(type(key[1]) is str and key[1].strip())
@@ -191,15 +211,18 @@ def _receipt(db, key):
                           WHERE session=? AND turn=?""", key).fetchone()
     pm_chat._require(event is not None)
     run, body, status, ticket, receipt, assignment = event
-    pm_chat._require(body == prompt and receipt == _digest(digest, decision, result))
-    pm_chat._require(decision == json.dumps(_decision(prompt, json.loads(decision))))
-    response = _waiting(prompt, run)
+    pm_chat._require(digest is not None and body == prompt and receipt == _digest(digest, decision, result))
+    validated, route = _decision(prompt, json.loads(decision))
+    pm_chat._require(route and decision == json.dumps(validated))
+    response = _waiting(route, run)
     pm_chat._require(result == json.dumps(response))
     if status == "awaiting_authorization":
         pm_chat._require(ticket is None and assignment is None)
     else:
+        pm_chat._require(status in ("assigned", "running", "done", "held")
+                         or (authorizing and status == "authorizing"))
         pm_chat._require(ticket and assignment == _digest(receipt, ticket))
-    return response, status, ticket, receipt
+    return response, status, ticket, receipt, body, validated["action"] in _REVIEW_ROUTES
 
 
 def evaluate(home, meta, evaluation) -> dict:
@@ -208,20 +231,20 @@ def evaluate(home, meta, evaluation) -> dict:
         key = (chat, turn)
         with _transaction(home) as db:
             prompt, previous, result, digest = _turn(db, key)
-            decision = _decision(prompt, evaluation)
+            decision, route = _decision(prompt, evaluation)
             encoded = json.dumps(decision, ensure_ascii=False)
             if previous is not None:
                 if previous != encoded:
                     return dict(status="denied")
-                if decision["action"] in ("review", "t10"):
+                if route:
                     return _receipt(db, key)[0]
                 return json.loads(result) if result else dict(
                     status="hold", classification=decision["classification"])
 
             kind, action = decision["classification"], decision["action"]
-            if action in ("review", "t10"):
-                pm_chat._require(result is None)
-                response = _waiting(prompt, str(uuid4()))
+            if route:
+                pm_chat._require(result is None and digest is not None)
+                response = _waiting(route, str(uuid4()))
                 saved = json.dumps(response)
                 db.execute("""UPDATE turns SET decision=?,result=?
                               WHERE session_id=? AND turn_id=?""", (encoded, saved, *key))
@@ -236,7 +259,7 @@ def evaluate(home, meta, evaluation) -> dict:
                                 status="answered" if kind == "ANSWER_ONLY" else "clarify")
             db.execute("UPDATE turns SET decision=?, result=? WHERE session_id=? AND turn_id=?",
                        (encoded, json.dumps(response) if response else None, *key))
-    except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
+    except (KeyError, TypeError, ValueError, OSError, sqlite3.Error, RecursionError):
         return dict(status="denied")
 
     # The committed decision is irreversible. Missing results never authorize retry.

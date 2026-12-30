@@ -39,7 +39,7 @@ def issue(home, sid, turn, ticket):
         encoded = json.dumps(ticket, allow_nan=False)
         ticket = json.loads(encoded)
         with gateway._transaction(home) as db:
-            response, status, _, receipt = gateway._receipt(db, key)
+            response, status, _, receipt, _, _ = gateway._receipt(db, key)
             if status != "awaiting_authorization" or not _active(home, ticket, response):
                 return False
             return db.execute("""UPDATE events SET status='assigned',ticket=?,assignment=?
@@ -52,20 +52,46 @@ def issue(home, sid, turn, ticket):
 class _Queue:
     """Expose only the Gateway event and single-use claim needed by dispatch."""
 
-    def __init__(self, home, key):
+    def __init__(self, home, key, *, policy=None, order=None):
+        self.policy = policy
+        self.order = deepcopy(order)
         self.lab = home
         self.path = home / ".pm_gateway.sqlite3"
         self.key = key
         with gateway._transaction(home) as db:
-            self.response, status, self.encoded, self.receipt = gateway._receipt(db, key)
+            (self.response, status, self.encoded, self.receipt,
+             self.body, self.semantic) = gateway._receipt(db, key)
         if status != "assigned":
             raise ValueError("no assignment")
         self.ticket = json.loads(self.encoded)
         self.status = status
 
     def current(self, db):
-        return gateway._receipt(db, self.key) == (
-            self.response, self.status, self.encoded, self.receipt)
+        return gateway._receipt(db, self.key, self.status == "authorizing") == (
+            self.response, self.status, self.encoded, self.receipt, self.body, self.semantic)
+
+    def assigned(self, session, turn):
+        if self.key != (session, turn) or self.status != "assigned":
+            return None
+        with gateway._transaction(self.lab) as db:
+            if not self.current(db):
+                return None
+        if self.semantic and (not callable(self.policy) or self.order is None):
+            return None
+        return self.response.copy()
+
+    def approved(self):
+        """A dispatch callback alone cannot approve a parent-selected route."""
+        with gateway._transaction(self.lab) as db:
+            if not self.current(db):
+                return False
+        if not self.semantic:
+            return True
+        try:
+            return (self.order is not None and callable(self.policy)
+                    and self.policy(*self.key, self.body, self.response.copy()) is True)
+        except Exception:
+            return False
 
     def _move(self, target):
         with gateway._transaction(self.lab) as db:
@@ -82,7 +108,7 @@ class _Queue:
     def execute(self, session, turn, authorize, invoke):
         if (session, turn) != self.key or not self._move("authorizing"):
             return
-        if authorize(deepcopy(self.ticket)) is not True:
+        if not self.approved() or authorize(deepcopy(self.ticket)) is not True:
             self._move("assigned")
             return
         # Commit the claim before runner I/O. Uncertain outcomes cannot be retried.
@@ -91,13 +117,14 @@ class _Queue:
             self._move("done")
 
 
-def run(home, sid, turn, *, order, permission, state, workspace, options=None, transport=None):
+def run(home, sid, turn, *, order, permission, state, workspace, options=None, transport=None,
+        policy=None):
     """Use the same live authorization at claim, execution and publication."""
     try:
         frozen = deepcopy(order)
         if not _unexpired(frozen["expires_at"]):
             return None
-        queue = _Queue(home, (sid, turn))
+        queue = _Queue(home, (sid, turn), policy=policy, order=frozen)
         response = queue.response
         route = response["skill"], response["view"]
         if not _active(home, queue.ticket, response):
