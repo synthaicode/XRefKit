@@ -59,7 +59,97 @@ returns the original receipt after checking the submission, stored decision,
 route and event. It does not report execution status or authorize work.
 The internal authorizing transition is unavailable for external replay.
 
-## Connect a trusted management process
+## Run the repository management host
+
+Provision the same private home, `policy.json` and trusted local Git root for
+all actions. Keep HEAD at the approved revision. Place standing rules in
+`pm/rules.txt` under a private `pm` directory. Retain `.management.sqlite3`,
+`runner`, `pm/work` and `outputs` across restarts. Use one management host.
+
+Before submission, record `SELECT coalesce(max(rowid),0) FROM turns` in
+`.pm_gateway.sqlite3` as the exclusive waterline. Never renumber turns.
+Atomically replace private UTF-8 `management.json` with `{"grants":[]}` or
+populate that list with objects containing exactly these fields.
+
+| Field | Operator value |
+| --- | --- |
+| `id`, `session` | Unique single-use UUID and authenticated session UUID |
+| `after`, `action` | Recorded waterline and one of `review_collection`, `review_design`, `new`, `continue` |
+| `case` | Selected case UUID for continue, empty string otherwise |
+| `project` | Stable logical token such as `example`, mapped to the native opening run |
+| `repo`, `revision` | Absolute Git root and full lowercase commit SHA matching policy |
+| `rules_sha256`, `expires`, `enabled` | Lowercase rules byte digest, Unix seconds and boolean |
+| `plan` | One approved plan below |
+| `turn`, `prompt_sha256` | Required only for new and continue. Opaque turn and SHA-256 of the exact original UTF-8 bytes |
+
+Preauthorize only the next matching review. Use `{}` for T10. D requires
+`files` mapping requirements, plan, policy, structure, design and xddp to
+`{"path":"role.md","sha256":"..."}` pins and `options` containing `model`,
+`root`, `probe` set to false, and absolute `auth` and `cli_dir` paths for the
+verified live Podman deployment. Keep credentials out of grants.
+
+For case work, wait for the routed receipt and independently verify intent
+before publishing the grant with the two extra fields. Preserve the original
+waterline. Retain cross-session selection rights in `policy.json`. Use one plan.
+
+```json
+{"kind":"inspect","path":"README.md","sha256":"..."}
+{"kind":"investigate","files":{"README.md":"...","tools/a.py":"..."},"symbol":"foo"}
+{"kind":"create","path":"memo.md","text":"approved text"}
+{"kind":"test","tests":["tests/test_x.py::test_x"]}
+{"kind":"edit_test","tests":["tests/test_x.py::test_x"],"path":"sample.py","sha256":"...","before":"one","after":"two"}
+```
+
+Replace each digest placeholder with the lowercase SHA-256 of the tracked
+Git blob contents at the approved revision. `inspect` returns the first
+2,000 decoded UTF-8 characters of that blob in `preview`, preserving newlines.
+
+For `investigate`, approve the exact file selection on a routed `new` or
+`continue` turn. Select 1–12 distinct repository-relative regular files
+ending in `.md`, `.py`, `.html` or `.toml`. Each must also exist without
+links in the worktree. Both versions must fit within 1 MiB each. Use an
+ASCII identifier for `symbol` or `""` to skip searching. No template or
+command is accepted. The worker reads current UTF-8 text without importing
+or running selected code.
+
+Evidence records the approved `revision` and a `files` list. Each entry
+includes its `path`, committed Git object ID (`blob`), current byte `sha256`,
+`changed` relative to the blob, and total `lines`. The worktree `outline`
+lists up to 60 `[line, name]` pairs for Python top-level functions, classes
+and their methods, Markdown or HTML headings, or TOML sections. `omitted`
+counts remaining entries. Whole-word, case-sensitive matches count once
+per line in `matched_lines`. The first 120 matching line numbers appear in
+`line_numbers`, with the rest counted in `omitted_matches`. Keep the selected
+snapshot stable through publication and lookup. Drift causes a hold.
+
+Creation requires literal path and text in the
+request and an absent destination under `outputs`. Test execution uses a
+disposable checkout. Both pytest routes execute trusted project code.
+Enforce isolation from secrets, private state, source writes and network at
+the host boundary. A temporary checkout and filtered environment alone
+cannot enforce that boundary.
+
+```text
+PYTHON -I -B -X utf8 CHECKOUT/tools/pm_gateway_manager.py HOME_DIR once
+PYTHON -I -B -X utf8 CHECKOUT/tools/pm_gateway_manager.py HOME_DIR serve
+PYTHON -I -B -X utf8 CHECKOUT/tools/pm_gateway_manager.py HOME_DIR stop
+PYTHON -I -B -X utf8 CHECKOUT/tools/pm_gateway_manager.py HOME_DIR status RUN
+PYTHON -I -B -X utf8 CHECKOUT/tools/pm_gateway_manager.py HOME_DIR result GRANT_UUID
+```
+
+After `serve`, pass the original grant's `id` to `result` to retrieve the
+same JSON as `status RUN`. The host finds the run in its private journal.
+No database query by the operator is needed. An unclaimed or unknown grant
+returns `null`. Lookup cannot start work or redirect a claim. Keep previews
+and investigation evidence private.
+
+Python callers use `once(home)`, `serve(home, stop_event)`,
+`result(home, identifier)` and `status(home, run)`. Once returns new summaries. Status rechecks current
+authority and evidence. Keep grants available while results are needed.
+Disable a grant to revoke it. Stop ends polling after current work.
+Reconcile holds and interrupted claims manually. Never reuse a grant ID.
+
+## Integrate a custom review host
 
 Supply these callbacks in operator code outside the model and MCP surface.
 Use one stable absolute journal path across polls, processes and restarts,

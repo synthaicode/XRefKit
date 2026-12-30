@@ -21,10 +21,12 @@ try {
     $suites = @(
         'tests/test_pm_gateway.py'
         'tests/test_pm_gateway_auto.py'
+        'tests/test_pm_gateway_manager.py'
         'tests/test_pm_gateway_recovery.py'
         'tests/test_pm_gateway_runner.py'
         'tests/test_pm_gateway_semantic.py'
         'tests/test_pm_gateway_stdio.py'
+        'tests/test_pm_gateway_work.py'
         'tests/test_pm_chat.py'
         'tests/test_pm_chat_mcp.py'
         'tests/test_pm_single_dispatch.py'
