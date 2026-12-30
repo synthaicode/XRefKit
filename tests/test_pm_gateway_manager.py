@@ -331,7 +331,7 @@ def test_design_dispatch_preserves_pins_and_operator_options(lab, manager, monke
     for row in manager.once(lab.home):
         no_verdict(row)
     execute.assert_called_once()
-    _, order, _ = execute.call_args.args
+    state, order, _ = execute.call_args.args
     dispatched = order["plan"]
     assert dispatched["attempt_id"] == "audit-" + receipt["run"]
     assert dispatched["project"] == receipt["run"]
@@ -339,9 +339,14 @@ def test_design_dispatch_preserves_pins_and_operator_options(lab, manager, monke
     assert dispatched["view"] == "D" and dispatched["files"] == plan["files"]
     actual = execute.call_args.kwargs["options"]
     assert actual.test_id == "D"
-    for name, expected in options.items():
-        value = getattr(actual, name)
-        assert (str(value) if isinstance(value, Path) else value) == expected
+    assert actual.project == dispatched["project"]
+    assert actual.revision == dispatched["revision"]
+    assert actual.output.absolute() == state / dispatched["attempt_id"]
+    assert isinstance(actual.auth, Path) and actual.auth == auth
+    assert isinstance(actual.cli_dir, Path) and actual.cli_dir == cli.parent.parent
+    assert actual.model == options["model"]
+    assert actual.root == options["root"]
+    assert actual.probe is False
 
 
 @pytest.mark.parametrize("fault", ["expired", "session", "ambiguous", "rules", "commit",
