@@ -415,9 +415,15 @@ def test_investigate_reports_current_bytes_without_importing(lab, manager):
         "tests/code.py": (
             "from pathlib import Path\n"
             f"Path({str(marker)!r}).touch()\n"
+            'example = """\n'
+            "def fake(): pass\n"
+            '"""\n'
             "def foo():\n"
             "    def hidden(): pass\n"
             "class Widget:\n"
+            '    """Example:\n'
+            "    def pretend(self): pass\n"
+            '    """\n'
             "    def render(self): pass\n"
         ).encode(),
     }
@@ -428,7 +434,7 @@ def test_investigate_reports_current_bytes_without_importing(lab, manager):
         "README.md": [[1, "最新"], [3, "More"]],
         "page.html": [[1, "Intro"], [3, "Details"]],
         "config.toml": [[1, "app"], [3, "app.logging"]],
-        "tests/code.py": [[3, "foo"], [5, "Widget"], [6, "Widget.render"]],
+        "tests/code.py": [[6, "foo"], [8, "Widget"], [12, "Widget.render"]],
     }
     tree = lab.git("write-tree")
     status = lab.git("status", "--porcelain", "--ignored")
@@ -449,7 +455,7 @@ def test_investigate_reports_current_bytes_without_importing(lab, manager):
         assert row["lines"] == len(data.splitlines())
         expected = outlines[name]
         if name == "tests/code.py":
-            assert row["outline"] in (expected, [*expected[:2], [6, "render"]])
+            assert row["outline"] in (expected, [*expected[:2], [12, "render"]])
         else:
             assert row["outline"] == expected
         assert row["line_numbers"] == []
@@ -460,8 +466,10 @@ def test_investigate_caps_outline_and_counts_matching_lines(lab, manager):
     headings = [f"Item {i}" for i in range(61)]
     text = "".join(f"# {name}\n" for name in headings)
     text += "Foo foobar foo_bar\n" + "foo foo!\n" * 121
-    plan = investigate(lab, {"README.md": text.encode()}, "foo")
+    plan = investigate(lab, {"README.md": b"# Original\nfoo\n"}, "foo")
+    (lab.repo / "README.md").write_bytes(text.encode())
     row, = investigate_once(lab, manager, plan)["files"]
+    assert row["changed"] is True
     assert row["outline"] == [[i, name] for i, name in enumerate(headings[:60], 1)]
     assert row["line_numbers"] == list(range(63, 183))
     assert row["matched_lines"] == 121
@@ -485,7 +493,9 @@ def test_investigate_rechecks_before_publication(lab, manager, monkeypatch):
     monkeypatch.setattr(pm_gateway_work, "execute", drift)
     summary, = manager.once(lab.home)
     assert target.read_bytes() == b"after!"
-    no_verdict(summary)
+    claim, = executions(lab)
+    assert claim["status"] != "done" and not claim.get("evidence_refs")
+    assert summary == dict(run=str(UUID(summary["run"])), status="hold", verdict=None)
     assert manager.status(lab.home, summary["run"]) == summary
 
 
@@ -493,6 +503,7 @@ def test_inspect_preview_preserves_newlines_and_counts_characters(lab, manager):
     text = "本文\r\n" + "界" * 1995 + "終extra"
     (lab.repo / "README.md").write_bytes(text.encode())
     lab.commit()
+    (lab.repo / "README.md").write_bytes(b"unapproved local preview\n")
     plan = dict(kind="inspect", path="README.md", sha256=digest(text.encode()))
     grant, _ = route_for_approval(lab, "Inspect README.md", plan)
     lab.publish(grant)
@@ -501,15 +512,16 @@ def test_inspect_preview_preserves_newlines_and_counts_characters(lab, manager):
     assert results[0]["evidence"]["preview"] == text[:2000]
 
 
-@pytest.mark.parametrize("fault", ["revoked", "tampered", "drift"])
+@pytest.mark.parametrize("fault", ["revoked", "tampered", "drift", "retarget"])
 def test_result_by_grant_after_serve(lab, manager, fault):
+    import os
     import subprocess
     import sys
     import time
 
     from test_pm_gateway_manager import MANAGER, child_env
 
-    plan = investigate(lab, {"README.md": DOC})
+    plan = investigate(lab, {"README.md": DOC, "second.md": b"before"})
     first, _ = route_for_approval(lab, QUESTION, plan)
     second, _ = route_for_approval(lab, "Read the introduction",
                                    dict(kind="inspect", path="README.md", sha256=digest(DOC)))
@@ -548,25 +560,58 @@ def test_result_by_grant_after_serve(lab, manager, fault):
 
     claims = executions(lab)
     assert len(claims) == 2
-    one, two = lookup(first), lookup(second)
+    pending, _ = route_for_approval(lab, "Check again", plan)
+    lab.publish(first, second, pending)
+
+    def histories():
+        return {p: p.read_bytes() for p in work.glob("*/process-history.json")}
+
+    before = histories()
+    one = lookup(first)
+    assert histories() == before
+    two = lookup(second)
+    assert histories() == before
     assert one["run"] != two["run"]
     assert one["status"] == two["status"] == "completed"
     assert one["evidence"]["files"][0]["path"] == "README.md"
+    assert one["evidence"]["files"][1]["path"] == "second.md"
     assert two["evidence"]["preview"] == DOC.decode()
-    unknown = cli("result", str(uuid4()))
-    assert unknown.returncode != 0 or json.loads(unknown.stdout) is None
+    for identifier in (str(uuid4()), pending["id"]):
+        missing = cli("result", identifier)
+        if missing.stdout.strip():
+            assert json.loads(missing.stdout) is None
+        else:
+            assert missing.returncode != 0
+        assert histories() == before
     assert executions(lab) == claims
 
+    results = manager.once(lab.home)
+    run = finished(lab, manager, results)
+    assert run not in (one["run"], two["run"])
+    before = histories()
+    assert lookup(pending) == results[0]
+    assert histories() == before
+    new, = [c for c in executions(lab) if c not in claims]
+    assert new["status"] == "done" and new["evidence_refs"]
+
     if fault == "revoked":
-        lab.publish(dict(first, enabled=False), second)
+        lab.publish(dict(first, enabled=False), second, pending)
+    elif fault == "retarget":
+        changed = dict(plan, files={"README.md": digest(DOC)})
+        lab.publish(dict(first, plan=changed), second, pending)
     elif fault == "drift":
-        (lab.repo / "README.md").write_bytes(b"# Modified\n")
+        target = lab.repo / "second.md"
+        original = target.stat()
+        target.write_bytes(b"after!")
+        os.utime(target, ns=(original.st_atime_ns, original.st_mtime_ns))
+        assert target.stat().st_size == original.st_size
+        assert target.stat().st_mtime_ns == original.st_mtime_ns
     else:
         ref, = next(c["evidence_refs"] for c in claims if one["run"] in c["evidence_refs"][0])
         history, = [p for p in work.glob("*/process-history.json") if ref.encode() in p.read_bytes()]
         history.write_bytes(history.read_bytes().replace(ref.encode(), b"invalid"))
-    before = {p: p.read_bytes() for p in work.glob("*/process-history.json")}
-    held_result = lookup(first)
-    assert held_result["run"] == one["run"]
-    no_verdict(held_result)
-    assert {p: p.read_bytes() for p in work.glob("*/process-history.json")} == before
+    before = histories()
+    expected = dict(run=one["run"], status="hold", verdict=None)
+    assert lookup(first) == expected
+    assert manager.status(lab.home, one["run"]) == expected
+    assert histories() == before
