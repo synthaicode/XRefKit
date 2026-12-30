@@ -39,7 +39,9 @@ def wrapper(package):
 def test_installed_distribution_dependency_matches_core():
     requirements = [Requirement(value) for value in
                     metadata("xrefkit-skills-brownfield").get_all("Requires-Dist", [])]
-    core = next(req for req in requirements if req.name == "xrefkit")
+    core_requirements = [req for req in requirements if req.name.lower() == "xrefkit"]
+    assert core_requirements
+    core = core_requirements[0]
     assert version("xrefkit") in core.specifier
     assert "0.6.0" not in core.specifier
     # The published gate also runs this suite against the previous release.
@@ -51,7 +53,16 @@ def test_installed_distribution_dependency_matches_core():
         assert ("0.7.10" in core.specifier) is (installed < Version("0.3.2"))
         assert ("0.7.13" in core.specifier) is (installed < Version("0.4.1"))
         assert "0.7.18" in core.specifier
-    assert "0.8.0" not in core.specifier
+    assert ("0.8.0" in core.specifier) is (installed >= Version("0.4.2"))
+    if installed.public == "0.4.2":
+        assert len(core_requirements) == 1
+        assert core.marker is None
+        assert not core.extras
+        assert core.url is None
+        assert {str(spec) for spec in core.specifier} == {">=0.7.18", "<0.9.0"}
+        assert "0.7.21" in core.specifier
+        assert "0.9.0" not in core.specifier
+        assert installed_package().manifest.requires.xrefkit_core == ">=2.0.0 <3.0.0"
     assert CORE_PROTOCOL_VERSION == "2.0.0"
 
 

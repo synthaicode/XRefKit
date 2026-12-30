@@ -16,15 +16,15 @@ import pytest
 from xrefkit_skills_project_management import process, progress_screen
 
 if find_spec("xrefkit_skills_project_management.desktop_continuity") is None:
-    if version("xrefkit-skills-project-management") != "0.1.15":
-        raise ImportError("Missing desktop_continuity outside PM 0.1.15")
+    if version("xrefkit-skills-project-management") not in {"0.1.15", "0.1.16"}:
+        raise ImportError("Missing desktop_continuity outside legacy PM 0.1.15 or 0.1.16")
     source = Path(progress_screen.__file__).read_bytes().replace(b"\r\n", b"\n")
     published = "080a8b87f1e04f38f97dab4c50384b9ba4b28d95d6e927b3cb990000fe7185bb"
     if hashlib.sha256(source).hexdigest() != published:
         raise ImportError("Missing desktop_continuity with an unrecognized PM progress_screen.py")
 
     def test_published_pm_fingerprint():
-        assert version("xrefkit-skills-project-management") == "0.1.15"
+        assert version("xrefkit-skills-project-management") in {"0.1.15", "0.1.16"}
         assert hashlib.sha256(source).hexdigest() == published
 
     def test_published_pm_requires_approval_for_schedule_baseline(tmp_path):

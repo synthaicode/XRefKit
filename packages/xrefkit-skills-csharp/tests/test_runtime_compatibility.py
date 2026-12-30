@@ -1,9 +1,10 @@
 """Exercise the installed entry point and actual Core resolver, not just import."""
 import json
 import hashlib
-from importlib.metadata import version
+from importlib.metadata import metadata, version
 
 import yaml
+from packaging.requirements import Requirement
 from packaging.version import Version
 
 from xrefkit.discovery import discover_skill_packages
@@ -20,9 +21,29 @@ def expected_review_outputs(package_version):
     return outputs
 
 
+def test_patch_core_dependency():
+    name = "xrefkit-skills-csharp"
+    if Version(version(name)).public != "0.1.6":
+        return  # Published releases retain their original Core constraints.
+    requirements = [Requirement(value) for value in metadata(name).get_all("Requires-Dist", [])]
+    core_requirements = [req for req in requirements if req.name.lower() == "xrefkit"]
+    assert len(core_requirements) == 1
+    core = core_requirements[0]
+    assert core.marker is None
+    assert not core.extras
+    assert core.url is None
+    assert {str(spec) for spec in core.specifier} == {">=0.7.8", "<0.9.0"}
+    assert "0.7.21" in core.specifier
+    assert "0.8.0" in core.specifier
+    assert "0.9.0" not in core.specifier
+    assert version("xrefkit") in core.specifier
+
+
 def test_installed_package_resolves_every_skill(tmp_path):
     package = next(p for p in discover_skill_packages() if p.package_id == "xrefkit.skills.csharp")
     assert package.version == version("xrefkit-skills-csharp")
+    if package.version == "0.1.6":
+        assert package.manifest.requires.xrefkit_core == ">=2.0.0 <3.0.0"
     registry = build_registry(package_manifests=[], discover_entry_points=True,
                               enabled_package_ids={package.package_id})
     for provided in package.manifest.provides.skills:

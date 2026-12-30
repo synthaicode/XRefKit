@@ -1,4 +1,4 @@
-"""Recognize only the published PM build without the Desktop API."""
+"""Recognize only legacy PM 0.1.15 and 0.1.16 builds without the Desktop API."""
 
 from hashlib import sha256
 from importlib import import_module
@@ -23,8 +23,8 @@ def _published_legacy():
             import_module(name)
         return False
 
-    if version("xrefkit-skills-project-management") != "0.1.15":
-        raise ImportError("Missing Desktop APIs outside PM 0.1.15")
+    if version("xrefkit-skills-project-management") not in {"0.1.15", "0.1.16"}:
+        raise ImportError("Missing Desktop APIs outside legacy PM 0.1.15 or 0.1.16")
     source = Path(progress_screen.__file__).read_bytes().replace(b"\r\n", b"\n")
     published = "080a8b87f1e04f38f97dab4c50384b9ba4b28d95d6e927b3cb990000fe7185bb"
     if sha256(source).hexdigest() != published:
