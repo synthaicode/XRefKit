@@ -11,6 +11,15 @@ os.environ["XREFKIT_PM_OPEN_PROGRESS"] = "0"
 
 
 def pytest_ignore_collect(collection_path, config):
+    current = Version(version("xrefkit-skills-project-management")) >= Version("0.8.0")
+    if collection_path.name == "test_optional_learning.py":
+        return not current
+    # The original 0.1.x APIs remain covered on their published wheels.
+    # Their 0.8 counterparts run in Brownfield and paired-wheel integration.
+    if current and collection_path.name in {
+        "test_domain_agreements.py", "test_artifact_sources.py", "test_agreement_handoff.py"
+    }:
+        return True
     introduced = {
         "test_task_runner.py": "0.1.13",
         "test_plan_criteria.py": "0.1.11",

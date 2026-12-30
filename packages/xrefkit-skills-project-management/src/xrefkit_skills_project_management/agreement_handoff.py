@@ -3,12 +3,16 @@ import argparse
 import json
 from pathlib import Path
 
-from .domain_agreements import read_agreement
 from .schedule import _fields, _require
 
 
 def prepare(root, domain, revisions):
     """Return a Core domain catalog and the exact evidence bodies for the executor."""
+    try:
+        from xrefkit_skills_brownfield.domain_agreements import read_agreement
+    except ImportError as exc:
+        raise ValueError("Install xrefkit-skills-brownfield>=0.8.0 for domain agreements") from exc
+
     _require(isinstance(revisions, list) and revisions, "select at least one agreement revision")
     entries, points = [], []
     selected = set()

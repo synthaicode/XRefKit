@@ -1,12 +1,15 @@
 """Exercise the installed Brownfield contract with the actual Core runtime."""
+import hashlib
 import json
 import re
 import shutil
-from importlib.metadata import metadata, version
+from importlib.metadata import distribution, metadata, version
 
 import pytest
 import yaml
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from xrefkit.discovery import discover_skill_packages
@@ -50,8 +53,16 @@ def test_installed_distribution_dependency_matches_core():
     if mixed_package:
         assert ("0.7.10" in core.specifier) is (installed < Version("0.3.2"))
         assert ("0.7.13" in core.specifier) is (installed < Version("0.4.1"))
-        assert "0.7.18" in core.specifier
-    assert "0.8.0" not in core.specifier
+        if installed < Version("0.8.0"):
+            assert "0.7.18" in core.specifier
+        else:
+            assert core.marker is None
+            assert core.specifier == SpecifierSet(">=0.8.0,<0.9.0")
+            for req in requirements:
+                if canonicalize_name(req.name) == "xrefkit-skills-project-management":
+                    assert req.marker and not req.marker.evaluate({"extra": ""})
+    if installed < Version("0.8.0"):
+        assert "0.8.0" not in core.specifier
     assert CORE_PROTOCOL_VERSION == "2.0.0"
 
 
@@ -159,8 +170,14 @@ def test_installed_native_skills_are_discoverable_and_bound_to_evidence(tmp_path
         assert [item.id for item in package.manifest.provides.skills] == ["brownfield.workflow"]
         return
     stable = {"design_flow", "test_flow"} if Version(package.version) >= Version("0.4.0") else set()
+    if Version(package.version) >= Version("0.8.0"):
+        stable.add("domain_agreement_learning")
     assert {item.id for item in native} == expected | stable
+    assert len(native) == len(expected | stable)
     catalog = XRefCatalog.build(tmp_path, discover_packages=True)
+    owners = [entry.package_id for entry in catalog.skills
+              if entry.skill_id == "domain_agreement_learning" or entry.definition_xid == "9C85E6DA37F1"]
+    assert owners == ([package.package_id] if "domain_agreement_learning" in stable else [])
     for item in native:
         definition = load_skill_definition(package.package_root / item.path)
         governance = load_governance_record(package.package_root / item.governance_path)
@@ -173,6 +190,39 @@ def test_installed_native_skills_are_discoverable_and_bound_to_evidence(tmp_path
         entry = catalog.get_skill(item.id)
         assert entry["package_id"] == package.package_id
         assert entry["maturity"] == expected_maturity
+        if item.id == "domain_agreement_learning":
+            _check_historical_learning(package.package_root, item, entry, governance)
         for need in definition["metadata"]["knowledge_needs"]:
             for xid in need["seed_xids"]:
                 assert catalog.get_document_by_xid(xid)["content"], xid
+
+
+def _check_historical_learning(root, item, entry, governance):
+    # SHA-256 of the original PM definition, approval record and promotion evidence.
+    definition = "f939fc53773ccec593dc2e7a5717e2a8d80c99c06774a50f0d3c7123217dae49"
+    approval = "b94d8137f61d695f25e7c0f3da91f382a9884c35d769a8e70aaed40df17486eb"
+    observation = "observations/2026-12-05_domain_agreement_learning_stable.md"
+    assert item.xid == entry["definition_xid"] == governance["definition_xid"] == "9C85E6DA37F1"
+    assert governance["definition_content_hash"] == definition
+    assert governance["observation_refs"] == governance["promotion"]["basis_refs"] == [observation]
+    assert entry["skill_content"].encode() == (root / item.path).read_bytes()
+    for path, digest in (
+        (item.path, definition),
+        (item.governance_path, approval),
+        (observation, "a232eaf35eed88035c3c57634e226d687299039fb441210c9646c9c242e792eb"),
+    ):
+        assert hashlib.sha256((root / path).read_bytes()).hexdigest() == digest
+
+
+def test_learning_wheel_contents():
+    dist = distribution("xrefkit-skills-brownfield")
+    files = {path.as_posix() for path in dist.files}
+    modules = {"xrefkit_skills_brownfield/" + name + ".py"
+               for name in ("domain_agreements", "artifact_sources", "agreement_cli")}
+    if Version(dist.version) < Version("0.8.0"):
+        assert files.isdisjoint(modules)
+        assert not any("domain_agreement_learning" in path for path in files)
+    else:
+        assert modules <= files
+        assert "xrefkit/knowledge_ports.py" in {path.as_posix() for path in distribution("xrefkit").files}
+        assert "xrefkit_skills_brownfield/knowledge_ports.py" not in files

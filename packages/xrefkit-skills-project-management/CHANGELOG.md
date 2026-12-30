@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (local candidate)
+
+- Brownfield owns stable `domain_agreement_learning`. Its standalone `xrefkit-brownfield-agreements` CLI supports `inspect-artifacts`, `extract-agreements` with `--host`, `list-agreements` and `show-agreement`.
+
+- PM provides eight trial coordination Skills and requires Core `>=0.8.0,<0.9.0`. Existing `xrefkit-pm` agreement commands and handoff reads delegate to optional Brownfield via `xrefkit-skills-project-management[documents]`. PM retains `--codex`.
+- Preserve Skill XID `9C85E6DA37F1`, stable governance and existing agreement IDs, content hashes and evidence. PM 0.1.15 and Brownfield 0.4.1 remain historical standalone installed-package test targets.
+
+- Default new Brownfield design and test proposals to 0.8.0. Explicit version pins and existing locks remain unchanged.
 
 - Remove the PM `[api]` extra. Codex CLI is the only built-in PM task runner. Set `XREFKIT_PM_CODEX_EXE` to the absolute path of the Codex executable. PM rejects `XREFKIT_PM_RUNNER=responses` before dispatch even with an API key. Custom commands and Core's shared API remain available separately.
 - Check the configured executable before dispatch. An unavailable CLI raises `OSError`. PM never falls back to the API or passes API credentials to the CLI.

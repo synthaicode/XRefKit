@@ -1,6 +1,6 @@
 # XRefKit Project Management
 
-Distribution: **xrefkit-skills-project-management 0.1.15**.
+Local candidate: **xrefkit-skills-project-management 0.8.0**.
 Package ID: `xrefkit.skills.project_management`.
 
 `XREFKIT_PM_RUNNER` defaults to `codex`, the only built-in task runner.
@@ -63,13 +63,28 @@ values, custom UI, Azure attachment adapter or generic work tracker is bundled.
 
 ## Learn domain agreement points
 
-Markdown input is supported by the base install. For XLSX and text-based PDF input, install the documents extra with `python -m pip install "xrefkit-skills-project-management[documents]"`. Select the domain and its source documents. Mark designated decisions and operative standards with `--rule` and illustrative material with `--artifact`.
+Brownfield 0.8.0 owns the stable `domain_agreement_learning` Skill (XID
+`9C85E6DA37F1`). PM loads Brownfield on demand for agreement commands and handoff
+reads. Unrelated PM operations work without it. Install the optional integration
+with `python -m pip install "xrefkit-skills-project-management[documents]"`
+for Markdown, XLSX and text-based PDF input. The existing PM commands continue
+to read PM 0.1.15 Knowledge by domain, XID and content hash without rewriting
+stored bytes or citations. Mark decisions and standards with `--rule` and
+examples with `--artifact`.
 
 ```shell
 xrefkit-pm inspect-artifacts --rule meeting-decision.md --artifact previous-form.xlsx --out passages.json
 xrefkit-pm extract-agreements PROJECT passages.json --domain ledger --codex
 xrefkit-pm list-agreements PROJECT --domain ledger
 xrefkit-pm show-agreement PROJECT XID CONTENT_HASH --domain ledger
+```
+
+PM handles `--codex`. For offline use without PM, replace `xrefkit-pm` with
+`xrefkit-brownfield-agreements` for inspection, listing and reading. Supply
+your local analysis command for extraction.
+
+```shell
+xrefkit-brownfield-agreements extract-agreements PROJECT passages.json --domain ledger --host LOCAL_ANALYZER
 ```
 
 The extractor identifies the decision, applicable conditions, supported conclusion, parties where known, and verbatim source evidence. A finding based on examples is an inference. A conflict includes both citations. The analyst assesses whether a passage establishes a decision. The host checks citation identity and exact text and permits `agreed` only when all cited sources were designated as rules. Review the condition and passages before applying an agreement to another task. Each revision can be retrieved by domain, XID and content hash. To revise an existing point, include its exact reference in the input's `previous_agreements` list. The analysis adapter can also be supplied with `--host COMMAND ...`.
@@ -140,7 +155,9 @@ This explicit tool does not execute or promote the eight Skills.
 
 For a new schema 2 project using Brownfield design or test, specify the
 public Brownfield release in the task's `skill_version` before proposing the
-plan. Install that exact Brownfield version in the execution environment.
+plan. For new proposals, `public-stable` selects Brownfield 0.8.0.
+Until it is available on PyPI, pin a published version explicitly.
+Install the exact selected Brownfield version in the execution environment.
 PM shows the pinned release in the plan overview and supplies an opened Core
 Skill Run to the host. Planning and startup both require access to PyPI.
 
@@ -161,19 +178,19 @@ python integration/brownfield_project_management/examples/external_service_cycle
 
 The eight coordination definitions are **trial**, following explicit user approval and a
 set of bundled observations. Actual project operation is
-not established by that observation. The stable domain agreement learning definition has a separate accepted trial and Brownfield handoff observation. Packaged governance is explicitly bound in the manifest and
+not established by those observations. Packaged governance is explicitly bound in the manifest and
 checked against each definition's exact hash. This package requires Core
-`>=0.7.21,<0.8.0` for native package-governance support. Publication and public
+`>=0.8.0,<0.9.0` for native governance and the Desktop monitor. Publication and public
 availability are verified separately from source and candidate-build validation.
 
 Install after compatible Core and this package are published:
 
 ```console
-python -m pip install xrefkit-skills-project-management==0.1.15
+python -m pip install xrefkit-skills-project-management==0.8.0
 ```
 
 MCP discovery uses the normal `xrefkit.skill_packages` entry point and the enabled
-package ID above. It exposes the eight trial coordination methods and the stable domain agreement learning method.
+package ID above. It exposes only the eight trial coordination methods.
 Semantic selection needs no user-supplied Skill name. Trial runs still require
 instruction-derived runtime inputs and applicable project prerequisites. Supply
 the packaged `governance/skills/<skill_id>.json` to any direct CLI
@@ -201,7 +218,7 @@ PR checks use the local candidate Core. Release install checks require compatibl
 Core from PyPI and fail if it is absent; publish cannot precede those checks.
 
 Publication requires a separate authorized release and the tag matching
-`xrefkit-skills-project-management-v0.1.15`. No tag or upload is created by
+`xrefkit-skills-project-management-v0.8.0`. No tag or upload is created by
 preparation. Configure PyPI pending Trusted Publisher with owner `synthaicode`,
 repository `XRefKit`, workflow `python-skill-project-management-package.yml`,
 environment `pypi`; existing OIDC publishing needs no API-token secret.

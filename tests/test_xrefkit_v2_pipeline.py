@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -19,8 +20,8 @@ from xrefkit.models.common import version_satisfies
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-REPO_XDDP_PACKAGE_ROOT = REPO_ROOT / "packages" / "xrefkit-skills-xddp-design" / "src" / "xrefkit_skills_xddp_design"
-REPO_XDDP_PACKAGE_MANIFEST = REPO_XDDP_PACKAGE_ROOT / "package_manifest.yaml"
+REPO_BROWNFIELD_PACKAGE_ROOT = REPO_ROOT / "packages" / "xrefkit-skills-brownfield" / "src" / "xrefkit_skills_brownfield"
+REPO_BROWNFIELD_PACKAGE_MANIFEST = REPO_BROWNFIELD_PACKAGE_ROOT / "package_manifest.yaml"
 REPO_CSHARP_PACKAGE_ROOT = REPO_ROOT / "packages" / "xrefkit-skills-csharp" / "src" / "xrefkit_skills_csharp"
 REPO_CSHARP_PACKAGE_MANIFEST = REPO_CSHARP_PACKAGE_ROOT / "package_manifest.yaml"
 REPO_LEGACY_LOCAL_MANIFEST = (
@@ -416,14 +417,51 @@ def test_minimal_mcp_facade_resolves_entry(tmp_path: Path) -> None:
     assert effective["effective_skill_id"] == "project.order_change_design"
 
 
-def test_repository_xddp_design_package_resolves_legacy_local_fixture() -> None:
+def test_order_system_owner_migration(tmp_path: Path) -> None:
+    root = shutil.copytree(REPO_LEGACY_LOCAL_MANIFEST.parent, tmp_path / "xrefkit.local")
+    manifest_path = root / "local_manifest.yaml"
+    skill_path = root / "skills/order_change_design.skill.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    skill = yaml.safe_load(skill_path.read_text(encoding="utf-8"))
+    dependency, = manifest["requires"]["skill_packages"]
+    extension, = skill["xrefkit"]["extends"]
+    owner = "xrefkit.skills.brownfield"
+    retired = "xrefkit.skills.xddp.design"
+    assert dependency["package_id"] == owner
+    assert extension["ref"] == owner + "::xddp.design.change_design"
+
+    def load_order_system():
+        return build_registry(package_manifests=[REPO_BROWNFIELD_PACKAGE_MANIFEST],
+                              local_manifest_path=manifest_path)
+
+    dependency["package_id"] = retired
+    _write_yaml(manifest_path, manifest)
+    with pytest.raises(ValueError, match=r"required package is not loaded: xrefkit\.skills\.xddp\.design"):
+        load_order_system()
+
+    dependency["package_id"] = owner
+    extension["ref"] = retired + "::xddp.design.change_design"
+    _write_yaml(manifest_path, manifest)
+    _write_yaml(skill_path, skill)
+    with pytest.raises(ValueError, match="extends package mismatch"):
+        EffectiveSkillResolver(load_order_system()).resolve_entry("project.order_change_design")
+
+    extension["ref"] = owner + "::xddp.design.change_design"
+    _write_yaml(skill_path, skill)
+    bundle = EffectiveSkillResolver(load_order_system()).resolve_entry("project.order_change_design")
+    assert bundle.base_contracts == [extension["ref"]]
+
+
+def test_repository_brownfield_resolves_legacy_local_fixture() -> None:
     registry = build_registry(
-        package_manifests=[REPO_XDDP_PACKAGE_MANIFEST],
+        package_manifests=[REPO_BROWNFIELD_PACKAGE_MANIFEST],
         local_manifest_path=REPO_LEGACY_LOCAL_MANIFEST,
     )
 
     bundle = EffectiveSkillResolver(registry).resolve_entry("project.order_change_design")
 
+    assert bundle.base_contracts == ["xrefkit.skills.brownfield::xddp.design.change_design"]
+    assert {entry.package_id for entry in bundle.source_trace if entry.package_id} == {"xrefkit.skills.brownfield"}
     assert bundle.effective_skill_id == "project.order_change_design"
     assert "traceability" in bundle.required_outputs
     assert "unknowns" in bundle.required_outputs
@@ -448,7 +486,7 @@ def test_repository_legacy_fixture_cli_tree_and_resolved_json(capsys: object) ->
         "--mode",
         "tree",
         "--package-manifest",
-        str(REPO_XDDP_PACKAGE_MANIFEST),
+        str(REPO_BROWNFIELD_PACKAGE_MANIFEST),
         "--local-manifest",
         str(REPO_LEGACY_LOCAL_MANIFEST),
     ]) == 0
@@ -465,12 +503,17 @@ def test_repository_legacy_fixture_cli_tree_and_resolved_json(capsys: object) ->
         "--mode",
         "resolved-json",
         "--package-manifest",
-        str(REPO_XDDP_PACKAGE_MANIFEST),
+        str(REPO_BROWNFIELD_PACKAGE_MANIFEST),
         "--local-manifest",
         str(REPO_LEGACY_LOCAL_MANIFEST),
     ]) == 0
     resolved = json.loads(capsys.readouterr().out)
     assert resolved["effective_skill_id"] == "project.order_change_design"
+    assert resolved["base_contracts"] == ["xrefkit.skills.brownfield::xddp.design.change_design"]
+    traces = {entry["xid"]: entry for entry in resolved["source_trace"]}
+    for xid in ("xid-entry-xddp-design-change-design", "xid-include-xddp-traceability-instruction"):
+        assert traces[xid]["package_id"] == "xrefkit.skills.brownfield"
+        assert traces[xid]["content_hash"].startswith("sha256:")
     assert resolved["loaded_texts"]["included"][0]["load_reason"] == "include_fragment"
     assert "used_xids" in resolved["required_outputs"]
 

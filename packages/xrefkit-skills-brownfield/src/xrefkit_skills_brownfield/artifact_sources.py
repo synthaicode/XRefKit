@@ -1,4 +1,4 @@
-"""Inspect explicitly selected PM artifacts and emit revision-bound evidence passages."""
+"""Inspect explicitly selected artifacts and emit revision-bound evidence passages."""
 from __future__ import annotations
 
 from collections import Counter
@@ -133,7 +133,7 @@ def document_rows(suffix, data, issues):
                 except PdfminerException as exc:
                     raise ValueError(f"PDF could not be read: {exc}") from exc
     except ImportError as exc:
-        raise ValueError("Install xrefkit-skills-project-management[documents] to inspect artifacts") from exc
+        raise ValueError("Install xrefkit-skills-brownfield[documents] to inspect artifacts") from exc
     except (BadZipFile, SyntaxError, KeyError) as exc:
         raise ValueError(f"invalid XLSX archive or document structure: {exc}") from exc
 

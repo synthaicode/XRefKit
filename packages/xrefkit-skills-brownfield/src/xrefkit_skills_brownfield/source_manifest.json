@@ -40,6 +40,11 @@
       "source": "skills/test_flow/references/evaluation-methods.md",
       "source_sha256": "e4f17e95ffaeb332b44773eb282c297ec056f23b0770d43402b222ebec834a2a",
       "packaged_sha256": "e4f17e95ffaeb332b44773eb282c297ec056f23b0770d43402b222ebec834a2a"
+    },
+    {
+      "source": "skills/domain_agreement_learning/SKILL.v1.md",
+      "source_sha256": "f939fc53773ccec593dc2e7a5717e2a8d80c99c06774a50f0d3c7123217dae49",
+      "packaged_sha256": "f939fc53773ccec593dc2e7a5717e2a8d80c99c06774a50f0d3c7123217dae49"
     }
   ]
 }

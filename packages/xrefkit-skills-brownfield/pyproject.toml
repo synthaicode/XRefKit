@@ -4,19 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xrefkit-skills-brownfield"
-version = "0.4.1"
+version = "0.8.0"
 description = "XRefKit brownfield requirements, planning, design, manufacturing, and testing Skill Package"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-  "xrefkit>=0.7.18,<0.8.0"
+  "xrefkit>=0.8.0,<0.9.0"
 ]
 
 [project.optional-dependencies]
-project-management = ["xrefkit-skills-project-management>=0.1.0,<0.2.0"]
-test = ["pytest>=8"]
+project-management = ["xrefkit-skills-project-management>=0.8.0,<0.9.0"]
+documents = ["openpyxl>=3.1,<4", "pdfplumber>=0.11.6,<0.12"]
+test = ["pytest>=8", "jsonschema>=4,<5", "openpyxl>=3.1,<4", "pdfplumber>=0.11.6,<0.12", "reportlab>=4,<5"]
 
 [project.scripts]
+xrefkit-brownfield-agreements = "xrefkit_skills_brownfield.agreement_cli:main"
 xrefkit-brownfield-understanding = "xrefkit_skills_brownfield.understanding:main"
 
 [project.entry-points."xrefkit.skill_packages"]
@@ -31,6 +33,8 @@ where = ["src"]
   "source_manifest.json",
   "governance/**/*.json",
   "observations/*.md",
+  "schemas/*.json",
+  "knowledge/*.md",
   "skills/*.yaml",
   "skills/**/*.md",
   "knowledge/**/*.md",
