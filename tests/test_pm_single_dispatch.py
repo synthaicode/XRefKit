@@ -66,6 +66,30 @@ def test_allowed_workers(tmp_path, monkeypatch, capsys, action):
     direct.assert_called_once_with(tmp_path, *args)
 
 
+@pytest.mark.parametrize("fault", ["duplicate", "case", "scope", "last_attempt"])
+def test_invalid_worker_stdout(tmp_path, monkeypatch, capsys, fault):
+    if fault == "scope":
+        args = (CHAT, "new", "", "review")
+        result = dict(status="routed", case=CASE, scope="changed")
+    else:
+        args = (CHAT, "continue", CASE, "")
+        result = dict(status="routed", case=CASE, scope="review", last_attempt=None)
+        if fault == "case":
+            result["case"] = TURN
+        elif fault == "last_attempt":
+            result["last_attempt"] = dict(attempt_id="audit-1", revision="ab" * 20,
+                                          provenance="deterministic", status="hold", verdict="pass")
+    stdout = json.dumps(result)
+    if fault == "duplicate":
+        # A last-key-wins parser would accept the otherwise valid routed result.
+        stdout = '{"status":"denied",' + stdout[1:]
+    child = Mock(return_value=Mock(returncode=0, stdout=stdout.encode()))
+    monkeypatch.setattr(chat.subprocess, "run", child)
+    assert chat._run_worker(tmp_path, *args) == DENIED
+    child.assert_called_once()
+    assert capsys.readouterr() == ("", "")
+
+
 @pytest.mark.parametrize("body", [JP, "Run T10", "Run T10 now"])
 @pytest.mark.parametrize("ending", ["", "\n", "。", ".", "!\n", "！\r\n"])
 def test_standalone_commands(body, ending):

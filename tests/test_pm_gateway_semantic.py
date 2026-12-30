@@ -163,9 +163,16 @@ def test_original_required(tmp_path, intake, fault):
 ])
 def test_parent_abstains(tmp_path, intake, body, kind):
     _, meta, policy = submit(tmp_path, body)
-    # Exercise the parent's decisions without binding the instructions to a language.
     assert policy == gateway.POLICY
-    assert all(token in policy for token in (COLLECTION, DESIGN_ACTION, "none", "CLARIFY"))
+    # Required Japanese guidance in the delivered prompt, independent of POLICY.
+    for sentence in (
+        "親のあなたが定型文との一致に頼らず、依頼の意図で判断してください。",
+        "テストの収集漏れの確認には review_collection（test_flow/T10）を選びます。",
+        "設計の審査には review_design（design_flow/D）を選びます。",
+        "引用、否定、状況確認では ANSWER_ONLY / none を選び、実行しないでください。",
+        "曖昧な依頼や複合依頼では CLARIFY / none を選び、実行しないでください。",
+    ):
+        assert sentence in policy.splitlines()
     result = gateway.evaluate(tmp_path, meta, dict(classification=kind, action="none"))
     assert result == dict(status="clarify" if kind == "CLARIFY" else "answered",
                           classification=kind)
@@ -226,13 +233,18 @@ def standalone(e):
         db.execute("CREATE TABLE events(session,turn,run,body,status)")
         db.execute("INSERT INTO events VALUES (?,?,?,?,?)",
                    (*e.key, e.reply["run"], e.body, "assigned"))
-    assert skills.dispatch(queue, *e.key, authorize=lambda *args: True,
-                           orders={e.view: e.order}, state=e.state, root=e.root,
-                           options=SimpleNamespace(test_id="D") if e.view == "D" else None) is None
-    queue.execute.assert_not_called()
-    e.entry.assert_not_called()
-    e.formal.assert_not_called()
-    e.finish.assert_not_called()
+    authorize = Mock(return_value=True)
+    for copied in (False, True):
+        if copied:
+            queue.response = e.reply.copy()
+            queue.ticket = e.ticket.copy()
+        assert skills.dispatch(queue, *e.key, authorize=authorize,
+                               orders={e.view: e.order}, state=e.state, root=e.root,
+                               options=SimpleNamespace(test_id="D") if e.view == "D" else None) is None
+        for operation in (queue.execute, authorize, e.run_spy, e.entry, e.formal, e.finish):
+            operation.assert_not_called()
+        with closing(sqlite3.connect(queue.path)) as db:
+            assert db.execute("SELECT status FROM events").fetchall() == [("assigned",)]
     e.dispatch.reset_mock()
 
 
@@ -279,6 +291,27 @@ def test_status_misclassified_by_parent(review):
     e.policy.assert_called_once_with(*e.key, STATUS, e.reply)
 
 
+@pytest.mark.parametrize("body,action,route", CASES)
+@pytest.mark.parametrize("approval", ["missing", "different_body", "truthy"])
+def test_direct_runner_requires_body_approval(review, body, action, route, approval):
+    e = review(body, action, route, approved=body + "\n" if approval == "different_body" else body)
+    assert runner.issue(e.home, *e.key, e.ticket)
+    assert e.replay() == e.reply
+    assert e.permission(*e.key, e.ticket, *route, e.order) is True
+    e.permission.reset_mock()
+    if approval == "truthy":
+        e.policy = Mock(return_value=1)
+    kwargs = {} if approval == "missing" else dict(policy=e.policy)
+    assert runner.run(e.home, *e.key, order=e.order, permission=e.permission,
+                      state=e.state, workspace=e.root,
+                      options=SimpleNamespace(test_id="D") if route == D else None,
+                      **kwargs) is None
+    if approval != "missing":
+        e.policy.assert_any_call(*e.key, body, e.reply)
+    for operation in (e.entry, e.formal, e.finish):
+        operation.assert_not_called()
+
+
 @pytest.mark.parametrize("fault", ["body", "result", "receipt", "decision", "route", "digest"])
 def test_invalid_receipt_before_policy(review, fault):
     e = review()
@@ -309,7 +342,8 @@ def test_assignment_and_session_binding(review):
     wrong = str(uuid4()), e.key[1]
     assert not runner.issue(e.home, *wrong, e.ticket)
     assert runner.issue(e.home, *e.key, e.ticket)
-    kwargs = dict(order=e.order, permission=e.permission, state=e.state, workspace=e.root)
+    kwargs = dict(order=e.order, permission=e.permission, policy=e.policy,
+                  state=e.state, workspace=e.root)
     assert runner.run(e.home, *wrong, **kwargs) is None
     with gateway._transaction(e.home) as db:
         db.execute("UPDATE events SET assignment='changed'")
