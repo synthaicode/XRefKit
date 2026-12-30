@@ -13,6 +13,7 @@ publication remains independent of changed paths.
 | Workflow | Events | Checked inputs and behavior |
 | --- | --- | --- |
 | `python-package.yml` | PR; filtered `main` push; `v*.*.*` tag | Repository Core, full root pytest suite, governance validation, package build/security/install gates, and official Skill compatibility against the exact built Core wheel. |
+| `python-skill-project-management-package.yml` | Filtered PR and `xrefkit-skills-project-management-v*.*.*` tag | Project Management package and workflow. Standalone publication excludes 0.8.0. |
 | `python-skill-brownfield-package.yml` | Filtered PR; `xrefkit-skills-brownfield-v*.*.*` tag | Brownfield package tree including XDDP Design, its workflow, artifact inspection and import-smoke tools. The release check installs public Core and the optional Project Management extra. |
 | `python-skill-csharp-package.yml` | Filtered PR; `xrefkit-skills-csharp-v*.*.*` tag | CSharp package tree, its workflow, artifact inspection tool. Package tests run against an installed public Core dependency. |
 | `python-skill-batch-regression-package.yml` | Filtered PR; `xrefkit-skills-batch-regression-v*.*.*` tag | Batch regression package tree, its workflow, artifact inspection and import-smoke tools. Package tests run against an installed public Core dependency. |
@@ -69,12 +70,31 @@ Core dependency is resolved from PyPI; changing
 that installed dependency. These files consequently do not start those package
 workflows. Changing a package's own dependency declaration does.
 
-Core-to-Skill compatibility is validated by the Core workflow with the exact
-newly built Core wheel and both published Skills and repository candidates.
-A checked-out Core change starts Core CI, which owns this compatibility evidence.
-XDDP Design follows Brownfield CI and release tags. Run the 26 XDDP cases
-only for versions that include the Skill. Exclude them from the historical
-Brownfield `0.4.1` job.
+## Core publication gates
+
+PR and `main` runs of `python-package.yml` validate only. The
+`publish-to-pypi` job requires a Core version tag push and a successful
+`skill-compatibility` job.
+
+| Built Core | Compatibility evidence | Tag publication |
+| --- | --- | --- |
+| `0.8.0` | `--scope candidate` checks each of the four Skill wheels and their combined install against the exact Core wheel. Retain the candidate `report.json` and logs. | Only `v0.8.0` publishes the five projects together. Standalone Skill tag jobs reject `0.8.0`. |
+| Other versions | `--scope all` checks published and candidate Skills. | Repeat `--scope published` before release and upload Core from `dist/`. |
+
+Before tagging `v0.8.0`, all five PyPI projects must trust
+`synthaicode/XRefKit` workflow `python-package.yml` in environment `pypi`.
+The same-run artifact contains the checked wheels, separately built sdists
+and `train/manifest.json`. Run `tools/coordinated_release.py` to seal the
+commit and ten SHA256 digests in the compatibility job and verify them in
+the publishing job. Upload from each `train/NAME/` in order, starting with
+Core, then Project Management, Brownfield, CSharp and Batch Regression.
+Confirm each pair of filenames and digests on PyPI before continuing.
+
+Uploads are not atomic. Keep `skip-existing: false` and require manual
+reconciliation against the original manifest before any partial rerun.
+XDDP Design ships only with Brownfield and has no separate release.
+Run the 26 XDDP cases only for versions that include the Skill. Exclude
+them from the historical Brownfield `0.4.1` job.
 
 ## Maintaining Coverage
 

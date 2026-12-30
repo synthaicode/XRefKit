@@ -5,10 +5,9 @@
 
 The Core release workflow tests the exact built Core wheel against official
 Skill distributions before it can create a GitHub Release or publish to PyPI.
-Changing the Core version in `pyproject.toml` does not bypass this check: it
-runs on every Core pull request, main push, and Core release tag. The wheel
-version must match the project version. No Core release is performed by the
-checker itself.
+The check runs on Core pull requests, qualifying pushes to `main` and Core
+release tags. The wheel version must match `pyproject.toml`. The checker
+itself performs no release.
 
 ## Inventory and separate evidence
 
@@ -17,21 +16,18 @@ The checker reconciles it with every `packages/**/pyproject.toml` declaring
 the `xrefkit.skill_packages` entry-point group. A new unlisted package or
 a mismatched path fails the inventory check.
 
-| Official distribution | Publication | Published check | Candidate check |
-| --- | --- | --- | --- |
-| xrefkit-skills-brownfield | PyPI | required | required |
-| xrefkit-skills-csharp | PyPI | required | required |
-| xrefkit-skills-batch-regression | PyPI | required | required |
-| xrefkit-skills-project-management | PyPI (alpha) | required | required; native v1 and draft governance |
+Core `0.8.0` requires `--scope candidate` for all four official Skills listed
+below. Other Core versions retain `--scope all` for both
+candidate and published checks. PRs and pushes to `main` validate only.
+Only a matching Core version tag push can publish.
 
 The **published** scope retrieves the current non-yanked wheel directly from
 official PyPI, verifies its SHA256, and checks its actual `Requires-Dist`.
 It installs that wheel and the exact candidate Core wheel in an isolated venv.
 It never substitutes the repository's repaired Skill project for the public
-wheel. A Skill must be published first if users cannot yet install a compatible
-public combination. The published scope is repeated immediately before the
-publication job's first external release action to detect registry changes
-since the earlier compatibility job.
+wheel. For Core versions other than `0.8.0`, the workflow repeats
+`--scope published` before the first external release action to detect
+registry changes since the earlier compatibility job.
 After the individual checks pass, a further clean environment installs all
 published official Skills together and loads them with all their package IDs
 enabled, catching shared dependency and registry/XID conflicts. Source-only
@@ -42,8 +38,7 @@ enables every candidate together, including source-only packages. Individual
 success cannot mask candidate dependency or XID collisions.
 
 The **candidate** scope builds and installs each inventoried repository Skill
-in a separate isolated venv with that same Core artifact. Passing this scope
-does not satisfy the published scope. A source-only candidate is not silently
+in a separate isolated venv with that same Core artifact. Its report covers those candidate wheels only. A source-only candidate is not silently
 excluded: incompatible dependencies, loader failures, or missing regression
 tests block the candidate scope and therefore Core publication.
 
@@ -91,31 +86,49 @@ Brownfield retains its own evaluation manifest. The 26 XDDP cases use
 that include the Skill. Historical Brownfield `0.4.1` must run its own
 regressions without collecting those cases.
 
-## Public release order for 0.8.0
+## Coordinated release of 0.8.0
 
-All four currently published Skill packages exclude Core `0.8.0`. The
-published compatibility gate therefore blocks the Core release.
+Before pushing the single Core tag `v0.8.0`, confirm that **all five PyPI
+projects** trust the GitHub Actions publisher for repository
+`synthaicode/XRefKit`, workflow `python-package.yml`, environment `pypi`.
+Standalone Skill tag checks reject `0.8.0`. XDDP Design ships within Brownfield.
 
-1. Add intermediate versions to the installed-package test matrices while
-   retaining historical and candidate coverage. For each incompatible public
-   Skill, prepare a compatibility release that supports both the available
-   public Core and the exact candidate Core wheel. Test both combinations
-   before publishing the intermediate Skill release. Keep dependency,
-   regression and combined-install checks intact.
-2. Rerun the published and candidate gates for all four Skills, individually
-   and together. Release Core `v0.8.0` only after the gates pass, including
-   the final published recheck.
-3. Release Project Management `0.8.0` against public Core first. Then release
-   Brownfield `0.8.0`. Brownfield's release check installs the optional
-   `project-management` extra, which requires public Project Management
-   `>=0.8.0,<0.9.0`.
+1. `skill-compatibility` checks the built Core wheel against the four candidate
+   wheels individually and together. Review the candidate `report.json` for
+   versions, SHA256 digests and probe results. Keep those exact five wheels
+   and build the five source distributions separately.
+2. Stage one wheel and one sdist per `train/NAME/`. Run
+   `python tools/coordinated_release.py seal train "${GITHUB_SHA}"` on the fresh
+   tree. The tool checks filenames and embedded names and versions, then
+   records the commit and SHA256 of every file in `train/manifest.json`.
+3. `publish-to-pypi` restores the same-run artifact and runs
+   `python tools/coordinated_release.py verify train "${GITHUB_SHA}"` before
+   uploading anything. It uses the verified files without rebuilding.
+4. Upload each pair in the order below. Immediately after each upload, run
+   `python tools/coordinated_release.py confirm train "${GITHUB_SHA}" NAME`.
+   This rechecks the entire train and polls PyPI for both exact filenames
+   and SHA256 digests. A single matching file can appear first. A conflicting
+   digest, unexpected file or exhausted retry limit stops publication.
+
+| Order | PyPI project and directory name |
+| --- | --- |
+| 1 | `xrefkit` |
+| 2 | `xrefkit-skills-project-management` |
+| 3 | `xrefkit-skills-brownfield` |
+| 4 | `xrefkit-skills-csharp` |
+| 5 | `xrefkit-skills-batch-regression` |
+
+**Publication is not atomic.** Keep `skip-existing: false`. After a partial
+failure, stop and manually reconcile every visible PyPI filename and digest
+with the original manifest and candidate report before considering a rerun.
+Earlier uploads can remain public even when confirmation fails.
 
 ## Local use and boundary
 
 ```powershell
 python -m pip install build packaging
 python -m build --outdir dist
-python tools/check_skill_compatibility.py --core-wheel dist/xrefkit-0.8.0-py3-none-any.whl --scope all --output .tmp/skill-compatibility
+python tools/check_skill_compatibility.py --core-wheel dist/xrefkit-0.8.0-py3-none-any.whl --scope candidate --output .tmp/skill-compatibility
 ```
 
 The JSON report records scopes, exact versions and hashes, and failure reasons;
