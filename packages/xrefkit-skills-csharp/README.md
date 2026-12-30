@@ -7,9 +7,14 @@ entry point group so XRefKit can discover `package_manifest.yaml`.
 
 It does not include executable tools.
 
-Compatibility: requires XRefKit >=0.7.8,<0.8.0 and Python >=3.11.
+Compatibility: requires XRefKit >=0.7.8,<0.9.0 and Python >=3.11.
 The manifest requirement >=2.0.0 <3.0.0 refers to the Skill Package
 core protocol, separately from the Python distribution version.
+
+## 0.1.6
+
+This compatibility patch extends the XRefKit range to include 0.8.x and keeps
+the minimum version at 0.7.8.
 
 ## 0.1.5
 

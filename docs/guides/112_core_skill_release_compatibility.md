@@ -88,6 +88,19 @@ contract inheritance, file-backed references, on-demand branch availability,
 the output schema, CLI resolution, and rejection cases. It remains unpublished;
 a successful candidate check does not authorize publication.
 
+## Bridge releases for Core 0.8.x
+
+Raise only the Core distribution upper bound to `<0.9.0` for these four
+patches. Keep each lower bound and the manifest protocol unchanged.
+
+1. Build Project Management `0.1.16` only from the reviewed maintenance commit
+   based on tag `xrefkit-skills-project-management-v0.1.15` (`4688b9e2`).
+   Do not tag or build this patch from `main`, which retains the Desktop changes.
+2. After merge, build Brownfield `0.4.2`, CSharp `0.1.6`, and Batch Regression
+   `0.4.5` from the reviewed commit on `main`.
+3. Publish the reviewed Skill patches before rerunning the published and
+   candidate checks against the exact Core wheel. Leave Core and XDDP unchanged.
+
 ## Local use and boundary
 
 ```powershell
