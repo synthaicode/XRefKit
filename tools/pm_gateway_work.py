@@ -4,12 +4,40 @@ from hashlib import sha256
 import os
 from pathlib import Path, PureWindowsPath
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 
 from tools import pm_chat as chat, pm_collection_audit, pm_fixed_review as fixed
 from tools.pm_chat import _require as require
+
+
+def temp_root(home, repo):
+    base = Path(tempfile.gettempdir())
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        # Check the original path before expansion can hide an unsafe component.
+        require(base.is_absolute() and len(base.drive) == 2 and ".." not in base.parts)
+        chat._directory(Path(base.anchor))
+        require(all(":" not in p and not p.endswith((" ", ".")) for p in base.parts[1:]))
+        for part in (*reversed(base.parents), base):
+            info = part.lstat()
+            require(stat.S_ISDIR(info.st_mode) and
+                    not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        expand = ctypes.WinDLL("kernel32", use_last_error=True).GetLongPathNameW
+        expand.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+        expand.restype = wintypes.DWORD
+        buffer = ctypes.create_unicode_buffer(32768)
+        require(0 < expand(str(base), buffer, len(buffer)) < len(buffer))
+        expanded = Path(buffer.value)
+        require(expanded.samefile(base))
+        base = expanded
+    chat._directory(base)
+    require(not any(base.is_relative_to(p) for p in (repo, home)))
+    return base
 
 
 def environment():
@@ -32,7 +60,10 @@ def checkout(repo, revision):
     require(_git(repo, "rev-parse", "HEAD").strip() == revision.encode())
     records = _git(repo, "ls-tree", "-rz", revision).decode().split("\0")[:-1]
     require(all(r.startswith(("100644 blob ", "100755 blob ")) for r in records))
-    fixed._check_names(r.split("\t", 1)[1] for r in records)
+    # Escape literal brackets only for inventory validation. Escape the marker
+    # too so distinct prefixes stay distinct under the shared casefold check.
+    escapes = str.maketrans({"%": "%0", "[": "%1", "]": "%2"})
+    fixed._check_names(r.split("\t", 1)[1].translate(escapes) for r in records)
 
 
 def _path(name):
@@ -128,8 +159,7 @@ sys.exit(pytest.main(['-o', 'addopts=', '-p', 'no:cacheprovider', *nodes],
 def _test(home, grant, original, authorize):
     plan, revision = grant["plan"], grant["revision"]
     repo = Path(grant["repo"])
-    base = Path(tempfile.gettempdir()).resolve()
-    require(not any(base.is_relative_to(p) for p in (repo, home)))
+    base = temp_root(home, repo)
     with tempfile.TemporaryDirectory(dir=base) as tmp:
         root = Path(tmp) / "repo"
         _git(Path(tmp), "clone", "--no-local", "--no-hardlinks", "-n", "--", str(repo), str(root))

@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
-import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -168,13 +167,18 @@ _audit_lock = threading.Lock()
 
 
 @contextmanager
-def _audit_environment():
+def _audit_environment(home, repo):
     with _audit_lock:
         original = fixed._audit_env
         owner = threading.get_ident()
 
         def environment():
-            return work.environment() if owner == threading.get_ident() else original()
+            if owner != threading.get_ident():
+                return original()
+            env = work.environment()
+            base = str(work.temp_root(home, repo))
+            env.update(TEMP=base, TMP=base, TMPDIR=base)
+            return env
 
         fixed._audit_env = environment
         try:
@@ -210,9 +214,7 @@ class Assignment:
         repo, revision, rights, raw = chat._policy(home, self.key[0])
         require(str(repo) == g["repo"] and revision == g["revision"])
         if g["action"] == "review_collection" or g["plan"].get("kind") in ("test", "edit_test"):
-            base = Path(tempfile.gettempdir())
-            chat._directory(base)
-            require(not base.is_relative_to(home) and not base.is_relative_to(repo))
+            work.temp_root(home, repo)
         work.checkout(repo, revision)
         chat._directory(home / "pm", private=True)
         if os.path.lexists(home / "pm/work"):
@@ -301,7 +303,7 @@ class Assignment:
         require(state == self.state and root == self.repo and order == expected)
         if settings is not None:
             return entry.execute(state, order, root, authorize=authorize, options=settings)
-        with _audit_environment():
+        with _audit_environment(self.home, root):
             return entry.execute(state, order, root, authorize=authorize)
 
     def execute(self):
