@@ -348,6 +348,47 @@ def dispatcher():
     return skill_release_dispatch
 
 
+def write_project_versions(root, versions):
+    for name in NAMES:
+        directory = root if name == NAMES[0] else root / "packages" / name
+        directory.mkdir(parents=True, exist_ok=True)
+        version = versions.get(name, "0.8.0")
+        (directory / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "{version}"\n', encoding="utf-8"
+        )
+
+
+@pytest.mark.parametrize("ref", ["refs/pull/42/merge", "refs/tags/v0.8.0"])
+def test_mode_initial_release(tmp_path, dispatcher, ref):
+    write_project_versions(tmp_path, {})
+    assert dispatcher.mode(tmp_path, ref) == "0.8.0"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_mode_independent_patch_on_pr(tmp_path, dispatcher, name):
+    write_project_versions(tmp_path, {name: "0.8.1"})
+    assert dispatcher.mode(tmp_path, "refs/pull/42/merge") == "independent"
+
+
+def test_mode_matching_later_versions_are_independent(tmp_path, dispatcher):
+    write_project_versions(tmp_path, dict.fromkeys(NAMES, "0.8.1"))
+    assert dispatcher.mode(tmp_path, "refs/tags/v0.8.1") == "independent"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_mode_standalone_patch_tag(tmp_path, dispatcher, name):
+    write_project_versions(tmp_path, {name: "0.8.1"})
+    tag = "v0.8.1" if name == NAMES[0] else f"{name}-v0.8.1"
+    assert dispatcher.mode(tmp_path, f"refs/tags/{tag}") == "independent"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_mode_rejects_mixed_versions_on_initial_core_tag(tmp_path, dispatcher, name):
+    write_project_versions(tmp_path, {name: "0.8.1"})
+    with pytest.raises(ValueError):
+        dispatcher.mode(tmp_path, "refs/tags/v0.8.0")
+
+
 def test_dispatch_waits_for_each_returned_run(dispatcher):
     expected = []
     payload = {"ref": "v0.8.0", "inputs": {"core_run_id": CORE_ID}}
@@ -472,8 +513,10 @@ def test_core_tag_routing_and_candidate_gate():
     verifiers = {(path.name, key) for path in WORKFLOWS.glob("*.y*ml")
                  for key, job in workflow(path.name).get("jobs", {}).items()
                  if "coordinated_release.py verify" in runs(job.get("steps", []))}
-    assert verifiers == {("python-package.yml", "publish-to-pypi")} | {
-        (skill_file(name), "publish-coordinated") for name in NAMES[1:]}
+    assert verifiers == {
+        ("python-package.yml", "publish-to-pypi"),
+        ("python-package.yml", "github-release"),
+    } | {(skill_file(name), "publish-coordinated") for name in NAMES[1:]}
     publish = core["jobs"]["publish-to-pypi"]
     assert "skill-compatibility" in publish["needs"]
     assert publish["if"] == "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
@@ -493,11 +536,7 @@ def test_core_tag_routing_and_candidate_gate():
     mode, = [s for s in steps if s.get("id") == "mode"]
     blocking(mode)
     assert "if" not in mode
-    assert [line.strip() for line in mode["run"].splitlines() if line.strip()] == [
-        "if [[ -f dist/xrefkit-0.8.0-py3-none-any.whl ]]; then",
-        'echo "version=0.8.0" >> "$GITHUB_OUTPUT"',
-        "fi",
-    ]
+    assert mode["run"].strip() == 'python tools/skill_release_dispatch.py mode >> "$GITHUB_OUTPUT"'
     assert '--scope candidate' in script and '--scope all' in script
     assert "--scope published" not in script
     assert re.search(r'coordinated_release\.py seal train "?\$\{?GITHUB_SHA\}?"?', script)
