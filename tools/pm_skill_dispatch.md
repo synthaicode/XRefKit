@@ -149,6 +149,59 @@ authority and evidence. Keep grants available while results are needed.
 Disable a grant to revoke it. Stop ends polling after current work.
 Reconcile holds and interrupted claims manually. Never reuse a grant ID.
 
+## Formal live review credentials and crash recovery
+
+Use the verified Linux deployment (UID 1003, local rootless Podman), a
+trusted private runner directory on persistent local storage with flock
+support, and private directories under /dev/shm. Use the same user, Podman
+store and absolute state path across restarts. Keep other processes from
+changing these directories. The Gateway uses `home / "runner"`.
+
+For a provisioned source, supply an absolute path to a nonempty, single-link
+regular file owned by the runner, mode 0400 or 0600, in its own owner-only
+directory under /dev/shm. The operator retains the original and is responsible
+for removing it. Each formal live step mounts only a fresh 0400 copy read-only.
+Probes, injected reviews and standalone adapter calls have no managed lease.
+
+For direct staging, feed binary stdin from a trusted pipe ending at EOF.
+Both staging and copying accept up to 1 MiB. Keep bytes out of commands,
+environment variables, grants, logs and evidence. For example, in a trusted
+operator process with the existing approval integration available:
+
+```python
+import sys
+from tools import pm_gateway_manager, pm_review_cleanup
+
+state = home / "runner"
+with pm_review_cleanup.temporary_source(state, sys.stdin.buffer) as auth:
+    # The operator supplies this callback and independently approves the path.
+    publish_approved_grant(auth_path=str(auth))
+    summaries = pm_gateway_manager.once(home)
+```
+
+Run the manager or authorized formal dispatch synchronously on the same
+thread inside the context. For direct dispatch use the yielded Path as
+`options.auth`. A separate poller cannot borrow this lock. The path expires
+on exit. Later checks that require the original path can return a hold.
+Use a provisioned source when ongoing path validation is required.
+
+The private `.review-cleanup` directory tracks the staged source and step
+copy separately before any secret bytes are written. After SIGKILL, run
+`once` or restart `serve` even if no grants remain. Opening the formal
+runner store also retries cleanup. An outstanding create inherits the lock.
+Recovery checks the generated exact name, ownership label and recorded ID
+when available, then removes only the inspected full ID. It never prunes.
+Unlinking a copy cannot revoke access through a running container's mount.
+
+Busy or unresolved cleanup blocks new dispatch. An empty poll alone does
+not prove cleanup. Check `pm_review_cleanup.recover(state)` while idle.
+If it returns false, wait for active work, verify storage and Podman access,
+and reconcile any changed file, label or ID against private evidence before
+retrying. Preserve unresolved intents. Investigate possible credential
+exposure and rotate through the operator's credential provider if needed.
+Cleanup cannot restore lost evidence, release a PM hold, approve a result
+or replay a claim. It covers only these two intents in this state directory.
+
 ## Integrate a custom review host
 
 Supply these callbacks in operator code outside the model and MCP surface.

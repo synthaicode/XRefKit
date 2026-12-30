@@ -9,7 +9,7 @@ import re
 import sqlite3
 import stat
 
-from . import pm_fixed_review as fixed
+from . import pm_fixed_review as fixed, pm_review_cleanup
 
 
 def _require(ok, message="invalid review evidence"):
@@ -53,6 +53,7 @@ def _store(state):
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             raise ValueError("runner busy") from exc
+        _require(pm_review_cleanup.recover(state), "review cleanup busy or unresolved")
         with closing(sqlite3.connect(database, isolation_level=None)) as db:
             db.row_factory = sqlite3.Row
             db.execute("""CREATE TABLE IF NOT EXISTS jobs (
@@ -260,6 +261,12 @@ def dispatch(state: Path, plan, root: Path, *, options=None, invoke=None) -> dic
         try:
             if audit:
                 returned = fixed.run_t10(root, plan["revision"], out)
+            elif live:
+                token = fixed.podman._formal_state.set(state_path)
+                try:
+                    returned = fixed.execute(plan, root, out, options=options, invoke=invoke)
+                finally:
+                    fixed.podman._formal_state.reset(token)
             else:
                 returned = fixed.execute(plan, root, out, options=options, invoke=invoke)
         except Exception:

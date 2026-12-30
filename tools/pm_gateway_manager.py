@@ -19,7 +19,7 @@ if __name__ == "__main__":
 
 from tools import pm_chat as chat, pm_fixed_review as fixed, pm_formal_runner as formal
 from tools import pm_gateway as gateway, pm_gateway_auto as auto, pm_gateway_work as work
-from tools import pm_runner_entry as entry
+from tools import pm_runner_entry as entry, pm_review_cleanup
 from tools.pm_chat import _require as require
 from xrefkit_skills_project_management import desktop_continuity as desktop, process
 
@@ -396,11 +396,16 @@ def once(home):
     home = Path(home)
     results = []
     try:
+        chat._directory(home, private=True)
+        if not pm_review_cleanup.recover(home / "runner"):
+            return results
         targets = _targets(home)
     except Exception:
         return results
     for key, grant in targets.items():
         try:
+            if results and not pm_review_cleanup.recover(home / "runner"):
+                break
             with _journal(home) as db:
                 if db.execute("SELECT 1 FROM claims WHERE id=? OR (session=? AND turn=?)",
                               (grant["id"], *key)).fetchone():
