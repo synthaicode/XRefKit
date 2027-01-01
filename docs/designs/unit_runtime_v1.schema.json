@@ -1,0 +1,1399 @@
+{
+  "$defs": {
+    "Artifact": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "format": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Format",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Id",
+          "type": "string"
+        },
+        "ref": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Ref",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "digest",
+        "ref",
+        "format"
+      ],
+      "title": "Artifact",
+      "type": "object"
+    },
+    "AssignedFinding": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptance": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Acceptance",
+          "type": "string"
+        },
+        "action": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Action",
+          "type": "string"
+        },
+        "artifact": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Artifact",
+          "type": "string"
+        },
+        "axis": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Axis",
+          "type": "string"
+        },
+        "basis": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Basis",
+          "type": "string"
+        },
+        "criterion": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Criterion",
+          "type": "string"
+        },
+        "detail": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Detail",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Id",
+          "type": "string"
+        },
+        "location": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Location",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "Checker",
+            "Reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "submission": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Submission",
+          "type": "string"
+        },
+        "task_id": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Task Id",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "artifact",
+        "action",
+        "location",
+        "detail",
+        "basis",
+        "acceptance",
+        "axis",
+        "role",
+        "task_id",
+        "submission",
+        "criterion",
+        "version"
+      ],
+      "title": "AssignedFinding",
+      "type": "object"
+    },
+    "Assignment": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Actor",
+          "type": "string"
+        },
+        "engine": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Engine",
+          "type": "string"
+        },
+        "environment": {
+          "$ref": "#/$defs/Environment"
+        },
+        "implementation": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Implementation",
+          "type": "string"
+        },
+        "instruction": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Instruction",
+          "type": "string"
+        },
+        "method": {
+          "enum": [
+            "deterministic",
+            "ai"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "read": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Read",
+          "type": "array"
+        },
+        "required_evidence": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Required Evidence",
+          "type": "array"
+        },
+        "skill": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Skill",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Version",
+          "type": "string"
+        },
+        "write": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Write",
+          "type": "array"
+        }
+      },
+      "required": [
+        "actor",
+        "skill",
+        "version",
+        "implementation",
+        "engine",
+        "method",
+        "environment",
+        "read",
+        "write",
+        "instruction",
+        "required_evidence"
+      ],
+      "title": "Assignment",
+      "type": "object"
+    },
+    "Axis": {
+      "additionalProperties": false,
+      "properties": {
+        "checker": {
+          "$ref": "#/$defs/Assignment"
+        },
+        "criterion": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Criterion",
+          "type": "string"
+        },
+        "reviewer": {
+          "$ref": "#/$defs/Assignment"
+        },
+        "revision": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Revision",
+          "type": "string"
+        },
+        "scope": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Scope",
+          "type": "array"
+        },
+        "timing": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Timing",
+          "type": "string"
+        }
+      },
+      "required": [
+        "criterion",
+        "revision",
+        "timing",
+        "scope",
+        "checker",
+        "reviewer"
+      ],
+      "title": "Axis",
+      "type": "object"
+    },
+    "Classification": {
+      "additionalProperties": false,
+      "properties": {
+        "decisions": {
+          "items": {
+            "$ref": "#/$defs/Decision"
+          },
+          "minItems": 1,
+          "title": "Decisions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "decisions"
+      ],
+      "title": "Classification",
+      "type": "object"
+    },
+    "Control": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "hold",
+            "resume",
+            "invalidate",
+            "receive"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "authority": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Authority",
+          "type": "string"
+        },
+        "launch": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Launch",
+          "type": "string"
+        },
+        "operation": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Operation",
+          "type": "string"
+        },
+        "subject": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Subject",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        }
+      },
+      "required": [
+        "target",
+        "launch",
+        "operation",
+        "action",
+        "subject",
+        "authority"
+      ],
+      "title": "Control",
+      "type": "object"
+    },
+    "Decision": {
+      "additionalProperties": false,
+      "properties": {
+        "finding_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Finding Id",
+          "type": "string"
+        },
+        "policy_need": {
+          "enum": [
+            "unnecessary",
+            "necessary",
+            "unclear"
+          ],
+          "title": "Policy Need",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Reason",
+          "type": "string"
+        },
+        "references": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "References",
+          "type": "array"
+        }
+      },
+      "required": [
+        "finding_id",
+        "policy_need",
+        "reason",
+        "references"
+      ],
+      "title": "Decision",
+      "type": "object"
+    },
+    "Environment": {
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Image",
+          "type": "string"
+        },
+        "isolation": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Isolation",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "workspace",
+            "podman"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "network": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Network",
+          "type": "string"
+        },
+        "permissions": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Permissions",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "image",
+        "network",
+        "permissions",
+        "isolation"
+      ],
+      "title": "Environment",
+      "type": "object"
+    },
+    "Evaluation": {
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Basis",
+          "type": "string"
+        },
+        "counterevidence": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Counterevidence",
+          "type": "string"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "uncovered": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Uncovered",
+          "type": "array"
+        }
+      },
+      "required": [
+        "passed",
+        "basis",
+        "counterevidence",
+        "uncovered",
+        "findings"
+      ],
+      "title": "Evaluation",
+      "type": "object"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptance": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Acceptance",
+          "type": "string"
+        },
+        "action": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Action",
+          "type": "string"
+        },
+        "artifact": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Artifact",
+          "type": "string"
+        },
+        "basis": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Basis",
+          "type": "string"
+        },
+        "detail": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Detail",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Id",
+          "type": "string"
+        },
+        "location": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Location",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "artifact",
+        "action",
+        "location",
+        "detail",
+        "basis",
+        "acceptance"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "Notice": {
+      "additionalProperties": false,
+      "description": "Public IF03/06/07/09. No internal evaluation details or budgets.",
+      "properties": {
+        "business_result": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Business Result"
+        },
+        "decision_by": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decision By"
+        },
+        "evidence_ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Ref"
+        },
+        "human_detail_ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Human Detail Ref"
+        },
+        "launch": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Launch",
+          "type": "string"
+        },
+        "operation": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Operation",
+          "type": "string"
+        },
+        "outputs": {
+          "patternProperties": {
+            "\\S": {
+              "$ref": "#/$defs/Artifact"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Outputs",
+          "type": "object"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "reference": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Reference",
+          "type": "string"
+        },
+        "resume_condition": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resume Condition"
+        },
+        "state": {
+          "enum": [
+            "waiting",
+            "held",
+            "candidate",
+            "received",
+            "invalidated"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "submission": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Submission"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "unresolved": {
+          "default": false,
+          "title": "Unresolved",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "target",
+        "launch",
+        "operation",
+        "state",
+        "reference"
+      ],
+      "title": "Notice",
+      "type": "object"
+    },
+    "Order": {
+      "additionalProperties": false,
+      "description": "IF05-D/E. The controller owns the instruction and its consumed allowance.",
+      "properties": {
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/AssignedFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "supplement",
+            "repair"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "prohibited": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Prohibited",
+          "type": "array"
+        },
+        "scope": {
+          "patternProperties": {
+            "\\S": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Scope",
+          "type": "object"
+        },
+        "submission": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Submission",
+          "type": "string"
+        },
+        "target_versions": {
+          "patternProperties": {
+            "\\S": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Target Versions",
+          "type": "object"
+        },
+        "targets": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Targets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "submission",
+        "targets",
+        "target_versions",
+        "findings",
+        "prohibited",
+        "scope"
+      ],
+      "title": "Order",
+      "type": "object"
+    },
+    "Output": {
+      "additionalProperties": false,
+      "properties": {
+        "axes": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Axes",
+          "type": "array"
+        },
+        "format": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Format",
+          "type": "string"
+        },
+        "origins": {
+          "items": {
+            "enum": [
+              "generated",
+              "reused",
+              "derived",
+              "restored"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Origins",
+          "type": "array"
+        }
+      },
+      "required": [
+        "format",
+        "origins",
+        "axes"
+      ],
+      "title": "Output",
+      "type": "object"
+    },
+    "Plan": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_partial": {
+          "title": "Allow Partial",
+          "type": "boolean"
+        },
+        "axes": {
+          "minProperties": 1,
+          "patternProperties": {
+            "\\S": {
+              "$ref": "#/$defs/Axis"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Axes",
+          "type": "object"
+        },
+        "completion": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Completion",
+          "type": "string"
+        },
+        "executor": {
+          "$ref": "#/$defs/Assignment"
+        },
+        "independent": {
+          "$ref": "#/$defs/Assignment"
+        },
+        "inputs": {
+          "patternProperties": {
+            "\\S": {
+              "$ref": "#/$defs/Artifact"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Inputs",
+          "type": "object"
+        },
+        "outputs": {
+          "minProperties": 1,
+          "patternProperties": {
+            "\\S": {
+              "$ref": "#/$defs/Output"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Outputs",
+          "type": "object"
+        },
+        "policy": {
+          "minProperties": 1,
+          "patternProperties": {
+            "\\S": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Policy",
+          "type": "object"
+        },
+        "prohibited": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Prohibited",
+          "type": "array"
+        },
+        "public_results": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Public Results",
+          "type": "array"
+        },
+        "purpose": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Purpose",
+          "type": "string"
+        },
+        "repair_limit": {
+          "enum": [
+            0,
+            1
+          ],
+          "title": "Repair Limit",
+          "type": "integer"
+        },
+        "repair_scope": {
+          "patternProperties": {
+            "\\S": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Repair Scope",
+          "type": "object"
+        },
+        "supplement_limit": {
+          "enum": [
+            0,
+            1
+          ],
+          "title": "Supplement Limit",
+          "type": "integer"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        }
+      },
+      "required": [
+        "target",
+        "purpose",
+        "inputs",
+        "outputs",
+        "executor",
+        "axes",
+        "independent",
+        "policy",
+        "supplement_limit",
+        "repair_limit",
+        "repair_scope",
+        "prohibited",
+        "allow_partial",
+        "completion",
+        "public_results"
+      ],
+      "title": "Plan",
+      "type": "object"
+    },
+    "Receipt": {
+      "additionalProperties": false,
+      "properties": {
+        "actual": {
+          "$ref": "#/$defs/Assignment"
+        },
+        "context": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Context",
+          "type": "string"
+        },
+        "delivered_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Delivered Digest",
+          "type": "string"
+        },
+        "ended": {
+          "format": "date-time",
+          "title": "Ended",
+          "type": "string"
+        },
+        "evidence": {
+          "patternProperties": {
+            "\\S": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Evidence",
+          "type": "object"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Submission"
+            },
+            {
+              "$ref": "#/$defs/Evaluation"
+            },
+            {
+              "$ref": "#/$defs/Classification"
+            }
+          ],
+          "title": "Result"
+        },
+        "started": {
+          "format": "date-time",
+          "title": "Started",
+          "type": "string"
+        },
+        "task_id": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "delivered_digest",
+        "actual",
+        "context",
+        "started",
+        "ended",
+        "evidence",
+        "result"
+      ],
+      "title": "Receipt",
+      "type": "object"
+    },
+    "Start": {
+      "additionalProperties": false,
+      "properties": {
+        "continuation": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Continuation"
+        },
+        "inputs": {
+          "patternProperties": {
+            "\\S": {
+              "$ref": "#/$defs/Artifact"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Inputs",
+          "type": "object"
+        },
+        "launch": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Launch",
+          "type": "string"
+        },
+        "operation": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Operation",
+          "type": "string"
+        },
+        "plan_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Plan Digest",
+          "type": "string"
+        },
+        "resource": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Resource",
+          "type": "string"
+        },
+        "start_proof": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Start Proof",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        }
+      },
+      "required": [
+        "target",
+        "plan_digest",
+        "launch",
+        "operation",
+        "inputs",
+        "resource",
+        "start_proof"
+      ],
+      "title": "Start",
+      "type": "object"
+    },
+    "Submission": {
+      "additionalProperties": false,
+      "properties": {
+        "business_result": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Business Result",
+          "type": "string"
+        },
+        "changes": {
+          "patternProperties": {
+            "\\S": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Changes",
+          "type": "object"
+        },
+        "outputs": {
+          "patternProperties": {
+            "\\S": {
+              "$ref": "#/$defs/SubmissionItem"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Outputs",
+          "type": "object"
+        }
+      },
+      "required": [
+        "outputs",
+        "changes",
+        "business_result"
+      ],
+      "title": "Submission",
+      "type": "object"
+    },
+    "SubmissionItem": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "format": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Format",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Id",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "generated",
+            "reused",
+            "derived",
+            "restored"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "provenance": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Provenance",
+          "type": "string"
+        },
+        "ref": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Ref",
+          "type": "string"
+        },
+        "source": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Source",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "digest",
+        "ref",
+        "format",
+        "origin",
+        "source",
+        "provenance"
+      ],
+      "title": "SubmissionItem",
+      "type": "object"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "properties": {
+        "approval": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Approval",
+          "type": "string"
+        },
+        "contract": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Contract",
+          "type": "string"
+        },
+        "interface": {
+          "const": "1.0",
+          "title": "Interface",
+          "type": "string"
+        },
+        "plan": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Plan",
+          "type": "string"
+        },
+        "project": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Project",
+          "type": "string"
+        },
+        "revision": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Revision",
+          "type": "string"
+        },
+        "unit": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "plan",
+        "revision",
+        "unit",
+        "contract",
+        "approval",
+        "interface"
+      ],
+      "title": "Target",
+      "type": "object"
+    },
+    "Task": {
+      "additionalProperties": false,
+      "properties": {
+        "assignment": {
+          "$ref": "#/$defs/Assignment"
+        },
+        "axis": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Axis"
+        },
+        "id": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "payload": {
+          "additionalProperties": true,
+          "title": "Payload",
+          "type": "object"
+        },
+        "role": {
+          "enum": [
+            "Executor",
+            "Checker",
+            "Reviewer",
+            "Independent"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "submission": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Submission",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "axis",
+        "assignment",
+        "submission",
+        "payload"
+      ],
+      "title": "Task",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Plan"
+    },
+    {
+      "$ref": "#/$defs/Start"
+    },
+    {
+      "$ref": "#/$defs/Control"
+    },
+    {
+      "$ref": "#/$defs/Notice"
+    },
+    {
+      "$ref": "#/$defs/Task"
+    },
+    {
+      "$ref": "#/$defs/Order"
+    },
+    {
+      "$ref": "#/$defs/Receipt"
+    }
+  ],
+  "title": "XRefKit four-role UNIT 1.0"
+}
