@@ -152,7 +152,7 @@ class Unit:
                 # A rejected request cannot change a valid running UNIT or expose
                 # confidential criteria in a public Pydantic error.
                 ref = fingerprint([req.target.model_dump(), fingerprint(req), str(exc)])
-                detail = {"target": req.target.model_dump(), "reason": str(exc), "step": "T01"}
+                detail = {"target": req.target.model_dump(), "reason": str(exc), "step": "T00"}
                 db.execute("INSERT OR IGNORE INTO rejected VALUES (?,?)",
                            (ref, json.dumps(detail, ensure_ascii=False)))
                 return Notice(target=req.target, launch=req.launch, operation=req.operation,
